@@ -22,6 +22,7 @@ import {
 } from "./api";
 import { useAuth, Login } from "./auth";
 import {
+  Sidebar,
   TopNav,
   StatsRow,
   FilterBar,
@@ -594,7 +595,9 @@ function AppInner({ user }: { user: User }) {
   const dm = deskMeta(desk);
 
   return (
-    <div className="flex h-full flex-col bg-gray-50">
+    <div className="flex h-full bg-gray-50">
+      <Sidebar tab={tab} onTab={setTab} />
+      <div className="relative flex min-w-0 flex-1 flex-col">
       <TopNav
         agent={{ label: desk, dot: dm.dot, ring: dm.ring, timer: mmss(now - deskSince) }}
         live={live}
@@ -756,6 +759,7 @@ function AppInner({ user }: { user: User }) {
           onDismiss={() => setPassoff(null)}
         />
       )}
+      </div>
     </div>
   );
 }

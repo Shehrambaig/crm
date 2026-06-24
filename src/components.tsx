@@ -34,13 +34,6 @@ import {
   tempMeta,
 } from "./lib";
 
-function Badge({ className = "", children }: { className?: string; children: ReactNode }) {
-  return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${className}`}>
-      {children}
-    </span>
-  );
-}
 function CallPill() {
   return (
     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-100 text-purple-700">
@@ -63,33 +56,20 @@ export function TopNav(props: {
   onReminders: () => void;
 }) {
   const { agent } = props;
+  const TITLES: Record<string, string> = {
+    desk: "AI Voice Call Center",
+    reports: "Reports",
+    inbound: "Inbound",
+    strategy: "Set Strategy",
+  };
   return (
     <header className="flex h-16 shrink-0 items-center gap-4 border-b border-gray-200 bg-white px-6">
       <div>
-        <h1 className="text-base font-semibold text-gray-900">Acquisitions Desk</h1>
-        <p className="text-xs text-gray-500">Seller lead dialer</p>
+        <h1 className="text-base font-bold text-gray-900">{TITLES[props.tab] ?? "AI Voice Call Center"}</h1>
+        <p className="text-[11px] font-medium uppercase tracking-wide text-gray-400">
+          Acquisitions Desk · Seller lead dialer
+        </p>
       </div>
-
-      <nav className="ml-4 flex items-center gap-1">
-        {(
-          [
-            ["desk", "Desk"],
-            ["reports", "Reports"],
-            ["inbound", "Inbound"],
-            ["strategy", "Set Strategy"],
-          ] as const
-        ).map(([t, label]) => (
-          <button
-            key={t}
-            onClick={() => props.onTab(t)}
-            className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-              props.tab === t ? "bg-gray-100 text-gray-900" : "text-gray-500 hover:bg-gray-50"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
 
       <div className="ml-auto flex items-center gap-4">
         <button
@@ -149,6 +129,117 @@ export function TopNav(props: {
         </div>
       </div>
     </header>
+  );
+}
+
+/* ============================ SIDEBAR ============================ */
+type Tab = "desk" | "reports" | "inbound" | "strategy";
+export function Sidebar(props: { tab: Tab; onTab: (t: Tab) => void }) {
+  const items: { key: Tab; label: string; icon: ReactNode; live?: boolean }[] = [
+    {
+      key: "desk",
+      label: "Voice Call Center",
+      live: true,
+      icon: <path d="M15.5 14.5 13 17a15 15 0 0 1-6-6l2.5-2.5L8 4H4a16 16 0 0 0 16 16v-4z" />,
+    },
+    {
+      key: "reports",
+      label: "Reports",
+      icon: (
+        <>
+          <path d="M3 3v18h18" />
+          <path d="M8 14v4M13 9v9M18 5v13" />
+        </>
+      ),
+    },
+    {
+      key: "inbound",
+      label: "Inbound",
+      icon: (
+        <>
+          <path d="M12 3v10m0 0 4-4m-4 4-4-4" />
+          <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+        </>
+      ),
+    },
+    {
+      key: "strategy",
+      label: "Set Strategy",
+      icon: (
+        <>
+          <path d="M4 8h16M4 16h16" />
+          <circle cx="9" cy="8" r="2.3" />
+          <circle cx="15" cy="16" r="2.3" />
+        </>
+      ),
+    },
+  ];
+  return (
+    <aside className="flex w-60 shrink-0 flex-col border-r border-gray-200 bg-white">
+      <div className="flex items-center gap-2.5 border-b border-gray-100 px-5 py-[18px]">
+        <div className="grid h-7 w-7 place-items-center rounded-lg bg-gradient-to-br from-blue-500 to-blue-400 shadow-sm shadow-blue-500/30">
+          <span className="h-3 w-3 rounded-[3px] bg-white/90" />
+        </div>
+        <div className="leading-tight">
+          <div className="text-[15px] font-extrabold tracking-tight text-gray-900">Acquisitions</div>
+          <div className="text-[10px] font-medium text-gray-400">Desk · Dialer</div>
+        </div>
+      </div>
+      <nav className="flex-1 space-y-1 px-3 py-4">
+        <p className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">Workspace</p>
+        {items.map((it) => {
+          const on = props.tab === it.key;
+          return (
+            <button
+              key={it.key}
+              onClick={() => props.onTab(it.key)}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
+                on ? "bg-gray-900 text-white shadow-sm" : "text-gray-500 hover:bg-gray-50 hover:text-gray-900"
+              }`}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-[18px] w-[18px]"
+              >
+                {it.icon}
+              </svg>
+              {it.label}
+              {it.live && (
+                <span
+                  className={`ml-auto rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                    on ? "bg-white/20 text-white" : "bg-red-500 text-white"
+                  }`}
+                >
+                  LIVE
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+      <div className="border-t border-gray-100 p-3">
+        <button className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-900">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.8}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="h-[18px] w-[18px]"
+          >
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          Settings
+        </button>
+      </div>
+    </aside>
   );
 }
 
@@ -391,7 +482,7 @@ function LeadCard(props: {
       initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.22, delay: Math.min(props.index * 0.012, 0.3) }}
-      className={`relative w-full rounded-lg border border-gray-200 border-l-4 bg-white p-3 pr-9 text-left shadow-sm transition-shadow hover:shadow-md ${bm.leftBorder} ${
+      className={`relative w-full rounded-xl border border-gray-200 border-l-[3px] bg-white p-3.5 pr-9 text-left shadow-sm transition-all hover:shadow-md ${bm.leftBorder} ${
         selected ? "ring-2 ring-blue-500 ring-offset-1" : ""
       } ${checked ? "bg-blue-50/40" : ""}`}
     >
@@ -409,7 +500,7 @@ function LeadCard(props: {
         ✓
       </span>
       <div className="mb-2 flex flex-wrap items-center gap-1.5">
-        <Badge className={t.badge}>{t.label}</Badge>
+        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${t.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${t.dot}`} />{t.label}</span>
         {l.lead_status && (
           <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">{l.lead_status}</span>
         )}
@@ -627,7 +718,7 @@ export function LeadDetail(props: {
       {/* identity */}
       <div className="border-b border-gray-100 p-5">
         <div className="mb-2 flex flex-wrap items-center gap-1.5">
-          <Badge className={t.badge}>{t.label}</Badge>
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${t.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${t.dot}`} />{t.label}</span>
           {l.lead_status && (
             <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">{l.lead_status}</span>
           )}
@@ -639,7 +730,7 @@ export function LeadDetail(props: {
 
       {/* call card */}
       <div className="p-5">
-        <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+        <div className="rounded-2xl border border-gray-200 bg-gray-50 p-4">
           <div className="flex items-center justify-between">
             <div>
               <p className="text-[10px] font-medium uppercase tracking-wide text-gray-400">
@@ -714,7 +805,7 @@ export function LeadDetail(props: {
       <AiPanel key={l.podio_item_id} lead={l} />
 
       {/* facts */}
-      <div className="grid grid-cols-2 gap-px border-y border-gray-100 bg-gray-100">
+      <div className="grid grid-cols-2 gap-2.5 px-5 py-4">
         <Fact label="Market" value={l.market_state || "—"} />
         <Fact label="Source" value={l.lead_source || "—"} />
         <Fact label="Assigned" value={l.assigned_to?.title || "Unassigned"} />
@@ -880,9 +971,9 @@ function SlackPunchout({ leadId }: { leadId: number }) {
 
 function Fact({ label, value, red }: { label: string; value: string; red?: boolean }) {
   return (
-    <div className="bg-white px-5 py-3">
-      <p className="text-[10px] font-medium uppercase tracking-wide text-gray-400">{label}</p>
-      <p className={`mt-0.5 truncate text-sm ${red ? "text-red-600" : "text-gray-900"}`}>{value}</p>
+    <div className="rounded-xl border border-gray-200 bg-gray-50/60 px-3.5 py-3">
+      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">{label}</p>
+      <p className={`mt-1 truncate text-sm font-medium ${red ? "text-red-600" : "text-gray-900"}`}>{value}</p>
     </div>
   );
 }
