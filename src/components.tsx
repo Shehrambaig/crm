@@ -322,7 +322,7 @@ export function StatsRow(props: {
         >
           <div className="flex items-start justify-between">
             <span className={`grid h-11 w-11 place-items-center rounded-xl border ${c.chip}`}>{c.icon}</span>
-            <span className="font-mono text-[28px] font-bold leading-none tnum text-gray-900">{c.value}</span>
+            <span className="text-[30px] font-extrabold leading-none tnum tracking-tight text-gray-900">{c.value}</span>
           </div>
           <p className="mt-4 text-sm font-semibold text-gray-700">{c.label}</p>
           <p className="mt-0.5 text-xs text-gray-400">{c.sub}</p>
@@ -358,7 +358,7 @@ export function FilterBar(props: {
       >
         {dot && <span className={`h-2 w-2 rounded-full ${dot}`} />}
         {label}
-        <span className={`font-mono text-xs tnum ${on ? "text-white/60" : "text-gray-400"}`}>{count}</span>
+        <span className={`text-xs font-semibold tnum ${on ? "text-white/60" : "text-gray-400"}`}>{count}</span>
       </button>
     );
   };
@@ -433,7 +433,7 @@ export function LeadList(props: {
       ) : (
         <div className="mb-2 flex items-center gap-2 px-1">
           <h2 className="text-sm font-semibold text-gray-900">{props.viewLabel}</h2>
-          <span className="font-mono text-xs tnum text-gray-400">{props.leads.length}</span>
+          <span className="text-xs font-semibold tnum text-gray-400">{props.leads.length}</span>
           <span className="ml-auto text-[11px] text-gray-400">select leads to power-dial or SMS-drop →</span>
         </div>
       )}
@@ -586,7 +586,7 @@ function CommsActivity({ leadId }: { leadId: number }) {
     <div className="border-t border-gray-100 px-5 py-4">
       <div className="mb-2 flex items-center gap-2">
         <p className="text-[10px] font-medium uppercase tracking-wide text-gray-400">Activity</p>
-        {!loading && <span className="font-mono text-[11px] text-gray-400">{comms.length}</span>}
+        {!loading && <span className="text-[11px] font-semibold tnum text-gray-400">{comms.length}</span>}
       </div>
       {loading && <p className="text-xs text-gray-400">Loading…</p>}
       {!loading && comms.length === 0 && <p className="text-xs text-gray-400">No calls or texts on file.</p>}
@@ -991,7 +991,7 @@ export function FooterBar({ source, count }: { source: "live" | "demo"; count: n
         <span className={`h-1.5 w-1.5 rounded-full ${source === "live" ? "bg-emerald-500" : "bg-amber-400"}`} />
         <span className="font-medium uppercase tracking-wide">{source === "live" ? "Sync Live" : "Demo Data"}</span>
         <span className="text-gray-300">·</span>
-        <span className="font-mono tnum">{count} in view</span>
+        <span className="font-semibold tnum">{count} in view</span>
       </div>
     </footer>
   );
@@ -1020,7 +1020,7 @@ export function RemindersPanel(props: {
       <div className="fixed right-4 top-[60px] z-40 w-[360px] overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
           <span className="text-sm font-semibold text-gray-900">Reminders to clear</span>
-          <span className="font-mono text-xs text-gray-400">
+          <span className="text-xs font-semibold tnum text-gray-400">
             {props.reminders.length}
             {props.hasMore ? "+" : ""}
           </span>
