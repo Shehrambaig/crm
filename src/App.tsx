@@ -46,8 +46,19 @@ import { BUCKETS, type Disposition } from "./lib";
 
 export default function App() {
   const { user, loading } = useAuth();
-  const authError =
-    typeof location !== "undefined" && new URLSearchParams(location.search).has("auth_error");
+  const params =
+    typeof location !== "undefined" ? new URLSearchParams(location.search) : new URLSearchParams();
+  const authError = params.has("auth_error");
+  // DEV-ONLY visual harness: `?devui` renders the desk with a stub user so the UI can be
+  // iterated/screenshotted without a live Podio session. Hard-gated to dev builds —
+  // import.meta.env.DEV compiles to `false` in any production build, so this can never ship.
+  if (import.meta.env.DEV && params.has("devui")) {
+    return (
+      <AppInner
+        user={{ name: "Tony Reyes", email: "acquisitions@360homeoffers.com", is_manager: true } as User}
+      />
+    );
+  }
   if (loading)
     return <div className="grid h-full place-items-center bg-gray-50 text-sm text-gray-400">Loading…</div>;
   if (!user) return <Login error={authError} />;

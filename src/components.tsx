@@ -153,23 +153,88 @@ export function TopNav(props: {
 }
 
 /* ============================ STATS ROW ============================ */
+const SIcon = ({ children }: { children: ReactNode }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={1.9}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className="h-5 w-5"
+  >
+    {children}
+  </svg>
+);
 export function StatsRow(props: {
   total: number;
   counts: Record<Bucket, number>;
   worked: number;
 }) {
   const cards = [
-    { label: "Total Leads", value: props.total, tint: "bg-gray-50" },
-    { label: "Past Due", value: props.counts.past_due, tint: "bg-red-50" },
-    { label: "Due Today", value: props.counts.today, tint: "bg-amber-50" },
-    { label: "Worked Today", value: props.worked, tint: "bg-emerald-50" },
+    {
+      label: "Total Leads",
+      value: props.total,
+      sub: "all open leads",
+      chip: "border-blue-200 bg-blue-50 text-blue-600",
+      icon: (
+        <SIcon>
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="8" r="3.2" />
+          <path d="M22 21v-2a4 4 0 0 0-3-3.9" />
+        </SIcon>
+      ),
+    },
+    {
+      label: "Past Due",
+      value: props.counts.past_due,
+      sub: "needs attention",
+      chip: "border-red-200 bg-red-50 text-red-500",
+      icon: (
+        <SIcon>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </SIcon>
+      ),
+    },
+    {
+      label: "Due Today",
+      value: props.counts.today,
+      sub: "on your plate",
+      chip: "border-amber-200 bg-amber-50 text-amber-600",
+      icon: (
+        <SIcon>
+          <rect x="3.5" y="5" width="17" height="15" rx="2.5" />
+          <path d="M3.5 9.5h17M8 3v4M16 3v4" />
+        </SIcon>
+      ),
+    },
+    {
+      label: "Worked Today",
+      value: props.worked,
+      sub: "dispositioned",
+      chip: "border-emerald-200 bg-emerald-50 text-emerald-600",
+      icon: (
+        <SIcon>
+          <circle cx="12" cy="12" r="9" />
+          <path d="m8.5 12 2.5 2.5 4.5-5" />
+        </SIcon>
+      ),
+    },
   ];
   return (
     <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
       {cards.map((c) => (
-        <div key={c.label} className={`rounded-lg border border-gray-200 p-4 ${c.tint}`}>
-          <p className="text-sm text-gray-600">{c.label}</p>
-          <p className="mt-1 font-mono text-2xl font-bold tnum text-gray-900">{c.value}</p>
+        <div
+          key={c.label}
+          className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md"
+        >
+          <div className="flex items-start justify-between">
+            <span className={`grid h-11 w-11 place-items-center rounded-xl border ${c.chip}`}>{c.icon}</span>
+            <span className="font-mono text-[28px] font-bold leading-none tnum text-gray-900">{c.value}</span>
+          </div>
+          <p className="mt-4 text-sm font-semibold text-gray-700">{c.label}</p>
+          <p className="mt-0.5 text-xs text-gray-400">{c.sub}</p>
         </div>
       ))}
     </div>
@@ -196,13 +261,13 @@ export function FilterBar(props: {
       <button
         key={key}
         onClick={() => props.onView(key)}
-        className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors ${
-          on ? "border-blue-300 bg-blue-50 text-blue-700" : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+        className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm font-semibold transition-colors ${
+          on ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
         }`}
       >
         {dot && <span className={`h-2 w-2 rounded-full ${dot}`} />}
         {label}
-        <span className={`font-mono text-xs tnum ${on ? "text-blue-500" : "text-gray-400"}`}>{count}</span>
+        <span className={`font-mono text-xs tnum ${on ? "text-white/60" : "text-gray-400"}`}>{count}</span>
       </button>
     );
   };
@@ -211,7 +276,7 @@ export function FilterBar(props: {
       {tab("all", "All", props.total)}
       {BUCKETS.map((b) => tab(b.key, b.label, props.counts[b.key], b.dot))}
 
-      <div className="ml-auto flex items-center overflow-hidden rounded-lg border border-gray-200 bg-white">
+      <div className="ml-auto flex items-center overflow-hidden rounded-full border border-gray-200 bg-white">
         {DESK.map((s) => {
           const on = props.desk === s.label;
           return (
