@@ -1,0 +1,750 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useAgenda,
+  postCall,
+  postDisposition,
+  postDeskStatus,
+  fetchReminders,
+  fetchStrategies,
+  fetchAgents,
+  postTemplateSms,
+  postCallLog,
+  logout,
+  type Agent,
+  type Bucket,
+  type Lead,
+  type Reminder,
+  type StreamEvent,
+  type Strategy,
+  type AutoDialState,
+  type CallStatusOption,
+  type User,
+} from "./api";
+import { useAuth, Login } from "./auth";
+import {
+  TopNav,
+  StatsRow,
+  FilterBar,
+  LeadList,
+  LeadDetail,
+  FooterBar,
+  RemindersPanel,
+  DialQueueHud,
+  AutoDialBar,
+  AutoDialHud,
+  CallNotesCard,
+  TransferControl,
+  SmsDropModal,
+  PassoffPopup,
+} from "./components";
+import { CommandPalette } from "./palette";
+import { Reports } from "./reports";
+import { InboundView } from "./inbound";
+import { StrategyManager } from "./strategy";
+import { useDialer, dialForRunner, hangup as dialerHangup } from "./dialer";
+import { BUCKETS, type Disposition } from "./lib";
+
+export default function App() {
+  const { user, loading } = useAuth();
+  const authError =
+    typeof location !== "undefined" && new URLSearchParams(location.search).has("auth_error");
+  if (loading)
+    return <div className="grid h-full place-items-center bg-gray-50 text-sm text-gray-400">Loading…</div>;
+  if (!user) return <Login error={authError} />;
+  return <AppInner user={user} />;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const mmss = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+};
+const nameMatches = (a: string, b: string) => {
+  const norm = (s: string) => (s || "").trim().toLowerCase();
+  return norm(a) === norm(b) || norm(a).split(" ")[0] === norm(b).split(" ")[0];
+};
+const deskMeta = (d: string) =>
+  d === "On-Call"
+    ? { dot: "bg-blue-500", ring: "border-blue-200 bg-blue-50" }
+    : d === "Break"
+    ? { dot: "bg-amber-500", ring: "border-amber-200 bg-amber-50" }
+    : d === "Lunch"
+    ? { dot: "bg-blue-500", ring: "border-blue-200 bg-blue-50" }
+    : { dot: "bg-emerald-500", ring: "border-emerald-200 bg-emerald-50" };
+
+const rand = (min: number, max: number) => min + Math.random() * Math.max(0, max - min);
+
+// A sleep that resolves early when the auto-dialer is cancelled (within ~200ms).
+function cancelableSleep(ms: number, ctl: { cancelled: boolean }) {
+  return new Promise<void>((resolve) => {
+    const start = Date.now();
+    const tick = () => {
+      if (ctl.cancelled || Date.now() - start >= ms) resolve();
+      else setTimeout(tick, Math.min(200, ms));
+    };
+    tick();
+  });
+}
+
+function AppInner({ user }: { user: User }) {
+  const [passoff, setPassoff] = useState<StreamEvent | null>(null);
+  const handleStream = useCallback(
+    (e: StreamEvent) => {
+      // pass-off popup fires only for the agent the lead was assigned to
+      if (e.event === "passoff" && e.assignee && nameMatches(e.assignee, user.name)) {
+        setPassoff(e);
+      }
+    },
+    [user.name],
+  );
+  const { agenda, live, source } = useAgenda(handleStream);
+  const dialer = useDialer(); // in-browser Twilio Device (real call audio)
+  const [agents, setAgents] = useState<Agent[]>([]); // call-transfer targets
+  const [xferMsg, setXferMsg] = useState<string | null>(null);
+
+  const [view, setView] = useState<Bucket | "all">("all");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [worked, setWorked] = useState<Record<number, Disposition>>({});
+  const [desk, setDesk] = useState("Available");
+  const [deskSince, setDeskSince] = useState(() => Date.now());
+  const [calling, setCalling] = useState(false);
+  const [callSince, setCallSince] = useState(0);
+  const [callHint, setCallHint] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [queue, setQueue] = useState<number[]>([]);
+  const [queueIdx, setQueueIdx] = useState(0);
+  const [smsOpen, setSmsOpen] = useState(false);
+  // --- auto-dial strategy engine ---
+  const [strategies, setStrategies] = useState<Strategy[]>([]);
+  const [autoPickId, setAutoPickId] = useState<number | null>(null); // strategy chosen in the bar
+  const [autoStrategy, setAutoStrategy] = useState<Strategy | null>(null); // strategy now running
+  const [autoState, setAutoState] = useState<AutoDialState | null>(null); // live HUD state
+  const leadsRef = useRef<Lead[]>([]); // latest leads, so the runner doesn't re-fire on agenda refresh
+  // monotonic token: only the newest runner invocation is "current". Makes the runner
+  // immune to StrictMode double-invokes / effect re-fires that would otherwise overlap dials.
+  const runTokenRef = useRef(0);
+  // set by the runner while it waits for the post-call card; the card resolves it
+  const dispoResolverRef = useRef<((s: CallStatusOption | null) => void) | null>(null);
+  const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [remHasMore, setRemHasMore] = useState(false);
+  const [remOpen, setRemOpen] = useState(
+    typeof location !== "undefined" && new URLSearchParams(location.search).has("reminders"),
+  );
+  const refreshReminders = useCallback(() => {
+    fetchReminders().then((d) => {
+      setReminders(d.reminders);
+      setRemHasMore(d.has_more);
+    });
+  }, []);
+  useEffect(() => {
+    refreshReminders();
+  }, [refreshReminders]);
+  const [tab, setTab] = useState<"desk" | "reports" | "inbound" | "strategy">(() => {
+    const h = typeof location !== "undefined" ? location.hash : "";
+    return h === "#reports"
+      ? "reports"
+      : h === "#inbound"
+      ? "inbound"
+      : h === "#strategy"
+      ? "strategy"
+      : "desk";
+  });
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  // auto-dismiss the call hint — but keep it up while a call is live
+  useEffect(() => {
+    if (!callHint) return;
+    if (dialer.status !== "ready" && dialer.status !== "offline" && dialer.status !== "error") return;
+    const t = setTimeout(() => setCallHint(null), 7000);
+    return () => clearTimeout(t);
+  }, [callHint, dialer.status]);
+
+  // auto-dismiss the auto-text / general notice
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  const leads = useMemo(() => agenda?.leads ?? [], [agenda]);
+  leadsRef.current = leads; // keep the runner's lead lookup current without re-firing its effect
+  const counts = agenda?.counts ?? { past_due: 0, today: 0, future: 0, none: 0 };
+  const filtered = useMemo(
+    () => (view === "all" ? leads : leads.filter((l) => l.bucket === view)),
+    [leads, view],
+  );
+
+  useEffect(() => {
+    if (filtered.length === 0) return;
+    if (selectedId === null || !leads.some((l) => l.podio_item_id === selectedId)) {
+      setSelectedId(filtered[0].podio_item_id);
+    }
+  }, [filtered, leads, selectedId]);
+
+  const selected = leads.find((l) => l.podio_item_id === selectedId) ?? null;
+
+  // The smrtPhone extension dials by converting a tel: anchor on the page into its
+  // own "Call | Send Text" widget. We keep that anchor OFF-SCREEN and recreate it
+  // per selected lead, so the widget never clutters our UI and never stacks from
+  // React re-renders (the visible Call button is a plain button the extension
+  // ignores). onCallClick just clicks this hidden anchor to dial.
+  const dialRef = useRef<HTMLAnchorElement | null>(null);
+  const dialNumber = selected?.phones?.[0]?.replace(/[^\d+]/g, "") || null;
+  useEffect(() => {
+    dialRef.current?.remove();
+    dialRef.current = null;
+    if (!dialNumber) return;
+    const a = document.createElement("a");
+    a.setAttribute("data-call-anchor", "");
+    a.href = `tel:${dialNumber}`;
+    a.textContent = "Call"; // exactly "Call" → extension makes it a CALL control (not Send-Text)
+    a.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;";
+    document.body.appendChild(a);
+    dialRef.current = a;
+    return () => {
+      a.remove();
+      if (dialRef.current === a) dialRef.current = null;
+    };
+  }, [dialNumber]);
+
+  const move = useCallback(
+    (dir: number) => {
+      if (filtered.length === 0) return;
+      const idx = filtered.findIndex((l) => l.podio_item_id === selectedId);
+      const next = Math.min(filtered.length - 1, Math.max(0, (idx < 0 ? 0 : idx) + dir));
+      setSelectedId(filtered[next].podio_item_id);
+    },
+    [filtered, selectedId],
+  );
+
+  // Single entry point for every call trigger (Call button, keyboard "c", Call
+  // Next, palette). Dials by clicking the off-screen smrtPhone-converted anchor
+  // (the extension placed its handler on it), then sets desk state, logs the
+  // attempt, and re-checks compliance server-side.
+  const onCallClick = useCallback(() => {
+    if (!selected || calling) return;
+    if (selected.compliance && !selected.compliance.callable) return; // compliance gate
+    const phone = selected.phones?.[0];
+    if (!phone) return;
+    setCallSince(Date.now());
+    setDesk("On-Call");
+    setCallHint(phone.replace(/[^\d+]/g, ""));
+    // dial through our in-browser Twilio Device — real WebRTC audio in this tab
+    dialer
+      .placeCall(phone, {
+        podioItemId: selected.podio_item_id,
+        name: selected.full_name || selected.title || undefined,
+      })
+      .catch((e) => {
+      setCallHint(null);
+      setDesk("Available");
+      setDeskSince(Date.now());
+      setNotice("Call failed: " + (e?.message || e));
+    });
+    // log the attempt + server-side compliance re-check (non-blocking)
+    postCall(selected.podio_item_id, phone).catch(() => {});
+  }, [selected, calling, dialer]);
+
+  const endCall = useCallback(() => {
+    dialer.hangup();
+    setDesk("Available");
+    setDeskSince(Date.now());
+  }, [dialer]);
+
+  // Save the post-call notes + disposition to smrtPhone; if the auto-runner is waiting
+  // on this call's disposition, hand the chosen status back to it (drives advance vs redial).
+  const handleCallLog = useCallback(
+    (status: CallStatusOption, notes: string) => {
+      const lc = dialer.lastCall;
+      if (lc?.sid) {
+        postCallLog(lc.sid, {
+          notes: notes.trim() || undefined,
+          status_id: status.id,
+          status_text: status.text,
+        }).catch(() => {});
+      }
+      dialer.clearLastCall();
+      dispoResolverRef.current?.(status);
+    },
+    [dialer],
+  );
+
+  // reflect the Twilio call lifecycle into the existing call UI (timer, On-Call pill)
+  useEffect(() => {
+    const active =
+      dialer.status === "connecting" || dialer.status === "ringing" || dialer.status === "oncall";
+    setCalling(active);
+    if (active) setCallSince((s) => s || Date.now());
+    else setXferMsg(null); // clear any transfer message once the call is over
+  }, [dialer.status]);
+
+  // load transfer targets (teammates with a smrtPhone number) once
+  useEffect(() => {
+    fetchAgents().then(setAgents).catch(() => {});
+  }, []);
+
+  const handleTransfer = useCallback(
+    (number: string, warm: boolean) => {
+      setXferMsg("transferring…");
+      dialer
+        .transfer(number, { warm })
+        .then((r) =>
+          setXferMsg(
+            r.ok
+              ? warm
+                ? "added — brief them, then hang up to complete"
+                : "transferred ✓"
+              : r.blocked
+              ? "blocked: " + (r.reasons || []).join(", ")
+              : "failed: " + (r.error || "see console"),
+          ),
+        )
+        .catch((e) => setXferMsg("error: " + (e?.message || e)));
+    },
+    [dialer],
+  );
+
+  // --- multi-select + power-dial queue (the realistic "multi-line" on smrtPhone:
+  //     sequential click-to-call with auto-advance, NOT server-bridged parallel lines)
+  const pickedLeads = useMemo(() => leads.filter((l) => picked.has(l.podio_item_id)), [leads, picked]);
+  const togglePick = useCallback((id: number) => {
+    setPicked((s) => {
+      const n = new Set(s);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
+    });
+  }, []);
+  const clearPicked = useCallback(() => setPicked(new Set()), []);
+
+  const advanceQueue = useCallback(() => {
+    const next = queueIdx + 1;
+    if (next >= queue.length) {
+      setQueue([]);
+      setQueueIdx(0);
+      return;
+    }
+    setQueueIdx(next);
+    setSelectedId(queue[next]);
+  }, [queue, queueIdx]);
+  const advanceRef = useRef(advanceQueue); // stable handle so the runner effect needn't depend on it
+  advanceRef.current = advanceQueue;
+  const startQueue = useCallback(() => {
+    const ids = filtered
+      .filter((l) => picked.has(l.podio_item_id) && (l.compliance?.callable ?? true))
+      .map((l) => l.podio_item_id);
+    if (!ids.length) return;
+    setQueue(ids);
+    setQueueIdx(0);
+    setSelectedId(ids[0]);
+  }, [filtered, picked]);
+  const stopQueue = useCallback(() => {
+    setQueue([]);
+    setQueueIdx(0);
+  }, []);
+
+  // --- Auto-dial strategy runner ---------------------------------------------------
+  // Reload strategies whenever the tab changes (so a strategy created on the Set
+  // Strategy page is immediately pickable on the desk). Also runs on mount.
+  useEffect(() => {
+    fetchStrategies().then(setStrategies).catch(() => {});
+  }, [tab]);
+
+  // how many leads a "Start" would queue: the picked set, or the whole filtered view
+  const autoReadyCount = useMemo(() => {
+    const source = picked.size ? filtered.filter((l) => picked.has(l.podio_item_id)) : filtered;
+    return source.filter((l) => l.compliance?.callable ?? true).length;
+  }, [picked, filtered]);
+
+  // Runs ONE lead through the strategy: dial → poll → retry (random delay) → SMS
+  // fallback → advance. On an answered call it stops and hands off to the agent; their
+  // disposition advances the queue (dispose() → advanceQueue). Stable (reads refs).
+  const runLead = useCallback(async (lead: Lead, strat: Strategy, ctl: { cancelled: boolean }) => {
+    // Yield once before doing anything: a StrictMode double-invoke (or rapid re-fire)
+    // cancels the stale run on the next tick, so it bails here BEFORE placing any call.
+    await Promise.resolve();
+    if (ctl.cancelled) return;
+    const name = lead.full_name || lead.title || `Lead ${lead.podio_item_id}`;
+    const phone = lead.phones?.[0];
+    const max = strat.max_attempts;
+    const setP = (phase: AutoDialState["phase"], attempt: number, note?: string) =>
+      setAutoState({ leadId: lead.podio_item_id, name, phase, attempt, maxAttempts: max, note });
+    if (!phone) {
+      setP("done", 0, "no phone on file");
+      await cancelableSleep(1400, ctl);
+      if (!ctl.cancelled) advanceRef.current();
+      return;
+    }
+    let answered = false;
+    for (let attempt = 1; attempt <= max && !ctl.cancelled; attempt++) {
+      if (ctl.cancelled) return;
+      setP("dialing", attempt);
+      setDesk("On-Call");
+      let handle: { getSid: () => string | undefined; ended: Promise<void> };
+      console.log(`[runner] dial #${attempt}/${max} → ${phone} (${name})`);
+      try {
+        // dial through the in-browser Twilio Device — you're on the call, hearing it ring
+        handle = await dialForRunner(phone, { podioItemId: lead.podio_item_id, name });
+      } catch (e) {
+        const msg = String((e as Error)?.message || e);
+        if (msg.startsWith("blocked")) {
+          setP("blocked", attempt, msg);
+          break; // can't legally call — fall through to the SMS step
+        }
+        setP("retrying", attempt, "dial failed: " + msg.slice(0, 60));
+        if (attempt < max) await cancelableSleep(rand(strat.delay_min_sec, strat.delay_max_sec) * 1000, ctl);
+        continue;
+      }
+      if (ctl.cancelled) {
+        dialerHangup();
+        return;
+      }
+      setP("ringing", attempt, phone.replace(/[^\d+]/g, ""));
+      // wait for the call to end (you talked, or it rang out) — or a Stop/Skip
+      await Promise.race([handle.ended, cancelableSleep(15 * 60000, ctl)]);
+      if (ctl.cancelled) {
+        dialerHangup();
+        return;
+      }
+      // the call ended → prompt for notes + disposition (the smrtPhone-native card). The
+      // status you pick IS the answered/no-answer signal — instant, no polling lag.
+      setDesk("Available");
+      setDeskSince(Date.now());
+      setP("connected", attempt, "add notes & pick Answered / No Answer");
+      const status = await new Promise<CallStatusOption | null>((resolve) => {
+        let done = false;
+        dispoResolverRef.current = (s) => {
+          if (done) return;
+          done = true;
+          dispoResolverRef.current = null;
+          resolve(s);
+        };
+        const check = () => {
+          if (done) return;
+          if (ctl.cancelled) {
+            done = true;
+            dispoResolverRef.current = null;
+            resolve(null);
+          } else setTimeout(check, 200);
+        };
+        check();
+      });
+      if (ctl.cancelled) return;
+      console.log(`[runner] disposition for ${name}: ${status?.text ?? "(cancelled)"}`);
+      const txt = (status?.text || "").toLowerCase();
+      if (txt.includes("answer") && !txt.includes("no answer")) {
+        answered = true;
+        break; // Answered → stop dialing this lead; advance below
+      }
+      // No Answer / Busy → redial after the random delay
+      if (attempt < max) {
+        const d = rand(strat.delay_min_sec, strat.delay_max_sec);
+        setP("retrying", attempt, `no answer — redialing in ${d.toFixed(1)}s`);
+        await cancelableSleep(d * 1000, ctl);
+      }
+    }
+    if (ctl.cancelled) return;
+    if (answered) {
+      setP("done", max, "answered ✓");
+    } else if (strat.sms_enabled && strat.sms_template_id) {
+      setP("texting", max, "sending the fallback text");
+      const sms = await postTemplateSms(lead.podio_item_id, strat.sms_template_id);
+      if (ctl.cancelled) return;
+      setP(
+        sms.ok ? "done" : "blocked",
+        max,
+        sms.ok
+          ? "texted — no answer"
+          : sms.blocked
+          ? "text blocked: " + (sms.reasons || []).join(", ")
+          : sms.error || "text failed",
+      );
+    } else {
+      setP("done", max, "no answer");
+    }
+    console.log(`[runner] lead ${name} finished (answered=${answered}) → advancing`);
+    await cancelableSleep(1600, ctl);
+    if (!ctl.cancelled) advanceRef.current();
+  }, []);
+
+  const startAutoQueue = useCallback(() => {
+    const strat = strategies.find((s) => s.id === autoPickId);
+    if (!strat) return;
+    const source = picked.size ? filtered.filter((l) => picked.has(l.podio_item_id)) : filtered;
+    const ids = source.filter((l) => l.compliance?.callable ?? true).map((l) => l.podio_item_id);
+    if (!ids.length) return;
+    setQueue(ids);
+    setQueueIdx(0);
+    setSelectedId(ids[0]);
+    setAutoStrategy(strat); // flips the desk into auto mode → the runner effect fires
+  }, [strategies, autoPickId, picked, filtered]);
+
+  const stopAuto = useCallback(() => {
+    runTokenRef.current += 1; // invalidate any in-flight runner loop
+    dialerHangup(); // drop a live call if one is up
+    setAutoStrategy(null);
+    setAutoState(null);
+    setQueue([]);
+    setQueueIdx(0);
+    setCalling(false);
+    setDesk("Available");
+    setDeskSince(Date.now());
+  }, []);
+
+  // The runner effect: fires once per queued lead (keyed on queueIdx). Cleanup cancels
+  // the in-flight lead when we advance/stop. NOT keyed on `leads` (uses leadsRef) so an
+  // agenda refresh mid-call never restarts the dial.
+  useEffect(() => {
+    if (!autoStrategy || queue.length === 0) return;
+    const lead = leadsRef.current.find((l) => l.podio_item_id === queue[queueIdx]);
+    if (!lead) return;
+    const myToken = (runTokenRef.current += 1);
+    // cancelled === true the moment ANY newer run starts (or stopAuto bumps the token),
+    // so an overlapping/stale loop can never place a call
+    const ctl = {
+      get cancelled() {
+        return runTokenRef.current !== myToken;
+      },
+    };
+    runLead(lead, autoStrategy, ctl);
+    return () => {
+      runTokenRef.current += 1; // invalidate this run on cleanup (advance/stop/re-fire)
+    };
+  }, [autoStrategy, queue, queueIdx, runLead]);
+
+  // Queue drained while auto mode is on → finished. Clear and notify.
+  useEffect(() => {
+    if (autoStrategy && queue.length === 0) {
+      setAutoState(null);
+      setNotice(`Auto-dial "${autoStrategy.name}" finished`);
+      setAutoStrategy(null);
+    }
+  }, [autoStrategy, queue.length]);
+
+  const dispose = useCallback(
+    (d: Disposition) => {
+      if (!selected) return;
+      const id = selected.podio_item_id;
+      setWorked((w) => ({ ...w, [id]: d }));
+      if (calling) endCall();
+      // persist: crm.dispositions always; Podio comment when the user token exists
+      postDisposition(id, { disposition: d })
+        .then((res) => {
+          refreshReminders(); // working a lead clears its reminder
+          if (res?.auto_text?.sent) setNotice(`Auto-texted ${res.auto_text.phone} — no-answer follow-up sent`);
+        })
+        .catch(() => {});
+      if (queue.length > 0) {
+        advanceQueue(); // in a power-dial queue, disposing advances to the next queued lead
+        return;
+      }
+      const idx = filtered.findIndex((l) => l.podio_item_id === id);
+      const after = filtered.slice(idx + 1).find((l) => !worked[l.podio_item_id]);
+      setSelectedId(after ? after.podio_item_id : filtered[Math.min(idx + 1, filtered.length - 1)]?.podio_item_id ?? id);
+    },
+    [selected, filtered, worked, calling, endCall, refreshReminders, queue, advanceQueue],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+        return;
+      }
+      if (paletteOpen) return;
+      if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); move(1); }
+      else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+      else if (e.key.toLowerCase() === "c") onCallClick();
+      else if (e.key.toLowerCase() === "a") setView("all");
+      else if (["1", "2", "3", "4"].includes(e.key))
+        setView((["past_due", "today", "future", "none"] as Bucket[])[+e.key - 1]);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [move, onCallClick, paletteOpen]);
+
+  const openLead = useCallback((id: number) => {
+    setTab("desk");
+    setView("all");
+    setSelectedId(id);
+  }, []);
+
+  const viewLabel = view === "all" ? "All Leads" : BUCKETS.find((b) => b.key === view)?.label ?? "Leads";
+  const clock = new Date(now).toLocaleTimeString("en-US", { hour12: false });
+  const dm = deskMeta(desk);
+
+  return (
+    <div className="flex h-full flex-col bg-gray-50">
+      <TopNav
+        agent={{ label: desk, dot: dm.dot, ring: dm.ring, timer: mmss(now - deskSince) }}
+        live={live}
+        clock={clock}
+        onCallNext={onCallClick}
+        tab={tab}
+        onTab={setTab}
+        user={{ name: user.name, avatar: user.avatar, isManager: user.is_manager }}
+        onLogout={() => logout().then(() => location.reload())}
+        reminders={reminders.length}
+        onReminders={() => setRemOpen((o) => !o)}
+      />
+      <RemindersPanel
+        open={remOpen}
+        reminders={reminders}
+        hasMore={remHasMore}
+        onOpenLead={(id) => {
+          openLead(id);
+          setRemOpen(false);
+        }}
+        onClose={() => setRemOpen(false)}
+      />
+      {tab === "reports" ? (
+        <Reports />
+      ) : tab === "inbound" ? (
+        <InboundView onOpenLead={openLead} />
+      ) : tab === "strategy" ? (
+        <StrategyManager />
+      ) : (
+        <div className="min-h-0 flex-1">
+          <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col gap-4 px-6 py-5">
+            <StatsRow total={leads.length} counts={counts} worked={Object.keys(worked).length} />
+            <FilterBar
+              view={view}
+              onView={setView}
+              counts={counts}
+              total={leads.length}
+              desk={desk}
+              onDesk={(s) => {
+                postDeskStatus(s, desk); // mirror the clock-out to Slack (best-effort)
+                setDesk(s);
+                setDeskSince(Date.now());
+              }}
+            />
+            <AutoDialBar
+              strategies={strategies}
+              selectedId={autoPickId}
+              onSelect={setAutoPickId}
+              readyCount={autoReadyCount}
+              running={!!autoStrategy}
+              onStart={startAutoQueue}
+              onStop={stopAuto}
+              onManage={() => setTab("strategy")}
+            />
+            <div className="flex min-h-0 flex-1 gap-5">
+              <LeadList
+                leads={filtered}
+                viewLabel={viewLabel}
+                selectedId={selectedId}
+                worked={worked}
+                onSelect={setSelectedId}
+                picked={picked}
+                onToggle={togglePick}
+                onClearPicked={clearPicked}
+                onDialQueue={startQueue}
+                onSmsDrop={() => setSmsOpen(true)}
+              />
+              <LeadDetail
+                lead={selected}
+                dispo={selected ? worked[selected.podio_item_id] : undefined}
+                calling={calling}
+                callTimer={calling ? mmss(now - callSince) : "00:00"}
+                onCall={onCallClick}
+                onHangup={endCall}
+                onDispose={dispose}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+      <FooterBar source={source} count={filtered.length} />
+      <CommandPalette open={paletteOpen} setOpen={setPaletteOpen} leads={leads} onSelect={setSelectedId} onCall={onCallClick} onView={setView} />
+      {autoStrategy ? (
+        <AutoDialHud
+          state={autoState}
+          strategyName={autoStrategy.name}
+          pos={queueIdx + 1}
+          total={queue.length}
+          onSkip={advanceQueue}
+          onStop={stopAuto}
+        />
+      ) : (
+        queue.length > 0 && (
+          <DialQueueHud pos={queueIdx + 1} total={queue.length} onSkip={advanceQueue} onStop={stopQueue} />
+        )
+      )}
+      {callHint && (
+        <div className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-emerald-200 bg-white px-4 py-2.5 shadow-lg">
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-emerald-100 text-emerald-700">📞</span>
+          <div className="text-xs leading-tight">
+            <div className="font-semibold text-gray-900">
+              {dialer.status === "initializing" ? (
+                "Starting dialer… (allow mic access)"
+              ) : dialer.status === "ringing" ? (
+                <>Ringing <span className="font-mono tnum">{callHint}</span>…</>
+              ) : dialer.status === "oncall" ? (
+                <>On call with <span className="font-mono tnum">{callHint}</span></>
+              ) : dialer.status === "error" ? (
+                "Dialer error"
+              ) : (
+                <>Calling <span className="font-mono tnum">{callHint}</span>…</>
+              )}
+            </div>
+            <div className="text-gray-500">
+              {dialer.status === "error"
+                ? dialer.error || "see console"
+                : "In-browser call (Twilio) · this tab handles the audio"}
+            </div>
+          </div>
+          {dialer.status === "oncall" && (
+            <TransferControl agents={agents} onTransfer={handleTransfer} result={xferMsg} />
+          )}
+          {(dialer.status === "connecting" || dialer.status === "ringing" || dialer.status === "oncall") && (
+            <button
+              onClick={endCall}
+              className="ml-1 rounded-md bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+            >
+              Hang up
+            </button>
+          )}
+          <button
+            onClick={() => setCallHint(null)}
+            className="ml-1 text-gray-400 transition-colors hover:text-gray-700"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="fixed bottom-40 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-violet-200 bg-white px-4 py-2.5 shadow-lg">
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-700">📨</span>
+          <div className="text-xs font-medium text-gray-800">{notice}</div>
+          <button onClick={() => setNotice(null)} className="ml-1 text-gray-400 transition-colors hover:text-gray-700">
+            ✕
+          </button>
+        </div>
+      )}
+      {dialer.lastCall && dialer.statuses.length > 0 && (
+        <CallNotesCard call={dialer.lastCall} statuses={dialer.statuses} onSubmit={handleCallLog} />
+      )}
+      {smsOpen && <SmsDropModal leads={pickedLeads} onClose={() => setSmsOpen(false)} />}
+      {passoff && (
+        <PassoffPopup
+          passoff={passoff}
+          onOpen={(id) => {
+            openLead(id);
+            setPassoff(null);
+          }}
+          onDismiss={() => setPassoff(null)}
+        />
+      )}
+    </div>
+  );
+}
