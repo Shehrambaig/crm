@@ -37,6 +37,13 @@ export interface Lead {
   dialing?: string | null;
   latest_conv_notes?: string | null;
   ai_summary?: string | null;
+  // Acquisition grid fields (map to Podio Seller-Leads: Call Attempt Status 1–10,
+  // Seller asking $, Max Allowable Offer, Last Contacted Date). Optional — the grid
+  // renders "—"/"never"/0 until the backend projects them, so it degrades honestly.
+  attempt_count?: number | null;
+  seller_asking?: number | null;
+  mao?: number | null;
+  last_contacted?: string | null;
   bucket: Bucket;
   compliance?: {
     callable: boolean;
@@ -103,6 +110,9 @@ export interface Strategy {
   sms_template_id: number | null;
   sms_template_title: string | null;
   is_default: boolean;
+  sms_before_call: boolean;
+  sms_before_delay_sec: number;
+  vm_recording_id: number | null;
 }
 export type StrategyInput = Omit<Strategy, "id">;
 export interface SmsTemplate {
@@ -194,7 +204,15 @@ export interface DialerConfig {
   caller_ids: Record<string, unknown> | null;
   outbound_statuses: CallStatusOption[];
   identity?: string | null;
+  /** which account minted the token: "twilio" = the CRM's own; "smrtphone" = resale fallback */
+  provider?: "twilio" | "smrtphone";
 }
+// Short-lived AssemblyAI streaming token (browser streams the call audio for VM detection)
+export async function fetchTranscribeToken(): Promise<string | null> {
+  const r = await fetch(API_BASE + "/api/dialer/transcribe-token");
+  return r.ok ? (await r.json()).token : null;
+}
+
 export function postCallLog(
   callSid: string,
   body: { notes?: string; status_id?: number; status_text?: string },
@@ -204,6 +222,31 @@ export function postCallLog(
     saved?: Record<string, unknown>;
     error?: string;
   }>;
+}
+
+// Voicemail-drop clips (the call stays on smrtPhone; we inject this audio into it)
+export interface VmRecording {
+  id: number;
+  name: string;
+  mime: string;
+  created_at: string;
+}
+export async function fetchVmRecordings(): Promise<VmRecording[]> {
+  const r = await fetch(API_BASE + "/api/vm/recordings");
+  return r.ok ? (await r.json()).recordings : [];
+}
+export async function uploadVmRecording(name: string, blob: Blob): Promise<{ ok: boolean; id?: number }> {
+  const fd = new FormData();
+  fd.append("name", name);
+  fd.append("file", blob, "vm.webm");
+  const r = await fetch(API_BASE + "/api/vm/recordings", { method: "POST", body: fd });
+  return r.ok ? r.json() : { ok: false };
+}
+export async function deleteVmRecording(id: number): Promise<void> {
+  await fetch(API_BASE + `/api/vm/recordings/${id}`, { method: "DELETE" });
+}
+export function vmAudioUrl(id: number): string {
+  return API_BASE + `/api/vm/recordings/${id}/audio`;
 }
 
 // Call transfer / pass-off
@@ -248,6 +291,90 @@ export interface DialerTokenResult {
 }
 export function fetchDialerToken(to: string, podio_item_id?: number): Promise<DialerTokenResult> {
   return postJSON("/api/dialer/token", { to, podio_item_id }) as Promise<DialerTokenResult>;
+}
+
+// --- CRM-owned Twilio power dialer (app/twilio_dialer.py) ---------------------------
+// Distinct from the powerDialer* fns below, which drive the legacy smrtPhone campaign
+// puppet; these talk to the CRM's own multi-line engine and surface real error detail.
+async function postJSONOrThrow(url: string, body: unknown) {
+  const res = await fetch(API_BASE + url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      detail = (await res.json()).detail || detail;
+    } catch {
+      /* keep the status text */
+    }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export interface TwilioPdLeg {
+  call_sid: string | null;
+  lead_id: string;
+  name: string;
+  phone: string;
+  phase: string; // dialing|ringing|answered|bridged|vm_dropped|abandoned|no_answer|done|failed
+  answered_by: string | null;
+  secs: number;
+}
+export interface TwilioPdSnapshot {
+  session_id: string;
+  state: string; // waiting_agent|running|stopping|done
+  conference: string;
+  caller_id: string;
+  lines: number;
+  effective_lines: number;
+  queue_left: number;
+  operator_call_sid: string | null;
+  counters: {
+    humans_bridged: number;
+    humans_abandoned: number;
+    abandon_rate: number;
+    vm_dropped: number;
+    completed: number;
+  };
+  legs: TwilioPdLeg[];
+  actions: { t: number; msg: string }[];
+}
+export interface TwilioPdStartResult {
+  ok: boolean;
+  session_id: string;
+  conference: string;
+  accepted: number;
+  excluded: { lead_id: string; reasons: string[] }[];
+  connect_params: Record<string, string>;
+}
+export function twilioPdStart(body: {
+  leads: { lead_id: string; phone: string; name?: string; state?: string | null }[];
+  lines?: number;
+  caller_id?: string;
+  vm_clip_id?: number | null;
+  surplus_policy?: "hangup" | "message";
+  surplus_clip_id?: number | null;
+  sms_template_id?: number | null;
+  sms_wait_secs?: number;
+}): Promise<TwilioPdStartResult> {
+  return postJSONOrThrow("/api/twilio/pd/start", body);
+}
+export async function twilioPdState(sessionId: string): Promise<TwilioPdSnapshot> {
+  const r = await fetch(API_BASE + `/api/twilio/pd/${encodeURIComponent(sessionId)}/state`);
+  if (!r.ok) throw new Error("pd state " + r.status);
+  return r.json();
+}
+export function twilioPdStop(sessionId: string): Promise<{ ok: boolean }> {
+  return postJSONOrThrow(`/api/twilio/pd/${encodeURIComponent(sessionId)}/stop`, {});
+}
+export function twilioPdLineVm(sessionId: string, callSid: string): Promise<{ ok: boolean }> {
+  return postJSONOrThrow(`/api/twilio/pd/${encodeURIComponent(sessionId)}/line/vm`, { call_sid: callSid });
+}
+export function twilioPdLineHangup(sessionId: string, callSid: string): Promise<{ ok: boolean }> {
+  return postJSONOrThrow(`/api/twilio/pd/${encodeURIComponent(sessionId)}/line/hangup`, { call_sid: callSid });
 }
 
 // Live state of the browser auto-dialer, surfaced in the desk HUD.
@@ -320,6 +447,148 @@ export function postDeskStatus(status: string, prev?: string) {
   return postJSON(`/api/desk/status`, { status, prev });
 }
 
+/* --------- power dialer: drive smrtPhone's server-side campaign engine (run3) ---------
+   Scope the campaign to the selected CRM leads (tag → fieldsMapping → resync), then
+   start/pause and read live session state. The 4-line concurrency + lead source are the
+   smrtPhone campaign's own settings; these endpoints orchestrate it. */
+export interface PdLead {
+  podio_item_id: number;
+  name?: string | null;
+  phone?: string | null;
+}
+export interface PdBlocked {
+  podio_item_id: number;
+  name?: string | null;
+  reasons: string[];
+}
+export interface PdRunResult {
+  campaign_id: string;
+  batch_value: string;
+  requested: number;
+  callable: PdLead[];
+  blocked: PdBlocked[];
+  tagged: number[];
+  tag_errors: { podio_item_id: number; error: string }[];
+  imported?: number | null;
+  skipped?: number | null;
+  session_id?: string | null;
+  started: boolean;
+  warning?: string;
+}
+export interface PdSessionStats {
+  lastState?: string;
+  idle?: number;
+  break?: number;
+  connected?: number;
+  dialing?: number;
+  total?: number;
+}
+export interface PdSessionState {
+  sessionStats?: PdSessionStats | null;
+  error?: boolean;
+  message?: string;
+}
+
+export async function powerDialerRun(body: {
+  podio_item_ids: number[];
+  campaign_id?: string;
+  batch_value?: string;
+  start?: boolean;
+  call_sid?: string;
+}): Promise<PdRunResult> {
+  const r = await fetch(API_BASE + "/api/powerdialer/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail || `run ${r.status}`);
+  return r.json();
+}
+export async function powerDialerSessions(
+  campaignId?: string,
+): Promise<{ campaign_id: string; session_id: string | null; sessions: unknown }> {
+  const q = campaignId ? `?campaign_id=${encodeURIComponent(campaignId)}` : "";
+  const r = await fetch(API_BASE + "/api/powerdialer/sessions" + q);
+  if (!r.ok) throw new Error(`sessions ${r.status}`);
+  return r.json();
+}
+export async function powerDialerState(sessionId: string): Promise<PdSessionState> {
+  const r = await fetch(API_BASE + `/api/powerdialer/session/${encodeURIComponent(sessionId)}/state`);
+  if (!r.ok) throw new Error(`state ${r.status}`);
+  return r.json();
+}
+export function powerDialerStart(
+  body: { campaign_id?: string; call_sid?: string; session_id?: string } = {},
+): Promise<{ ok: boolean; session_id?: string | null }> {
+  return postJSON("/api/powerdialer/start", body) as Promise<{ ok: boolean; session_id?: string | null }>;
+}
+export function powerDialerPause(campaign_id?: string): Promise<{ ok: boolean }> {
+  return postJSON("/api/powerdialer/pause", { campaign_id }) as Promise<{ ok: boolean }>;
+}
+export function powerDialerTerminate(campaign_id: string, lead_id: string): Promise<{ ok: boolean }> {
+  return postJSON("/api/powerdialer/line/terminate", { campaign_id, lead_id }) as Promise<{ ok: boolean }>;
+}
+export function powerDialerLineVm(
+  campaign_id: string,
+  lead_id: string,
+  recording_id?: string,
+): Promise<{ ok: boolean }> {
+  return postJSON("/api/powerdialer/line/vm", { campaign_id, lead_id, recording_id }) as Promise<{ ok: boolean }>;
+}
+
+// Orchestration: first answer bridges to the operator; machine / surplus-answer lines get a
+// VM drop + hang-up. Event-driven — the runner is fed line events and exposes a snapshot.
+export type PdPhase = "ringing" | "human" | "machine" | "connected" | "vm_dropped" | "dead";
+export interface PdLine {
+  lead_id: string;
+  phase: PdPhase | null;
+  vm_dropped: boolean;
+}
+export interface PdAction {
+  action: string;
+  lead_id: string;
+  reason?: string;
+  error?: string;
+}
+export interface PdOrchestrateSnapshot {
+  campaign_id: string;
+  session_id: string;
+  connected_lead: string | null;
+  lines: PdLine[];
+  actions: PdAction[];
+  vm_dropped: number;
+}
+export function powerDialerOrchestrateStart(body: {
+  campaign_id: string;
+  session_id: string;
+  vm_recording_id?: string;
+}): Promise<{ ok: boolean; session_id: string; campaign_id: string }> {
+  return postJSON("/api/powerdialer/orchestrate/start", body) as Promise<{
+    ok: boolean;
+    session_id: string;
+    campaign_id: string;
+  }>;
+}
+export async function powerDialerOrchestrateState(sessionId: string): Promise<PdOrchestrateSnapshot | null> {
+  const r = await fetch(API_BASE + `/api/powerdialer/orchestrate/${encodeURIComponent(sessionId)}/state`);
+  return r.ok ? r.json() : null;
+}
+export function powerDialerOrchestrateEvent(
+  session_id: string,
+  event: Record<string, unknown>,
+): Promise<{ ok: boolean; action?: PdAction | null }> {
+  return postJSON("/api/powerdialer/orchestrate/event", { session_id, event }) as Promise<{
+    ok: boolean;
+    action?: PdAction | null;
+  }>;
+}
+export function powerDialerOrchestrateStop(session_id: string): Promise<{ ok: boolean; stopped: boolean }> {
+  return postJSON("/api/powerdialer/orchestrate/stop", { session_id }) as Promise<{
+    ok: boolean;
+    stopped: boolean;
+  }>;
+}
+
 export interface Comm {
   comm_type?: string | null;
   inbound_status?: string | null;
@@ -349,9 +618,59 @@ export interface InboundCall {
   podio_created?: string | null;
 }
 
-export async function fetchLeadComms(id: number): Promise<Comm[]> {
+/* ----- lead comms: in-memory TTL cache so revisiting a lead is instant and the next
+   leads in the queue can be warmed while the agent works the current one. Also dedupes
+   concurrent loads of the same lead (no double-fetch on rapid navigation). */
+const COMMS_TTL_MS = 60_000;
+interface CommsEntry {
+  at: number;
+  comms: Comm[];
+  inflight?: Promise<Comm[]>;
+}
+const commsCache = new Map<number, CommsEntry>();
+
+async function loadComms(id: number): Promise<Comm[]> {
   const r = await fetch(API_BASE + `/api/leads/${id}/communications`);
-  return r.ok ? (await r.json()).communications : [];
+  const comms = r.ok ? (await r.json()).communications : [];
+  commsCache.set(id, { at: Date.now(), comms });
+  return comms;
+}
+
+/** Lead comms, served from cache within TTL; in-flight loads are shared, not duplicated. */
+export function fetchLeadComms(id: number): Promise<Comm[]> {
+  const e = commsCache.get(id);
+  if (e?.inflight) return e.inflight;
+  if (e && Date.now() - e.at < COMMS_TTL_MS) return Promise.resolve(e.comms);
+  const inflight = loadComms(id);
+  commsCache.set(id, { at: e?.at ?? 0, comms: e?.comms ?? [], inflight });
+  return inflight.finally(() => {
+    const cur = commsCache.get(id);
+    if (cur?.inflight === inflight) cur.inflight = undefined;
+  });
+}
+
+/** Synchronous peek for instant first paint (skip the spinner) when already cached + fresh. */
+export function cachedComms(id: number): Comm[] | null {
+  const e = commsCache.get(id);
+  return e && !e.inflight && Date.now() - e.at < COMMS_TTL_MS ? e.comms : null;
+}
+
+/** Warm the cache for a lead the agent is likely to open next (fire-and-forget). */
+export function prefetchLeadComms(id: number): void {
+  void fetchLeadComms(id).catch(() => {});
+}
+
+/** Drop a lead's cached comms (it changed upstream) so the next view reloads it. */
+export function invalidateComms(id: number): void {
+  commsCache.delete(id);
+}
+
+/** One agenda-projected lead, or null if it no longer belongs in the agenda (deleted /
+ *  closed / not a seller lead). Used to patch a single SSE-changed row in place. */
+export async function fetchAgendaItem(id: number): Promise<Lead | null> {
+  const r = await fetch(API_BASE + `/api/agenda/item/${id}`);
+  if (!r.ok) return null;
+  return (await r.json()).lead ?? null;
 }
 export async function fetchInbound(): Promise<InboundCall[]> {
   const r = await fetch(API_BASE + "/api/inbound");
@@ -367,6 +686,8 @@ export interface User {
   podio_user_id?: number | null;
   employee_id?: string | null;
   is_manager: boolean;
+  /** on CRM_ADMIN_EMAILS — may open /admin (phone system) and use coach controls */
+  is_admin?: boolean;
 }
 export async function fetchMe(): Promise<User | null> {
   const r = await fetch(API_BASE + "/api/auth/me");
@@ -418,6 +739,36 @@ export function useAgenda(onEvent?: (e: StreamEvent) => void) {
       .then((a) => alive && (setAgenda(a), setSource("live")))
       .catch(() => alive && (setAgenda(MOCK), setSource("demo")));
 
+    // Throttled authoritative refetch: a burst of upstream changes collapses to at most
+    // one /api/agenda per RECONCILE_MS (kills the old refetch-per-event storm). The
+    // single-row patch below keeps the UI instant in between; this fixes counts + order.
+    const RECONCILE_MS = 1000;
+    let lastRun = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const reconcile = () => {
+      lastRun = Date.now();
+      fetchAgenda().then((a) => alive && setAgenda(a)).catch(() => {});
+    };
+    const scheduleReconcile = () => {
+      const since = Date.now() - lastRun;
+      if (since >= RECONCILE_MS) return reconcile(); // leading edge — run now
+      if (timer) return; // trailing run already queued
+      timer = setTimeout(() => {
+        timer = null;
+        reconcile();
+      }, RECONCILE_MS - since);
+    };
+
+    // Patch a single lead into the current agenda immediately (instant feel), no full
+    // reload; null removes it (deleted / closed / reassigned out of view).
+    const patchLead = (id: number, lead: Lead | null) =>
+      setAgenda((cur) => {
+        if (!cur) return cur;
+        const leads = cur.leads.filter((l) => l.podio_item_id !== id);
+        if (lead) leads.unshift(lead); // to the top; the reconcile refetch re-sorts
+        return { ...cur, leads };
+      });
+
     const noStream =
       typeof location !== "undefined" && new URLSearchParams(location.search).has("nostream");
     try {
@@ -433,15 +784,25 @@ export function useAgenda(onEvent?: (e: StreamEvent) => void) {
         } catch {
           return; // "ping"/connected lines aren't JSON — ignore
         }
-        if (parsed) onEventRef.current?.(parsed);
-        // any item change upstream — re-pull the agenda
-        fetchAgenda().then((a) => alive && setAgenda(a)).catch(() => {});
+        if (!parsed) return;
+        onEventRef.current?.(parsed);
+        const id = parsed.item_id;
+        if (id != null) {
+          invalidateComms(id); // its call/text history may have changed too
+          if (parsed.event === "delete") {
+            patchLead(id, null); // instant remove
+          } else if (parsed.event === "item.create" || parsed.event === "item.update") {
+            fetchAgendaItem(id).then((lead) => alive && patchLead(id, lead)).catch(() => {});
+          }
+        }
+        scheduleReconcile(); // authoritative counts/order, throttled
       };
     } catch {
       /* no SSE in this environment */
     }
     return () => {
       alive = false;
+      if (timer) clearTimeout(timer);
       esRef.current?.close();
     };
   }, []);

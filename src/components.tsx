@@ -1,11 +1,13 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import {
   fetchLeadComms,
+  cachedComms,
   postAi,
   postSms,
   postSmsDrop,
   postLeadSlack,
+  vmAudioUrl,
   AI_KINDS,
   type AiKind,
   type Bucket,
@@ -18,29 +20,28 @@ import {
   type AutoDialState,
   type CallStatusOption,
   type Agent,
+  type VmRecording,
 } from "./api";
 import {
   BUCKETS,
   DISPOSITIONS,
   type Disposition,
+  type LeadSort,
+  type SortKey,
   bucketMeta,
+  daysSince,
   dispoBtn,
   displayName,
   dueLabel,
   firstPhone,
   fmtDate,
   initials,
+  lastLabel,
+  money,
   place,
   tempMeta,
+  tempRank,
 } from "./lib";
-
-function CallPill() {
-  return (
-    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-100 text-purple-700">
-      CALL
-    </span>
-  );
-}
 
 /* ============================ TOP NAV ============================ */
 export function TopNav(props: {
@@ -48,8 +49,8 @@ export function TopNav(props: {
   live: boolean;
   clock: string;
   onCallNext: () => void;
-  tab: "desk" | "reports" | "inbound" | "strategy";
-  onTab: (t: "desk" | "reports" | "inbound" | "strategy") => void;
+  tab: "desk" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer";
+  onTab: (t: "desk" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer") => void;
   user: { name: string; avatar?: string | null; isManager: boolean };
   onLogout: () => void;
   reminders: number;
@@ -58,9 +59,13 @@ export function TopNav(props: {
   const { agent } = props;
   const TITLES: Record<string, string> = {
     desk: "AI Voice Call Center",
+    inbox: "Inbox",
+    monitor: "Live Monitoring",
     reports: "Reports",
     inbound: "Inbound",
     strategy: "Set Strategy",
+    playlist: "Playlist",
+    powerdialer: "Multi-Line Power Dialer",
   };
   return (
     <header className="flex h-16 shrink-0 items-center gap-4 border-b border-gray-200 bg-white px-6">
@@ -133,14 +138,42 @@ export function TopNav(props: {
 }
 
 /* ============================ SIDEBAR ============================ */
-type Tab = "desk" | "reports" | "inbound" | "strategy";
-export function Sidebar(props: { tab: Tab; onTab: (t: Tab) => void }) {
-  const items: { key: Tab; label: string; icon: ReactNode; live?: boolean }[] = [
+type Tab = "desk" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer";
+export function Sidebar(props: {
+  tab: Tab;
+  onTab: (t: Tab) => void;
+  runActive?: boolean;
+  inboxUnread?: number;
+  isAdmin?: boolean;
+  onAdmin?: () => void;
+}) {
+  const items: { key: Tab; label: string; icon: ReactNode; live?: boolean; runDot?: boolean; badge?: number }[] = [
     {
       key: "desk",
       label: "Voice Call Center",
       live: true,
       icon: <path d="M15.5 14.5 13 17a15 15 0 0 1-6-6l2.5-2.5L8 4H4a16 16 0 0 0 16 16v-4z" />,
+    },
+    {
+      key: "inbox",
+      label: "Inbox",
+      badge: props.inboxUnread,
+      icon: (
+        <>
+          <path d="M21 11a8 8 0 0 1-8 8H4l1.5-3A8 8 0 1 1 21 11z" />
+          <path d="M8.5 10h7M8.5 13h4" />
+        </>
+      ),
+    },
+    {
+      key: "monitor",
+      label: "Monitoring",
+      icon: (
+        <>
+          <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z" />
+          <circle cx="12" cy="12" r="2.8" />
+        </>
+      ),
     },
     {
       key: "reports",
@@ -170,6 +203,22 @@ export function Sidebar(props: { tab: Tab; onTab: (t: Tab) => void }) {
           <path d="M4 8h16M4 16h16" />
           <circle cx="9" cy="8" r="2.3" />
           <circle cx="15" cy="16" r="2.3" />
+        </>
+      ),
+    },
+    {
+      key: "playlist",
+      label: "Playlist",
+      runDot: true,
+      icon: <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" />,
+    },
+    {
+      key: "powerdialer",
+      label: "Power Dialer",
+      icon: (
+        <>
+          <path d="M15.5 14.5 13 17a15 15 0 0 1-6-6l2.5-2.5L8 4H4a16 16 0 0 0 16 16v-4z" />
+          <path d="M15 3h6M15 7h6M15 11h4" />
         </>
       ),
     },
@@ -208,38 +257,95 @@ export function Sidebar(props: { tab: Tab; onTab: (t: Tab) => void }) {
               >
                 {it.icon}
               </svg>
-              {it.label}
+              <span className="flex-1 text-left">{it.label}</span>
               {it.live && (
                 <span
-                  className={`ml-auto rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                  className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
                     on ? "bg-white/20 text-white" : "bg-red-500 text-white"
                   }`}
                 >
                   LIVE
                 </span>
               )}
+              {!!it.badge && (
+                <span
+                  className={`grid h-4 min-w-[18px] place-items-center rounded-full px-1 text-[9px] font-bold ${
+                    on ? "bg-white/20 text-white" : "bg-blue-600 text-white"
+                  }`}
+                >
+                  {it.badge}
+                </span>
+              )}
+              {it.runDot && props.runActive && (
+                <span className="pulse-ring h-2 w-2 rounded-full bg-emerald-500 text-emerald-500" />
+              )}
             </button>
           );
         })}
       </nav>
       <div className="border-t border-gray-100 p-3">
-        <button className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-900">
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.8}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="h-[18px] w-[18px]"
+        {props.isAdmin ? (
+          <button
+            onClick={props.onAdmin}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-900"
           >
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-          Settings
-        </button>
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.8}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-[18px] w-[18px]"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span className="flex-1 text-left">Phone Admin</span>
+            <span className="rounded bg-violet-50 px-1.5 py-px text-[9px] font-semibold uppercase text-violet-600">Admin</span>
+          </button>
+        ) : (
+          <div className="px-3 py-2 text-[10px] text-gray-300">Phone settings are managed by an admin.</div>
+        )}
       </div>
     </aside>
+  );
+}
+
+/* ============================ RESUME BAR ============================ */
+// Reflects a live Playlist run at the top of the Desk content — pulsing dot,
+// strategy, Lead i/N, progress, current lead · phase, Resume →. Shared state
+// replaces the prototype's localStorage cross-page bus.
+const RUN_PHASE_LABEL: Record<string, string> = {
+  connected: "Live", dialing: "Dialing", ringing: "Ringing", paused: "Paused",
+  voicemail: "Voicemail", texting: "Texting", noanswer: "No answer", waiting: "Waiting", skipped: "Skipped",
+};
+export function ResumeBar(props: {
+  run: { strategy: string; total: number; idx: number; leadName: string; phase: string };
+  onResume: () => void;
+}) {
+  const { run } = props;
+  const pct = run.total ? Math.round((run.idx / run.total) * 100) : 0;
+  return (
+    <button
+      onClick={props.onResume}
+      className="flex w-full items-center gap-3.5 rounded-lg bg-gray-900 px-4 py-2.5 text-left text-white shadow-md transition-colors hover:bg-black"
+    >
+      <span className="inline-flex items-center gap-1.5 text-sm font-bold">
+        <span className="pulse-ring h-2 w-2 rounded-full bg-emerald-400 text-emerald-400" /> Run in progress
+      </span>
+      <span className="text-xs font-medium text-white/50">{run.strategy}</span>
+      <span className="font-mono text-xs tnum text-white/70">
+        Lead {run.idx + 1}/{run.total}
+      </span>
+      <span className="h-[5px] w-[120px] overflow-hidden rounded-full bg-white/15">
+        <span className="block h-full bg-white" style={{ width: pct + "%" }} />
+      </span>
+      <span className="text-xs font-semibold">
+        {run.leadName} · {RUN_PHASE_LABEL[run.phase] || "Running"}
+      </span>
+      <span className="ml-auto inline-flex items-center gap-1 text-sm font-bold">Resume →</span>
+    </button>
   );
 }
 
@@ -388,7 +494,189 @@ export function FilterBar(props: {
   );
 }
 
-/* ============================ LEAD LIST ============================ */
+/* ============================ LEAD GRID ============================ */
+// The dense, sortable, Podio-style data grid — the core of the acquisitions desk.
+// Replaces the old stacked lead cards: 12 columns + a checkbox rail, sticky
+// sortable headers, a 3px bucket-urgency left border, and a single horizontal
+// scroll so the full column set survives next to the 400px detail panel.
+type GridCol = { k: SortKey; t: string; w: string; a: string };
+const LEAD_COLS: GridCol[] = [
+  { k: "name", t: "Seller", w: "minmax(172px,1.5fr)", a: "justify-start text-left" },
+  { k: "place", t: "Property", w: "minmax(118px,1fr)", a: "justify-start text-left" },
+  { k: "phone", t: "Phone", w: "132px", a: "justify-start text-left" },
+  { k: "temp", t: "Temp", w: "80px", a: "justify-start text-left" },
+  { k: "status", t: "Status", w: "minmax(132px,1fr)", a: "justify-start text-left" },
+  { k: "source", t: "Source", w: "104px", a: "justify-start text-left" },
+  { k: "att", t: "Att", w: "46px", a: "justify-center text-center" },
+  { k: "want", t: "Wants", w: "84px", a: "justify-end text-right" },
+  { k: "mao", t: "MAO", w: "84px", a: "justify-end text-right" },
+  { k: "last", t: "Last", w: "68px", a: "justify-start text-left" },
+  { k: "due", t: "Next", w: "104px", a: "justify-start text-left" },
+  { k: "assignee", t: "Rep", w: "128px", a: "justify-start text-left" },
+];
+const LEAD_GRID_COLS = "40px " + LEAD_COLS.map((c) => c.w).join(" ");
+const nameInitials = (name: string) =>
+  name.trim().split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase() || "··";
+
+function GridCheck({ checked, onChange }: { checked: boolean; onChange?: () => void }) {
+  return (
+    <span
+      role="checkbox"
+      aria-checked={checked}
+      onClick={onChange ? (e) => { e.stopPropagation(); onChange(); } : undefined}
+      className={`grid h-4 w-4 place-items-center rounded-[4px] text-[10px] font-bold leading-none transition-colors ${
+        checked ? "border border-blue-600 bg-blue-600 text-white" : "border border-gray-300 bg-white text-transparent hover:border-blue-400"
+      }`}
+    >
+      ✓
+    </span>
+  );
+}
+
+function TempCell({ lead }: { lead: Lead }) {
+  if (tempRank(lead.lead_temperature) === 0)
+    return <span className="text-[10px] font-medium text-gray-400">New</span>;
+  const t = tempMeta(lead.lead_temperature);
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ${t.badge}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${t.dot}`} />
+      {t.label}
+    </span>
+  );
+}
+
+function GridCell({ k, lead, worked }: { k: SortKey; lead: Lead; worked: boolean }) {
+  switch (k) {
+    case "name":
+      return (
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-blue-100 text-[9px] font-bold text-blue-700">
+            {initials(lead)}
+          </span>
+          <span className="truncate text-[13px] font-semibold text-gray-900">{displayName(lead)}</span>
+          {worked && <span className="shrink-0 text-[11px] text-emerald-600" title="Dispositioned">✓</span>}
+        </span>
+      );
+    case "place":
+      return <span className="truncate text-gray-700">{place(lead)}</span>;
+    case "phone":
+      return <span className="font-mono text-[11px] tnum text-gray-700">{firstPhone(lead) || "—"}</span>;
+    case "temp":
+      return <TempCell lead={lead} />;
+    case "status": {
+      const comp = lead.compliance;
+      return (
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate text-gray-500">{lead.lead_status || "—"}</span>
+          {comp && !comp.callable && (
+            <span className="shrink-0 rounded bg-amber-50 px-1 py-px text-[9px] font-semibold text-amber-700" title={comp.reasons.join("; ")}>
+              {comp.suppressed ? "DNC" : "after-hrs"}
+            </span>
+          )}
+        </span>
+      );
+    }
+    case "source":
+      return <span className="truncate text-[10px] text-gray-400">{lead.lead_source || "—"}</span>;
+    case "att":
+      return <span className={`font-mono ${lead.attempt_count ? "text-gray-700" : "text-gray-400"}`}>{lead.attempt_count ?? 0}</span>;
+    case "want":
+      return <span className={`font-mono ${lead.seller_asking != null ? "text-gray-700" : "text-gray-400"}`}>{money(lead.seller_asking)}</span>;
+    case "mao":
+      return <span className={`font-mono font-semibold ${lead.mao != null ? "text-gray-900" : "text-gray-400"}`}>{money(lead.mao)}</span>;
+    case "last": {
+      const d = daysSince(lead.last_contacted);
+      return <span className="text-gray-400" title={d != null ? `${d} days ago` : "never contacted"}>{lastLabel(d)}</span>;
+    }
+    case "due": {
+      const due = dueLabel(lead.follow_up_date);
+      if (!due) return <span className="text-gray-400">Unscheduled</span>;
+      const today = /today/i.test(due.text);
+      return <span className={`truncate font-medium ${due.overdue ? "text-red-600" : today ? "text-amber-600" : "text-gray-500"}`}>{due.text}</span>;
+    }
+    case "assignee": {
+      const name = lead.assigned_to?.title;
+      const un = !name || name === "Unassigned";
+      return (
+        <span className="flex min-w-0 items-center gap-1.5">
+          {!un && (
+            <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-gray-100 text-[8px] font-bold text-gray-600">
+              {nameInitials(name!)}
+            </span>
+          )}
+          <span className={`truncate text-[10px] ${un ? "text-gray-400" : "text-gray-500"}`}>{name || "Unassigned"}</span>
+        </span>
+      );
+    }
+    default:
+      return null;
+  }
+}
+
+function LeadGridRow(props: {
+  lead: Lead;
+  selected: boolean;
+  checked: boolean;
+  worked: boolean;
+  onSelect: (id: number) => void;
+  onToggle: (id: number) => void;
+}) {
+  const { lead, selected, checked } = props;
+  const bg = selected ? "bg-blue-50" : checked ? "bg-blue-50/45" : "hover:bg-gray-50";
+  return (
+    <div
+      onClick={() => props.onSelect(lead.podio_item_id)}
+      style={{ gridTemplateColumns: LEAD_GRID_COLS }}
+      className={`grid min-h-[40px] cursor-pointer items-center border-b border-l-[3px] border-gray-100 ${bucketMeta(lead.bucket).leftBorder} ${bg} transition-colors`}
+    >
+      <div className="grid place-items-center">
+        <GridCheck checked={checked} onChange={() => props.onToggle(lead.podio_item_id)} />
+      </div>
+      {LEAD_COLS.map((c) => (
+        <div key={c.k} className={`flex min-w-0 items-center ${c.a} px-2.5 text-[12px]`}>
+          <GridCell k={c.k} lead={lead} worked={props.worked} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function LeadGridHeader(props: {
+  sort: LeadSort;
+  onSort: (k: SortKey) => void;
+  allChecked: boolean;
+  onToggleAll: () => void;
+}) {
+  return (
+    <div
+      style={{ gridTemplateColumns: LEAD_GRID_COLS }}
+      className="sticky top-0 z-[2] grid h-[34px] items-center border-b border-l-[3px] border-l-transparent border-gray-200 bg-white"
+    >
+      <div className="grid place-items-center">
+        <GridCheck checked={props.allChecked} onChange={props.onToggleAll} />
+      </div>
+      {LEAD_COLS.map((c) => {
+        const act = props.sort.key === c.k;
+        return (
+          <button
+            key={c.k}
+            onClick={() => props.onSort(c.k)}
+            title={"Sort by " + c.t}
+            className={`flex h-full items-center gap-1 ${c.a} px-2.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${
+              act ? "text-gray-900" : "text-gray-400 hover:text-gray-600"
+            }`}
+          >
+            {c.t}
+            <span className="text-[8px]" style={{ opacity: act ? 1 : 0.25 }}>
+              {act ? (props.sort.dir > 0 ? "▲" : "▼") : "▼"}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function LeadList(props: {
   leads: Lead[];
   viewLabel: string;
@@ -397,152 +685,87 @@ export function LeadList(props: {
   onSelect: (id: number) => void;
   picked: Set<number>;
   onToggle: (id: number) => void;
+  onToggleAllInView: (ids: number[], checked: boolean) => void;
   onClearPicked: () => void;
   onDialQueue: () => void;
   onSmsDrop: () => void;
+  sort: LeadSort;
+  onSort: (k: SortKey) => void;
 }) {
-  const pickedLeads = props.leads.filter((l) => props.picked.has(l.podio_item_id));
-  const callableCount = pickedLeads.filter((l) => l.compliance?.callable ?? true).length;
+  // `leads` arrives already ordered by the parent (single source of truth for sort
+  // order, so keyboard nav + the dial queue match exactly what's on screen).
+  const sorted = props.leads;
+  const ids = sorted.map((l) => l.podio_item_id);
+  const callableCount = sorted.filter(
+    (l) => props.picked.has(l.podio_item_id) && (l.compliance?.callable ?? true),
+  ).length;
   const selecting = props.picked.size > 0;
+  const allChecked = sorted.length > 0 && ids.every((id) => props.picked.has(id));
+
   return (
     <section className="flex min-w-0 flex-1 flex-col">
-      {selecting ? (
-        <div className="mb-2 flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2">
-          <span className="text-xs font-semibold text-blue-900">{props.picked.size} selected</span>
-          <span className="text-[11px] text-blue-700">· {callableCount} callable now</span>
-          <button
-            onClick={props.onDialQueue}
-            disabled={callableCount === 0}
-            className="ml-auto rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:bg-gray-300"
-          >
-            ● Dial queue ({callableCount})
-          </button>
-          <button
-            onClick={props.onSmsDrop}
-            className="rounded-md bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-700"
-          >
-            SMS drop
-          </button>
-          <button
-            onClick={props.onClearPicked}
-            className="rounded-md border border-gray-300 bg-white px-2 py-1 text-[11px] font-medium text-gray-600 hover:bg-gray-50"
-          >
-            Clear
-          </button>
-        </div>
-      ) : (
-        <div className="mb-2 flex items-center gap-2 px-1">
-          <h2 className="text-sm font-semibold text-gray-900">{props.viewLabel}</h2>
-          <span className="text-xs font-semibold tnum text-gray-400">{props.leads.length}</span>
-          <span className="ml-auto text-[11px] text-gray-400">select leads to power-dial or SMS-drop →</span>
-        </div>
-      )}
-      <div className="scroll min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-        {props.leads.length === 0 && (
-          <div className="grid place-items-center rounded-lg border border-dashed border-gray-300 bg-white py-16 text-center">
-            <div>
-              <p className="text-sm font-medium text-gray-500">Queue clear</p>
-              <p className="mt-1 text-xs text-gray-400">Nothing to work in this view.</p>
-            </div>
+      {/* section header — view name + count, selection actions, or the sort hint */}
+      <div className="mb-2 flex items-center gap-2 px-1">
+        <h2 className="text-sm font-semibold text-gray-900">{props.viewLabel}</h2>
+        <span className="text-xs font-semibold tnum text-gray-400">{sorted.length}</span>
+        {selecting && <span className="text-xs font-medium text-blue-600">· {props.picked.size} selected</span>}
+        {selecting ? (
+          <div className="ml-auto flex items-center gap-1.5">
+            <button
+              onClick={props.onDialQueue}
+              disabled={callableCount === 0}
+              className="rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:bg-gray-300"
+            >
+              ● Dial queue ({callableCount})
+            </button>
+            <button
+              onClick={props.onSmsDrop}
+              className="rounded-md bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-700"
+            >
+              SMS drop
+            </button>
+            <button
+              onClick={props.onClearPicked}
+              className="rounded-md border border-gray-300 bg-white px-2 py-1 text-[11px] font-medium text-gray-600 hover:bg-gray-50"
+            >
+              Clear
+            </button>
           </div>
+        ) : (
+          <span className="ml-auto text-[11px] text-gray-400">↕ click a column to sort · synced from Podio</span>
         )}
-        {props.leads.map((l, i) => (
-          <LeadCard
-            key={l.podio_item_id}
-            lead={l}
-            index={i}
-            selected={props.selectedId === l.podio_item_id}
-            dispo={props.worked[l.podio_item_id]}
-            onSelect={() => props.onSelect(l.podio_item_id)}
-            checked={props.picked.has(l.podio_item_id)}
-            onToggle={() => props.onToggle(l.podio_item_id)}
-          />
-        ))}
+      </div>
+
+      {/* the grid card — one horizontal scroll keeps all 12 columns next to the detail panel */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="scroll min-h-0 flex-1 overflow-auto">
+          <div style={{ minWidth: "1240px" }}>
+            <LeadGridHeader
+              sort={props.sort}
+              onSort={props.onSort}
+              allChecked={allChecked}
+              onToggleAll={() => props.onToggleAllInView(ids, allChecked)}
+            />
+            {sorted.map((l) => (
+              <LeadGridRow
+                key={l.podio_item_id}
+                lead={l}
+                selected={props.selectedId === l.podio_item_id}
+                checked={props.picked.has(l.podio_item_id)}
+                worked={!!props.worked[l.podio_item_id]}
+                onSelect={props.onSelect}
+                onToggle={props.onToggle}
+              />
+            ))}
+            {sorted.length === 0 && (
+              <div className="px-10 py-12 text-center text-sm text-gray-400">
+                Queue clear · nothing to work in this view.
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     </section>
-  );
-}
-
-function LeadCard(props: {
-  lead: Lead;
-  index: number;
-  selected: boolean;
-  dispo?: Disposition;
-  onSelect: () => void;
-  checked: boolean;
-  onToggle: () => void;
-}) {
-  const { lead: l, selected, checked } = props;
-  const t = tempMeta(l.lead_temperature);
-  const due = dueLabel(l.follow_up_date);
-  const bm = bucketMeta(l.bucket);
-  return (
-    <motion.button
-      onClick={props.onSelect}
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.22, delay: Math.min(props.index * 0.012, 0.3) }}
-      className={`relative w-full rounded-xl border border-gray-200 border-l-[3px] bg-white p-3.5 pr-9 text-left shadow-sm transition-all hover:shadow-md ${bm.leftBorder} ${
-        selected ? "ring-2 ring-blue-500 ring-offset-1" : ""
-      } ${checked ? "bg-blue-50/40" : ""}`}
-    >
-      <span
-        role="checkbox"
-        aria-checked={checked}
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onToggle();
-        }}
-        className={`absolute right-2 top-2 grid h-5 w-5 place-items-center rounded border text-[11px] font-bold transition-colors ${
-          checked ? "border-blue-600 bg-blue-600 text-white" : "border-gray-300 bg-white text-transparent hover:border-blue-400"
-        }`}
-      >
-        ✓
-      </span>
-      <div className="mb-2 flex flex-wrap items-center gap-1.5">
-        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${t.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${t.dot}`} />{t.label}</span>
-        {l.lead_status && (
-          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">{l.lead_status}</span>
-        )}
-        <CallPill />
-        {l.compliance && !l.compliance.callable && (
-          <span
-            className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
-            title={l.compliance.reasons.join("; ")}
-          >
-            {l.compliance.suppressed ? "DNC" : "after-hrs"}
-          </span>
-        )}
-        {props.dispo && (
-          <span className="ml-auto rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-            ✓ {props.dispo}
-          </span>
-        )}
-      </div>
-
-      <p className="mb-1 truncate text-sm font-semibold text-gray-900">{displayName(l)}</p>
-
-      <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-gray-500">
-        <span className="font-mono tnum text-gray-700">{firstPhone(l) || "no phone"}</span>
-        <span className="text-gray-300">·</span>
-        <span className="truncate">{place(l)}</span>
-        {l.lead_source && <span className="text-gray-400">· {l.lead_source}</span>}
-      </div>
-
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5">
-          <div className={`grid h-5 w-5 place-items-center rounded-full text-[9px] font-semibold text-white ${t.dot}`}>
-            {initials(l)}
-          </div>
-          <span className="text-[11px] text-gray-500">{l.assigned_to?.title || "Unassigned"}</span>
-        </div>
-        {due ? (
-          <span className={`text-xs font-medium ${due.overdue ? "text-red-600" : "text-gray-500"}`}>{due.text}</span>
-        ) : (
-          <span className="text-xs text-gray-400">unscheduled</span>
-        )}
-      </div>
-    </motion.button>
   );
 }
 
@@ -566,11 +789,15 @@ function whenStr(iso?: string | null) {
 }
 
 function CommsActivity({ leadId }: { leadId: number }) {
-  const [comms, setComms] = useState<Comm[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Paint cached comms instantly (no spinner) when we've seen this lead recently —
+  // prefetched neighbors and revisits show up immediately; still refresh in the bg.
+  const [comms, setComms] = useState<Comm[]>(() => cachedComms(leadId) ?? []);
+  const [loading, setLoading] = useState(() => cachedComms(leadId) === null);
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+    const cached = cachedComms(leadId);
+    setComms(cached ?? []);
+    setLoading(cached === null);
     fetchLeadComms(leadId).then((c) => {
       if (alive) {
         setComms(c);
@@ -1387,6 +1614,142 @@ export function TransferControl(props: {
         </button>
       </div>
       {props.result && <span className="text-[10px] text-gray-500">{props.result}</span>}
+    </div>
+  );
+}
+
+/* ===================== VOICEMAIL DROP ===================== */
+/** Manage prerecorded voicemail-drop clips (record in-browser or upload). The call
+ *  stays on smrtPhone; these clips get injected into the live call. */
+export function VmRecordings(props: {
+  recordings: VmRecording[];
+  busy?: boolean;
+  onUpload: (name: string, blob: Blob) => void;
+  onDelete: (id: number) => void;
+}) {
+  const [recording, setRecording] = useState(false);
+  const [name, setName] = useState("");
+  const recRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const start = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream);
+      chunksRef.current = [];
+      mr.ondataavailable = (e) => e.data.size && chunksRef.current.push(e.data);
+      mr.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        if (blob.size) props.onUpload(name.trim() || `Voicemail ${new Date().toLocaleDateString()}`, blob);
+        setName("");
+      };
+      recRef.current = mr;
+      mr.start();
+      setRecording(true);
+    } catch {
+      alert("Microphone access is needed to record a voicemail clip.");
+    }
+  };
+  const stop = () => {
+    recRef.current?.stop();
+    setRecording(false);
+  };
+  return (
+    <div className="rounded-xl border border-gray-200 bg-white p-4">
+      <h2 className="text-sm font-semibold text-gray-900">Voicemail drop clips</h2>
+      <p className="mb-3 text-xs text-gray-500">
+        Prerecorded messages to drop into a live call when you reach a lead's voicemail. The call
+        stays on smrtPhone — we just inject this audio.
+      </p>
+      <div className="mb-3 flex items-center gap-2">
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Clip name…"
+          className="flex-1 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:border-blue-400 focus:outline-none"
+        />
+        {recording ? (
+          <button onClick={stop} className="rounded-lg bg-rose-600 px-3 py-2 text-sm font-semibold text-white hover:bg-rose-700">
+            ■ Stop
+          </button>
+        ) : (
+          <button onClick={start} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700">
+            ● Record
+          </button>
+        )}
+        <label className="cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50">
+          Upload
+          <input
+            type="file"
+            accept="audio/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) props.onUpload(name.trim() || f.name.replace(/\.[^.]+$/, ""), f);
+              setName("");
+              e.target.value = "";
+            }}
+          />
+        </label>
+      </div>
+      {props.recordings.length === 0 ? (
+        <p className="text-xs text-gray-400">No clips yet — record or upload one.</p>
+      ) : (
+        <div className="space-y-2">
+          {props.recordings.map((r) => (
+            <div key={r.id} className="flex items-center gap-2 rounded-lg border border-gray-100 px-3 py-2">
+              <span className="truncate text-sm text-gray-800">{r.name}</span>
+              <audio controls src={vmAudioUrl(r.id)} className="ml-auto h-8" />
+              <button
+                onClick={() => props.onDelete(r.id)}
+                className="rounded-md border border-rose-200 px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
+              >
+                Delete
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** In-call "Drop VM" picker — appears while on a live call. */
+export function VmDropButton(props: {
+  recordings: VmRecording[];
+  busy?: boolean;
+  onDrop: (id: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (props.recordings.length === 0) return null;
+  if (!open) {
+    return (
+      <button
+        onClick={() => setOpen(true)}
+        className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-100"
+      >
+        ▶ Drop VM
+      </button>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border border-amber-200 bg-white p-1.5">
+      {props.recordings.map((r) => (
+        <button
+          key={r.id}
+          disabled={props.busy}
+          onClick={() => {
+            setOpen(false);
+            props.onDrop(r.id);
+          }}
+          className="rounded px-2 py-1 text-left text-[11px] font-medium text-gray-700 hover:bg-amber-50 disabled:opacity-50"
+        >
+          {r.name}
+        </button>
+      ))}
+      <button onClick={() => setOpen(false)} className="px-1 text-right text-[10px] text-gray-400 hover:text-gray-700">
+        cancel
+      </button>
     </div>
   );
 }

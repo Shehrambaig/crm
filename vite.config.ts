@@ -8,7 +8,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
-      "/api": "http://localhost:8099",
+      // ws:true so the live-coach WebSocket (/api/coach/ws) is proxied too (SSE is plain HTTP, unaffected).
+      "/api": { target: "http://localhost:8099", ws: true },
       "/podio": "http://localhost:8099",
       "/auth": "http://localhost:8099",
       "/health": "http://localhost:8099",
@@ -16,7 +17,7 @@ export default defineConfig({
   },
   preview: {
     proxy: {
-      "/api": "http://localhost:8099",
+      "/api": { target: "http://localhost:8099", ws: true },
       "/podio": "http://localhost:8099",
       "/auth": "http://localhost:8099",
       "/health": "http://localhost:8099",

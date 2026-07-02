@@ -5,20 +5,28 @@ import {
   createStrategy,
   updateStrategy,
   deleteStrategy,
+  fetchVmRecordings,
+  uploadVmRecording,
+  deleteVmRecording,
   type Strategy,
   type StrategyInput,
   type SmsTemplate,
+  type VmRecording,
 } from "./api";
+import { VmRecordings } from "./components";
 
 const BLANK: StrategyInput = {
   name: "",
   max_attempts: 3,
   delay_min_sec: 1,
   delay_max_sec: 5,
-  sms_enabled: true,
+  sms_enabled: false,
   sms_template_id: null,
   sms_template_title: null,
   is_default: false,
+  sms_before_call: true, // the new default flow: text → wait → call
+  sms_before_delay_sec: 10,
+  vm_recording_id: null,
 };
 
 /** "Set Strategy" — manage the named auto-dial rule sets the desk runner uses. */
@@ -29,16 +37,27 @@ export function StrategyManager() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
+  const [vms, setVms] = useState<VmRecording[]>([]);
   const refresh = () => fetchStrategies().then(setStrategies);
+  const refreshVms = () => fetchVmRecordings().then(setVms);
   useEffect(() => {
-    Promise.all([fetchStrategies(), fetchTemplates()])
-      .then(([s, t]) => {
+    Promise.all([fetchStrategies(), fetchTemplates(), fetchVmRecordings()])
+      .then(([s, t, v]) => {
         setStrategies(s);
         setTemplates(t);
+        setVms(v);
       })
       .catch((e) => setErr(String(e?.message || e)))
       .finally(() => setLoading(false));
   }, []);
+  const onVmUpload = async (name: string, blob: Blob) => {
+    await uploadVmRecording(name, blob);
+    refreshVms();
+  };
+  const onVmDelete = async (id: number) => {
+    await deleteVmRecording(id);
+    refreshVms();
+  };
 
   const save = async () => {
     if (!editing) return;
@@ -137,6 +156,7 @@ export function StrategyManager() {
           <StrategyForm
             value={editing}
             templates={templates}
+            recordings={vms}
             onChange={setEditing}
             onCancel={() => {
               setEditing(null);
@@ -145,6 +165,10 @@ export function StrategyManager() {
             onSave={save}
           />
         )}
+
+        <div className="mt-6">
+          <VmRecordings recordings={vms} onUpload={onVmUpload} onDelete={onVmDelete} />
+        </div>
       </div>
     </div>
   );
@@ -177,6 +201,7 @@ function NumberField(props: {
 function StrategyForm(props: {
   value: StrategyInput & { id?: number };
   templates: SmsTemplate[];
+  recordings: VmRecording[];
   onChange: (v: StrategyInput & { id?: number }) => void;
   onCancel: () => void;
   onSave: () => void;
@@ -226,7 +251,47 @@ function StrategyForm(props: {
           />
         </div>
 
-        <div className="rounded-lg border border-gray-200 bg-white p-3">
+        <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-3">
+          <div className="text-xs font-semibold text-gray-700">Texting</div>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-gray-600">SMS template</span>
+            <select
+              value={v.sms_template_id ?? ""}
+              onChange={(e) => set({ sms_template_id: e.target.value ? Number(e.target.value) : null })}
+              className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:border-blue-400 focus:outline-none"
+            >
+              <option value="">— pick a smrtPhone template —</option>
+              {props.templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title}
+                </option>
+              ))}
+            </select>
+            {v.sms_template_id != null && (
+              <p className="mt-1 line-clamp-2 text-[11px] text-gray-400">
+                {props.templates.find((t) => t.id === v.sms_template_id)?.preview}
+              </p>
+            )}
+          </label>
+          <label className="flex flex-wrap items-center gap-2">
+            <input
+              type="checkbox"
+              checked={v.sms_before_call}
+              onChange={(e) => set({ sms_before_call: e.target.checked })}
+              className="h-4 w-4 rounded border-gray-300"
+            />
+            <span className="text-xs font-medium text-gray-700">Text before calling, then wait</span>
+            <input
+              type="number"
+              min={0}
+              max={120}
+              value={v.sms_before_delay_sec}
+              disabled={!v.sms_before_call}
+              onChange={(e) => set({ sms_before_delay_sec: Number(e.target.value) })}
+              className="w-16 rounded-lg border border-gray-200 px-2 py-1 text-sm text-gray-800 focus:border-blue-400 focus:outline-none disabled:bg-gray-50"
+            />
+            <span className="text-xs text-gray-600">sec before the call</span>
+          </label>
           <label className="flex items-center gap-2">
             <input
               type="checkbox"
@@ -234,34 +299,33 @@ function StrategyForm(props: {
               onChange={(e) => set({ sms_enabled: e.target.checked })}
               className="h-4 w-4 rounded border-gray-300"
             />
-            <span className="text-xs font-medium text-gray-700">
-              Text the lead if every call goes unanswered
-            </span>
+            <span className="text-xs font-medium text-gray-700">Text again if every call goes unanswered</span>
           </label>
-          {v.sms_enabled && (
-            <label className="mt-3 flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-gray-600">Template</span>
-              <select
-                value={v.sms_template_id ?? ""}
-                onChange={(e) =>
-                  set({ sms_template_id: e.target.value ? Number(e.target.value) : null })
-                }
-                className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:border-blue-400 focus:outline-none"
-              >
-                <option value="">— pick a smrtPhone template —</option>
-                {props.templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title}
-                  </option>
-                ))}
-              </select>
-              {v.sms_template_id != null && (
-                <p className="mt-1 line-clamp-2 text-[11px] text-gray-400">
-                  {props.templates.find((t) => t.id === v.sms_template_id)?.preview}
-                </p>
-              )}
-            </label>
-          )}
+        </div>
+
+        <div className="rounded-lg border border-gray-200 bg-white p-3">
+          <label className="flex flex-col gap-1">
+            <span className="text-xs font-semibold text-gray-700">
+              Drop a voicemail when the call reaches voicemail
+            </span>
+            <select
+              value={v.vm_recording_id ?? ""}
+              onChange={(e) => set({ vm_recording_id: e.target.value ? Number(e.target.value) : null })}
+              className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-800 focus:border-blue-400 focus:outline-none"
+            >
+              <option value="">— don't drop a voicemail —</option>
+              {props.recordings.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+            {props.recordings.length === 0 && (
+              <span className="mt-1 text-[11px] text-amber-600">
+                No clips yet — record one in "Voicemail drop clips" below, then pick it here.
+              </span>
+            )}
+          </label>
         </div>
 
         <label className="flex items-center gap-2">

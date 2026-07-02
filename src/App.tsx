@@ -7,17 +7,20 @@ import {
   fetchReminders,
   fetchStrategies,
   fetchAgents,
+  fetchVmRecordings,
+  vmAudioUrl,
   postTemplateSms,
   postCallLog,
+  prefetchLeadComms,
   logout,
   type Agent,
+  type VmRecording,
   type Bucket,
   type Lead,
   type Reminder,
   type StreamEvent,
   type Strategy,
   type AutoDialState,
-  type CallStatusOption,
   type User,
 } from "./api";
 import { useAuth, Login } from "./auth";
@@ -29,21 +32,38 @@ import {
   LeadList,
   LeadDetail,
   FooterBar,
+  ResumeBar,
   RemindersPanel,
   DialQueueHud,
   AutoDialBar,
   AutoDialHud,
-  CallNotesCard,
   TransferControl,
+  VmDropButton,
   SmsDropModal,
   PassoffPopup,
 } from "./components";
 import { CommandPalette } from "./palette";
+import { CoachStack, useCoach } from "./coach";
+import { LiveCoachPanel } from "./coachPanel";
+import { CoachPreview, PlaylistPreview } from "./coachPreview";
+import { PlaylistView, type PlaylistRun } from "./playlist";
+import { PowerDialerBoard } from "./powerdialer";
 import { Reports } from "./reports";
 import { InboundView } from "./inbound";
+import { InboxView } from "./inbox";
+import { MonitorView } from "./monitor";
+import { AdminApp } from "./admin";
+import { fetchInboxUnread } from "./phoneApi";
 import { StrategyManager } from "./strategy";
-import { useDialer, dialForRunner, hangup as dialerHangup } from "./dialer";
-import { BUCKETS, type Disposition } from "./lib";
+import {
+  useDialer,
+  dialForRunner,
+  hangup as dialerHangup,
+  armVoicemailDetection,
+  setArmedVmClip,
+  getLastCallOutcome,
+} from "./dialer";
+import { BUCKETS, ASC_SORT_KEYS, sortLeads, type Disposition, type LeadSort, type SortKey } from "./lib";
 
 export default function App() {
   const { user, loading } = useAuth();
@@ -58,6 +78,45 @@ export default function App() {
       <AppInner
         user={{ name: "Tony Reyes", email: "acquisitions@360homeoffers.com", is_manager: true } as User}
       />
+    );
+  }
+  // DEV-ONLY: preview the live-call coach surfaces without a real Twilio call.
+  if (import.meta.env.DEV && params.has("coachui")) {
+    return <CoachPreview which={params.get("coachui") === "stack" ? "stack" : "panel"} />;
+  }
+  if (import.meta.env.DEV && params.has("playlistui")) {
+    return <PlaylistPreview run={params.get("playlistui") === "run"} />;
+  }
+  // DEV-ONLY: the 4-line power-dialer board over stub leads (no live Podio/smrtPhone).
+  if (import.meta.env.DEV && params.has("powerdialer")) {
+    return (
+      <div className="h-full overflow-auto bg-gray-50">
+        <PowerDialerBoard devStub />
+      </div>
+    );
+  }
+  // DEV-ONLY: phone-system surfaces over canned data (phoneApi serves stubs when
+  // these flags are present — see PHONE_STUB).
+  if (import.meta.env.DEV && params.has("adminui")) {
+    return (
+      <AdminApp
+        user={{ name: "Shehram Baig", email: "dev@360homeoffers.com" }}
+        onExit={() => (location.hash = "#desk")}
+      />
+    );
+  }
+  if (import.meta.env.DEV && params.has("inboxui")) {
+    return (
+      <div className="flex h-full flex-col bg-gray-50">
+        <InboxView onOpenLead={() => {}} />
+      </div>
+    );
+  }
+  if (import.meta.env.DEV && params.has("monitorui")) {
+    return (
+      <div className="flex h-full flex-col bg-gray-50">
+        <MonitorView />
+      </div>
     );
   }
   if (loading)
@@ -113,8 +172,10 @@ function AppInner({ user }: { user: User }) {
   const dialer = useDialer(); // in-browser Twilio Device (real call audio)
   const [agents, setAgents] = useState<Agent[]>([]); // call-transfer targets
   const [xferMsg, setXferMsg] = useState<string | null>(null);
+  const [vmRecordings, setVmRecordings] = useState<VmRecording[]>([]); // voicemail-drop clips
 
   const [view, setView] = useState<Bucket | "all">("all");
+  const [sort, setSort] = useState<LeadSort>({ key: "temp", dir: -1 }); // default: hottest first
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [worked, setWorked] = useState<Record<number, Disposition>>({});
   const [desk, setDesk] = useState("Available");
@@ -128,6 +189,7 @@ function AppInner({ user }: { user: User }) {
   const [queue, setQueue] = useState<number[]>([]);
   const [queueIdx, setQueueIdx] = useState(0);
   const [smsOpen, setSmsOpen] = useState(false);
+  const [coachOpen, setCoachOpen] = useState(false); // full-screen live coach panel
   // --- auto-dial strategy engine ---
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [autoPickId, setAutoPickId] = useState<number | null>(null); // strategy chosen in the bar
@@ -137,8 +199,6 @@ function AppInner({ user }: { user: User }) {
   // monotonic token: only the newest runner invocation is "current". Makes the runner
   // immune to StrictMode double-invokes / effect re-fires that would otherwise overlap dials.
   const runTokenRef = useRef(0);
-  // set by the runner while it waits for the post-call card; the card resolves it
-  const dispoResolverRef = useRef<((s: CallStatusOption | null) => void) | null>(null);
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [remHasMore, setRemHasMore] = useState(false);
   const [remOpen, setRemOpen] = useState(
@@ -153,16 +213,45 @@ function AppInner({ user }: { user: User }) {
   useEffect(() => {
     refreshReminders();
   }, [refreshReminders]);
-  const [tab, setTab] = useState<"desk" | "reports" | "inbound" | "strategy">(() => {
+  const [tab, setTab] = useState<"desk" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer">(() => {
     const h = typeof location !== "undefined" ? location.hash : "";
     return h === "#reports"
       ? "reports"
       : h === "#inbound"
       ? "inbound"
+      : h === "#inbox"
+      ? "inbox"
+      : h === "#monitor"
+      ? "monitor"
       : h === "#strategy"
       ? "strategy"
+      : h === "#playlist"
+      ? "playlist"
+      : h === "#powerdialer"
+      ? "powerdialer"
       : "desk";
   });
+  // The phone-system admin area lives at #admin/<page> — a separate shell.
+  const [adminOpen, setAdminOpen] = useState(
+    () => typeof location !== "undefined" && location.hash.startsWith("#admin"),
+  );
+  useEffect(() => {
+    const onHash = () => setAdminOpen(location.hash.startsWith("#admin"));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  // Inbox unread badge for the sidebar (cheap count; refreshed on a slow poll)
+  const [inboxUnread, setInboxUnread] = useState(0);
+  useEffect(() => {
+    const load = () =>
+      fetchInboxUnread()
+        .then((d) => setInboxUnread((d.sms_threads || 0) + (d.voicemails || 0)))
+        .catch(() => {});
+    load();
+    const t = setInterval(load, 30000);
+    return () => clearInterval(t);
+  }, []);
+  const [playlistRun, setPlaylistRun] = useState<PlaylistRun | null>(null); // live Playlist progress
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -192,15 +281,27 @@ function AppInner({ user }: { user: User }) {
     () => (view === "all" ? leads : leads.filter((l) => l.bucket === view)),
     [leads, view],
   );
+  // The on-screen order: the filtered view sorted by the active column. This is the
+  // single source of truth the grid renders and that J/K nav + the dial queue follow.
+  const visible = useMemo(() => sortLeads(filtered, sort), [filtered, sort]);
 
   useEffect(() => {
-    if (filtered.length === 0) return;
+    if (visible.length === 0) return;
     if (selectedId === null || !leads.some((l) => l.podio_item_id === selectedId)) {
-      setSelectedId(filtered[0].podio_item_id);
+      setSelectedId(visible[0].podio_item_id);
     }
-  }, [filtered, leads, selectedId]);
+  }, [visible, leads, selectedId]);
 
   const selected = leads.find((l) => l.podio_item_id === selectedId) ?? null;
+
+  // Warm comms for the next few leads in view so advancing the queue / arrow-keying
+  // down opens them with no "Loading…" — the fetch is already done by the time you click.
+  useEffect(() => {
+    if (selectedId == null) return;
+    const idx = visible.findIndex((l) => l.podio_item_id === selectedId);
+    if (idx < 0) return;
+    for (const l of visible.slice(idx + 1, idx + 4)) prefetchLeadComms(l.podio_item_id);
+  }, [selectedId, visible]);
 
   // The smrtPhone extension dials by converting a tel: anchor on the page into its
   // own "Call | Send Text" widget. We keep that anchor OFF-SCREEN and recreate it
@@ -228,12 +329,12 @@ function AppInner({ user }: { user: User }) {
 
   const move = useCallback(
     (dir: number) => {
-      if (filtered.length === 0) return;
-      const idx = filtered.findIndex((l) => l.podio_item_id === selectedId);
-      const next = Math.min(filtered.length - 1, Math.max(0, (idx < 0 ? 0 : idx) + dir));
-      setSelectedId(filtered[next].podio_item_id);
+      if (visible.length === 0) return;
+      const idx = visible.findIndex((l) => l.podio_item_id === selectedId);
+      const next = Math.min(visible.length - 1, Math.max(0, (idx < 0 ? 0 : idx) + dir));
+      setSelectedId(visible[next].podio_item_id);
     },
-    [filtered, selectedId],
+    [visible, selectedId],
   );
 
   // Single entry point for every call trigger (Call button, keyboard "c", Call
@@ -270,24 +371,6 @@ function AppInner({ user }: { user: User }) {
     setDeskSince(Date.now());
   }, [dialer]);
 
-  // Save the post-call notes + disposition to smrtPhone; if the auto-runner is waiting
-  // on this call's disposition, hand the chosen status back to it (drives advance vs redial).
-  const handleCallLog = useCallback(
-    (status: CallStatusOption, notes: string) => {
-      const lc = dialer.lastCall;
-      if (lc?.sid) {
-        postCallLog(lc.sid, {
-          notes: notes.trim() || undefined,
-          status_id: status.id,
-          status_text: status.text,
-        }).catch(() => {});
-      }
-      dialer.clearLastCall();
-      dispoResolverRef.current?.(status);
-    },
-    [dialer],
-  );
-
   // reflect the Twilio call lifecycle into the existing call UI (timer, On-Call pill)
   useEffect(() => {
     const active =
@@ -301,6 +384,40 @@ function AppInner({ user }: { user: User }) {
   useEffect(() => {
     fetchAgents().then(setAgents).catch(() => {});
   }, []);
+
+  // load voicemail-drop clips; refresh when returning to the desk (clips made on Set Strategy)
+  useEffect(() => {
+    if (tab === "desk") fetchVmRecordings().then(setVmRecordings).catch(() => {});
+  }, [tab]);
+
+  const handleDropVm = useCallback(
+    (id: number) => {
+      setNotice("Dropping voicemail…");
+      dialer
+        .dropVoicemail(vmAudioUrl(id))
+        .then(() => {
+          setNotice("Voicemail dropped");
+          dialer.hangup(); // end the call → post-call card for disposition
+        })
+        .catch((e) => setNotice("VM drop failed: " + (e?.message || e)));
+    },
+    [dialer],
+  );
+
+  // arm live VM detection only when there are clips to drop (it costs per-minute STT)
+  useEffect(() => {
+    armVoicemailDetection(vmRecordings.length > 0);
+  }, [vmRecordings.length]);
+
+  // The dialer auto-drops the ARMED clip when it hears a voicemail. Outside an auto-dial
+  // run, arm the most-recent clip (so a manual call still auto-drops); the runner overrides
+  // this per-call with the strategy's chosen clip during a run.
+  useEffect(() => {
+    if (!autoStrategy) setArmedVmClip(vmRecordings[0] ? vmAudioUrl(vmRecordings[0].id) : null);
+  }, [vmRecordings, autoStrategy]);
+  useEffect(() => {
+    if (dialer.voicemailDetected) setNotice("Voicemail detected — dropping your message…");
+  }, [dialer.voicemailDetected]);
 
   const handleTransfer = useCallback(
     (number: string, warm: boolean) => {
@@ -334,6 +451,23 @@ function AppInner({ user }: { user: User }) {
     });
   }, []);
   const clearPicked = useCallback(() => setPicked(new Set()), []);
+  // Select-all over the current view: add every visible id, or clear them if all are already picked.
+  const toggleAllInView = useCallback((ids: number[], checked: boolean) => {
+    setPicked((prev) => {
+      const n = new Set(prev);
+      if (checked) ids.forEach((id) => n.delete(id));
+      else ids.forEach((id) => n.add(id));
+      return n;
+    });
+  }, []);
+  // Column-header sort: flip direction if it's the active key, else apply that key's default direction.
+  const onSort = useCallback((k: SortKey) => {
+    setSort((s) =>
+      s.key === k
+        ? { key: k, dir: s.dir === 1 ? -1 : 1 }
+        : { key: k, dir: ASC_SORT_KEYS.includes(k) ? 1 : -1 },
+    );
+  }, []);
 
   const advanceQueue = useCallback(() => {
     const next = queueIdx + 1;
@@ -348,14 +482,14 @@ function AppInner({ user }: { user: User }) {
   const advanceRef = useRef(advanceQueue); // stable handle so the runner effect needn't depend on it
   advanceRef.current = advanceQueue;
   const startQueue = useCallback(() => {
-    const ids = filtered
+    const ids = visible
       .filter((l) => picked.has(l.podio_item_id) && (l.compliance?.callable ?? true))
       .map((l) => l.podio_item_id);
     if (!ids.length) return;
     setQueue(ids);
     setQueueIdx(0);
     setSelectedId(ids[0]);
-  }, [filtered, picked]);
+  }, [visible, picked]);
   const stopQueue = useCallback(() => {
     setQueue([]);
     setQueueIdx(0);
@@ -370,9 +504,9 @@ function AppInner({ user }: { user: User }) {
 
   // how many leads a "Start" would queue: the picked set, or the whole filtered view
   const autoReadyCount = useMemo(() => {
-    const source = picked.size ? filtered.filter((l) => picked.has(l.podio_item_id)) : filtered;
+    const source = picked.size ? visible.filter((l) => picked.has(l.podio_item_id)) : visible;
     return source.filter((l) => l.compliance?.callable ?? true).length;
-  }, [picked, filtered]);
+  }, [picked, visible]);
 
   // Runs ONE lead through the strategy: dial → poll → retry (random delay) → SMS
   // fallback → advance. On an answered call it stops and hands off to the agent; their
@@ -393,7 +527,23 @@ function AppInner({ user }: { user: User }) {
       if (!ctl.cancelled) advanceRef.current();
       return;
     }
+    // 1) text-before-call: send the template, wait, then dial
+    if (strat.sms_before_call && strat.sms_template_id) {
+      setP("texting", 0, "texting before the call");
+      const sms = await postTemplateSms(lead.podio_item_id, strat.sms_template_id);
+      if (ctl.cancelled) return;
+      if (sms.blocked) setP("blocked", 0, "text blocked: " + (sms.reasons || []).join(", "));
+      const wait = Math.max(0, strat.sms_before_delay_sec || 0);
+      if (wait > 0) {
+        setP("retrying", 0, `texted — calling in ${wait}s`);
+        await cancelableSleep(wait * 1000, ctl);
+        if (ctl.cancelled) return;
+      }
+    }
+    // arm this strategy's voicemail clip — the dialer auto-drops it when it hears a VM
+    setArmedVmClip(strat.vm_recording_id ? vmAudioUrl(strat.vm_recording_id) : null);
     let answered = false;
+    let vmDropped = false;
     for (let attempt = 1; attempt <= max && !ctl.cancelled; attempt++) {
       if (ctl.cancelled) return;
       setP("dialing", attempt);
@@ -424,37 +574,29 @@ function AppInner({ user }: { user: User }) {
         dialerHangup();
         return;
       }
-      // the call ended → prompt for notes + disposition (the smrtPhone-native card). The
-      // status you pick IS the answered/no-answer signal — instant, no polling lag.
+      // the call ended → classify the outcome from what AssemblyAI heard. Fully hands-off,
+      // no disposition card: voicemail / human-answered / no-answer.
       setDesk("Available");
       setDeskSince(Date.now());
-      setP("connected", attempt, "add notes & pick Answered / No Answer");
-      const status = await new Promise<CallStatusOption | null>((resolve) => {
-        let done = false;
-        dispoResolverRef.current = (s) => {
-          if (done) return;
-          done = true;
-          dispoResolverRef.current = null;
-          resolve(s);
-        };
-        const check = () => {
-          if (done) return;
-          if (ctl.cancelled) {
-            done = true;
-            dispoResolverRef.current = null;
-            resolve(null);
-          } else setTimeout(check, 200);
-        };
-        check();
-      });
-      if (ctl.cancelled) return;
-      console.log(`[runner] disposition for ${name}: ${status?.text ?? "(cancelled)"}`);
-      const txt = (status?.text || "").toLowerCase();
-      if (txt.includes("answer") && !txt.includes("no answer")) {
-        answered = true;
-        break; // Answered → stop dialing this lead; advance below
+      const outcome = getLastCallOutcome(); // "voicemail" | "human" | "noanswer"
+      const sid = handle.getSid();
+      console.log(`[runner] outcome for ${name}: ${outcome}`);
+      // auto-log the disposition to smrtPhone (→ Podio) so there's still a record
+      if (sid) {
+        const st = outcome === "human" ? { id: 2, text: "Answered" } : { id: 1, text: "Busy / No Answer" };
+        postCallLog(sid, { status_id: st.id, status_text: st.text }).catch(() => {});
       }
-      // No Answer / Busy → redial after the random delay
+      if (outcome === "voicemail") {
+        vmDropped = true;
+        setP("done", attempt, "voicemail dropped ✓");
+        break;
+      }
+      if (outcome === "human") {
+        answered = true;
+        setP("done", attempt, "answered ✓");
+        break;
+      }
+      // no answer → redial after the random delay
       if (attempt < max) {
         const d = rand(strat.delay_min_sec, strat.delay_max_sec);
         setP("retrying", attempt, `no answer — redialing in ${d.toFixed(1)}s`);
@@ -462,7 +604,9 @@ function AppInner({ user }: { user: User }) {
       }
     }
     if (ctl.cancelled) return;
-    if (answered) {
+    if (vmDropped) {
+      // left a voicemail — final state already shown ("voicemail dropped ✓")
+    } else if (answered) {
       setP("done", max, "answered ✓");
     } else if (strat.sms_enabled && strat.sms_template_id) {
       setP("texting", max, "sending the fallback text");
@@ -488,14 +632,14 @@ function AppInner({ user }: { user: User }) {
   const startAutoQueue = useCallback(() => {
     const strat = strategies.find((s) => s.id === autoPickId);
     if (!strat) return;
-    const source = picked.size ? filtered.filter((l) => picked.has(l.podio_item_id)) : filtered;
+    const source = picked.size ? visible.filter((l) => picked.has(l.podio_item_id)) : visible;
     const ids = source.filter((l) => l.compliance?.callable ?? true).map((l) => l.podio_item_id);
     if (!ids.length) return;
     setQueue(ids);
     setQueueIdx(0);
     setSelectedId(ids[0]);
     setAutoStrategy(strat); // flips the desk into auto mode → the runner effect fires
-  }, [strategies, autoPickId, picked, filtered]);
+  }, [strategies, autoPickId, picked, visible]);
 
   const stopAuto = useCallback(() => {
     runTokenRef.current += 1; // invalidate any in-flight runner loop
@@ -556,11 +700,31 @@ function AppInner({ user }: { user: User }) {
         advanceQueue(); // in a power-dial queue, disposing advances to the next queued lead
         return;
       }
-      const idx = filtered.findIndex((l) => l.podio_item_id === id);
-      const after = filtered.slice(idx + 1).find((l) => !worked[l.podio_item_id]);
-      setSelectedId(after ? after.podio_item_id : filtered[Math.min(idx + 1, filtered.length - 1)]?.podio_item_id ?? id);
+      const idx = visible.findIndex((l) => l.podio_item_id === id);
+      const after = visible.slice(idx + 1).find((l) => !worked[l.podio_item_id]);
+      setSelectedId(after ? after.podio_item_id : visible[Math.min(idx + 1, visible.length - 1)]?.podio_item_id ?? id);
     },
-    [selected, filtered, worked, calling, endCall, refreshReminders, queue, advanceQueue],
+    [selected, visible, worked, calling, endCall, refreshReminders, queue, advanceQueue],
+  );
+
+  // Disposition logging for a specific lead from the Playlist run (it manages its
+  // own advance, so this just records + persists — no desk navigation side-effects).
+  const disposeLead = useCallback(
+    (id: number, d: Disposition) => {
+      setWorked((w) => ({ ...w, [id]: d }));
+      postDisposition(id, { disposition: d })
+        .then((res) => {
+          refreshReminders();
+          if (res?.auto_text?.sent) setNotice(`Auto-texted ${res.auto_text.phone} — no-answer follow-up sent`);
+        })
+        .catch(() => {});
+    },
+    [refreshReminders],
+  );
+  // The Playlist queue: the picked leads, or the whole current view when nothing is picked.
+  const playlistLeads = useMemo(
+    () => (picked.size ? visible.filter((l) => picked.has(l.podio_item_id)) : visible),
+    [picked, visible],
   );
 
   useEffect(() => {
@@ -593,10 +757,45 @@ function AppInner({ user }: { user: User }) {
   const viewLabel = view === "all" ? "All Leads" : BUCKETS.find((b) => b.key === view)?.label ?? "Leads";
   const clock = new Date(now).toLocaleTimeString("en-US", { hour12: false });
   const dm = deskMeta(desk);
+  // Seconds into the current live call — drives the NEPQ coach card timeline.
+  const callSecs = calling ? Math.max(0, Math.floor((now - callSince) / 1000)) : 0;
+  // During a Playlist run the run page hosts its own live coach, so keep the Desk coach
+  // (and its CoachStack overlay) dormant — otherwise both mount, opening two transcription
+  // streams and showing the same guidance twice.
+  const coachCards = useCoach({ active: calling && !playlistRun?.active, lead: selected, callSecs });
+
+  // The /admin shell replaces the whole desk while open (its own nav + pages).
+  if (adminOpen) {
+    if (!user.is_admin) {
+      return (
+        <div className="grid h-full place-items-center bg-gray-50">
+          <div className="rounded-2xl border border-gray-200 bg-white p-8 text-center shadow-sm">
+            <div className="mb-2 text-2xl">🔒</div>
+            <p className="text-sm font-bold text-gray-900">Phone administration is restricted</p>
+            <p className="mt-1 text-xs text-gray-400">Ask a phone admin to add you to CRM_ADMIN_EMAILS.</p>
+            <button
+              onClick={() => (location.hash = "#desk")}
+              className="mt-4 rounded-lg bg-gray-900 px-4 py-2 text-xs font-semibold text-white hover:bg-gray-800"
+            >
+              Back to the Desk
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return <AdminApp user={user} onExit={() => (location.hash = "#desk")} />;
+  }
 
   return (
     <div className="flex h-full bg-gray-50">
-      <Sidebar tab={tab} onTab={setTab} />
+      <Sidebar
+        tab={tab}
+        onTab={setTab}
+        runActive={!!playlistRun?.active}
+        inboxUnread={inboxUnread}
+        isAdmin={!!user.is_admin}
+        onAdmin={() => (location.hash = "#admin/numbers")}
+      />
       <div className="relative flex min-w-0 flex-1 flex-col">
       <TopNav
         agent={{ label: desk, dot: dm.dot, ring: dm.ring, timer: mmss(now - deskSince) }}
@@ -624,11 +823,21 @@ function AppInner({ user }: { user: User }) {
         <Reports />
       ) : tab === "inbound" ? (
         <InboundView onOpenLead={openLead} />
+      ) : tab === "inbox" ? (
+        <InboxView onOpenLead={openLead} />
+      ) : tab === "monitor" ? (
+        <MonitorView />
+      ) : tab === "powerdialer" ? (
+        <div className="scroll min-h-0 flex-1 overflow-y-auto">
+          {/* board playlist = the leads picked on the desk grid, or the whole current view */}
+          <PowerDialerBoard leads={playlistLeads} />
+        </div>
       ) : tab === "strategy" ? (
         <StrategyManager />
-      ) : (
+      ) : tab === "playlist" ? null : (
         <div className="min-h-0 flex-1">
           <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col gap-4 px-6 py-5">
+            {playlistRun?.active && <ResumeBar run={playlistRun} onResume={() => setTab("playlist")} />}
             <StatsRow total={leads.length} counts={counts} worked={Object.keys(worked).length} />
             <FilterBar
               view={view}
@@ -654,16 +863,19 @@ function AppInner({ user }: { user: User }) {
             />
             <div className="flex min-h-0 flex-1 gap-5">
               <LeadList
-                leads={filtered}
+                leads={visible}
                 viewLabel={viewLabel}
                 selectedId={selectedId}
                 worked={worked}
                 onSelect={setSelectedId}
                 picked={picked}
                 onToggle={togglePick}
+                onToggleAllInView={toggleAllInView}
                 onClearPicked={clearPicked}
                 onDialQueue={startQueue}
                 onSmsDrop={() => setSmsOpen(true)}
+                sort={sort}
+                onSort={onSort}
               />
               <LeadDetail
                 lead={selected}
@@ -678,7 +890,22 @@ function AppInner({ user }: { user: User }) {
           </div>
         </div>
       )}
-      <FooterBar source={source} count={filtered.length} />
+      {/* Playlist stays mounted across tabs so a live run keeps progressing and
+          Resume → returns mid-run (the prototype used localStorage for this). */}
+      <div className={tab === "playlist" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+        <PlaylistView
+          strategies={strategies}
+          pickStrategyId={autoPickId}
+          onPickStrategy={setAutoPickId}
+          leads={playlistLeads}
+          worked={worked}
+          onDispose={disposeLead}
+          onBackToDesk={() => setTab("desk")}
+          onRunChange={setPlaylistRun}
+          onOpenFullCoach={() => setCoachOpen(true)}
+        />
+      </div>
+      {tab !== "playlist" && <FooterBar source={source} count={filtered.length} />}
       <CommandPalette open={paletteOpen} setOpen={setPaletteOpen} leads={leads} onSelect={setSelectedId} onCall={onCallClick} onView={setView} />
       {autoStrategy ? (
         <AutoDialHud
@@ -718,6 +945,9 @@ function AppInner({ user }: { user: User }) {
             </div>
           </div>
           {dialer.status === "oncall" && (
+            <VmDropButton recordings={vmRecordings} onDrop={handleDropVm} />
+          )}
+          {dialer.status === "oncall" && (
             <TransferControl agents={agents} onTransfer={handleTransfer} result={xferMsg} />
           )}
           {(dialer.status === "connecting" || dialer.status === "ringing" || dialer.status === "oncall") && (
@@ -745,8 +975,9 @@ function AppInner({ user }: { user: User }) {
           </button>
         </div>
       )}
-      {dialer.lastCall && dialer.statuses.length > 0 && (
-        <CallNotesCard call={dialer.lastCall} statuses={dialer.statuses} onSubmit={handleCallLog} />
+      {calling && !playlistRun?.active && <CoachStack cards={coachCards} onOpenFullCoach={() => setCoachOpen(true)} />}
+      {coachOpen && (
+        <LiveCoachPanel lead={selected} callSecs={callSecs} live={calling} onClose={() => setCoachOpen(false)} />
       )}
       {smsOpen && <SmsDropModal leads={pickedLeads} onClose={() => setSmsOpen(false)} />}
       {passoff && (
