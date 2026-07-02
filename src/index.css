@@ -3,7 +3,9 @@
 /* Match the existing 360 dashboard: Geist, light gray-50 canvas, clean SaaS. */
 @theme {
   --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, "SF Mono", monospace;
+  /* Roboto Mono: same grotesque skeleton as Geist Mono but a PLAIN zero —
+     the slashed 0 was explicitly unwanted (user, 2026-07-03). */
+  --font-mono: "Roboto Mono", ui-monospace, "SF Mono", monospace;
 }
 
 @layer base {

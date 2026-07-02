@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
+import logo360 from "./assets/360-logo.webp";
 import {
   fetchLeadComms,
   cachedComms,
@@ -237,13 +238,10 @@ export function Sidebar(props: {
   ];
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-gray-200 bg-white">
-      <div className="flex items-center gap-2.5 border-b border-gray-100 px-5 py-[18px]">
-        <div className="grid h-7 w-7 place-items-center rounded-lg bg-gradient-to-br from-blue-500 to-blue-400 shadow-sm shadow-blue-500/30">
-          <span className="h-3 w-3 rounded-[3px] bg-white/90" />
-        </div>
-        <div className="leading-tight">
-          <div className="text-[15px] font-extrabold tracking-tight text-gray-900">Acquisitions</div>
-          <div className="text-[10px] font-medium text-gray-400">Desk · Dialer</div>
+      <div className="border-b border-gray-100 px-5 py-4">
+        <img src={logo360} alt="360 Home Offers" className="h-[62px] w-auto" />
+        <div className="mt-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+          Acquisitions Desk
         </div>
       </div>
       <nav className="flex-1 space-y-1 px-3 py-4">
