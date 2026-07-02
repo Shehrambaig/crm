@@ -49,8 +49,8 @@ export function TopNav(props: {
   live: boolean;
   clock: string;
   onCallNext: () => void;
-  tab: "desk" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer";
-  onTab: (t: "desk" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer") => void;
+  tab: Tab;
+  onTab: (t: Tab) => void;
   user: { name: string; avatar?: string | null; isManager: boolean };
   onLogout: () => void;
   reminders: number;
@@ -59,6 +59,7 @@ export function TopNav(props: {
   const { agent } = props;
   const TITLES: Record<string, string> = {
     desk: "AI Voice Call Center",
+    leads: "Leads Database",
     inbox: "Inbox",
     monitor: "Live Monitoring",
     reports: "Reports",
@@ -138,7 +139,7 @@ export function TopNav(props: {
 }
 
 /* ============================ SIDEBAR ============================ */
-type Tab = "desk" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer";
+type Tab = "desk" | "leads" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer";
 export function Sidebar(props: {
   tab: Tab;
   onTab: (t: Tab) => void;
@@ -153,6 +154,17 @@ export function Sidebar(props: {
       label: "Voice Call Center",
       live: true,
       icon: <path d="M15.5 14.5 13 17a15 15 0 0 1-6-6l2.5-2.5L8 4H4a16 16 0 0 0 16 16v-4z" />,
+    },
+    {
+      key: "leads",
+      label: "Leads",
+      icon: (
+        <>
+          <ellipse cx="12" cy="5.5" rx="8" ry="3" />
+          <path d="M4 5.5V12c0 1.7 3.6 3 8 3s8-1.3 8-3V5.5" />
+          <path d="M4 12v6.5c0 1.7 3.6 3 8 3s8-1.3 8-3V12" />
+        </>
+      ),
     },
     {
       key: "inbox",

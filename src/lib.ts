@@ -3,6 +3,8 @@ import type { Lead, Bucket } from "./api";
 /* Temperature → the same pill vocabulary as the dashboard's PriorityBadge. */
 export function tempMeta(t?: string | null) {
   const k = (t || "").toUpperCase();
+  if (k.includes("ULTRA"))
+    return { badge: "bg-fuchsia-100 text-fuchsia-800 border-fuchsia-300", dot: "bg-fuchsia-500", label: "Ultra" };
   if (k.includes("HOT"))
     return { badge: "bg-red-100 text-red-800 border-red-300", dot: "bg-red-500", label: "Hot" };
   if (k.includes("WARM"))

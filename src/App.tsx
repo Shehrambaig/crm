@@ -47,6 +47,7 @@ import { CoachStack, useCoach } from "./coach";
 import { LiveCoachPanel } from "./coachPanel";
 import { CoachPreview, PlaylistPreview } from "./coachPreview";
 import { PlaylistView, type PlaylistRun } from "./playlist";
+import { LeadsPage } from "./leadsPage";
 import { PowerDialerBoard } from "./powerdialer";
 import { Reports } from "./reports";
 import { InboundView } from "./inbound";
@@ -73,7 +74,9 @@ export default function App() {
   // DEV-ONLY visual harness: `?devui` renders the desk with a stub user so the UI can be
   // iterated/screenshotted without a live Podio session. Hard-gated to dev builds —
   // import.meta.env.DEV compiles to `false` in any production build, so this can never ship.
-  if (import.meta.env.DEV && params.has("devui")) {
+  if (import.meta.env.DEV && (params.has("devui") || params.has("leadsui"))) {
+    // `?leadsui` = devui landing on the Leads Database tab
+    if (params.has("leadsui") && !location.hash) location.hash = "#leads";
     return (
       <AppInner
         user={{ name: "Tony Reyes", email: "acquisitions@360homeoffers.com", is_manager: true } as User}
@@ -213,9 +216,11 @@ function AppInner({ user }: { user: User }) {
   useEffect(() => {
     refreshReminders();
   }, [refreshReminders]);
-  const [tab, setTab] = useState<"desk" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer">(() => {
+  const [tab, setTab] = useState<"desk" | "leads" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer">(() => {
     const h = typeof location !== "undefined" ? location.hash : "";
-    return h === "#reports"
+    return h === "#leads"
+      ? "leads"
+      : h === "#reports"
       ? "reports"
       : h === "#inbound"
       ? "inbound"
@@ -726,6 +731,12 @@ function AppInner({ user }: { user: User }) {
     () => (picked.size ? visible.filter((l) => picked.has(l.podio_item_id)) : visible),
     [picked, visible],
   );
+  // A queue handed over from the Leads Database ("Send to Power Dialer") — takes
+  // precedence over the desk view until cleared by leaving the dialer tab.
+  const [dialerQueue, setDialerQueue] = useState<Lead[] | null>(null);
+  useEffect(() => {
+    if (tab !== "powerdialer" && dialerQueue) setDialerQueue(null);
+  }, [tab, dialerQueue]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -819,7 +830,15 @@ function AppInner({ user }: { user: User }) {
         }}
         onClose={() => setRemOpen(false)}
       />
-      {tab === "reports" ? (
+      {tab === "leads" ? (
+        <LeadsPage
+          onOpenLead={openLead}
+          onSendToDialer={(ls) => {
+            setDialerQueue(ls);
+            setTab("powerdialer");
+          }}
+        />
+      ) : tab === "reports" ? (
         <Reports />
       ) : tab === "inbound" ? (
         <InboundView onOpenLead={openLead} />
@@ -829,8 +848,8 @@ function AppInner({ user }: { user: User }) {
         <MonitorView />
       ) : tab === "powerdialer" ? (
         <div className="scroll min-h-0 flex-1 overflow-y-auto">
-          {/* board playlist = the leads picked on the desk grid, or the whole current view */}
-          <PowerDialerBoard leads={playlistLeads} />
+          {/* board playlist = Leads-Database handoff, else desk picks, else the whole view */}
+          <PowerDialerBoard leads={dialerQueue ?? playlistLeads} />
         </div>
       ) : tab === "strategy" ? (
         <StrategyManager />
@@ -905,7 +924,7 @@ function AppInner({ user }: { user: User }) {
           onOpenFullCoach={() => setCoachOpen(true)}
         />
       </div>
-      {tab !== "playlist" && <FooterBar source={source} count={filtered.length} />}
+      {tab !== "playlist" && tab !== "leads" && <FooterBar source={source} count={filtered.length} />}
       <CommandPalette open={paletteOpen} setOpen={setPaletteOpen} leads={leads} onSelect={setSelectedId} onCall={onCallClick} onView={setView} />
       {autoStrategy ? (
         <AutoDialHud
