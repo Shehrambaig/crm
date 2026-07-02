@@ -151,16 +151,6 @@ export async function deleteStrategy(id: number): Promise<void> {
   await fetch(API_BASE + `/api/strategies/${id}`, { method: "DELETE" });
 }
 
-export interface DialResult {
-  ok: boolean;
-  blocked?: boolean;
-  call_sid?: string;
-  reasons?: string[];
-  error?: string;
-}
-export function postDial(id: number, phone: string): Promise<DialResult> {
-  return postJSON(`/api/leads/${id}/dial`, { phone }) as Promise<DialResult>;
-}
 export type CallStatus = "pending" | "answered" | "no_answer" | "failed";
 export interface CallResult {
   found: boolean;
@@ -204,8 +194,8 @@ export interface DialerConfig {
   caller_ids: Record<string, unknown> | null;
   outbound_statuses: CallStatusOption[];
   identity?: string | null;
-  /** which account minted the token: "twilio" = the CRM's own; "smrtphone" = resale fallback */
-  provider?: "twilio" | "smrtphone";
+  provider?: "twilio";
+  is_admin?: boolean;
 }
 // Short-lived AssemblyAI streaming token (browser streams the call audio for VM detection)
 export async function fetchTranscribeToken(): Promise<string | null> {
@@ -447,147 +437,6 @@ export function postDeskStatus(status: string, prev?: string) {
   return postJSON(`/api/desk/status`, { status, prev });
 }
 
-/* --------- power dialer: drive smrtPhone's server-side campaign engine (run3) ---------
-   Scope the campaign to the selected CRM leads (tag → fieldsMapping → resync), then
-   start/pause and read live session state. The 4-line concurrency + lead source are the
-   smrtPhone campaign's own settings; these endpoints orchestrate it. */
-export interface PdLead {
-  podio_item_id: number;
-  name?: string | null;
-  phone?: string | null;
-}
-export interface PdBlocked {
-  podio_item_id: number;
-  name?: string | null;
-  reasons: string[];
-}
-export interface PdRunResult {
-  campaign_id: string;
-  batch_value: string;
-  requested: number;
-  callable: PdLead[];
-  blocked: PdBlocked[];
-  tagged: number[];
-  tag_errors: { podio_item_id: number; error: string }[];
-  imported?: number | null;
-  skipped?: number | null;
-  session_id?: string | null;
-  started: boolean;
-  warning?: string;
-}
-export interface PdSessionStats {
-  lastState?: string;
-  idle?: number;
-  break?: number;
-  connected?: number;
-  dialing?: number;
-  total?: number;
-}
-export interface PdSessionState {
-  sessionStats?: PdSessionStats | null;
-  error?: boolean;
-  message?: string;
-}
-
-export async function powerDialerRun(body: {
-  podio_item_ids: number[];
-  campaign_id?: string;
-  batch_value?: string;
-  start?: boolean;
-  call_sid?: string;
-}): Promise<PdRunResult> {
-  const r = await fetch(API_BASE + "/api/powerdialer/run", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail || `run ${r.status}`);
-  return r.json();
-}
-export async function powerDialerSessions(
-  campaignId?: string,
-): Promise<{ campaign_id: string; session_id: string | null; sessions: unknown }> {
-  const q = campaignId ? `?campaign_id=${encodeURIComponent(campaignId)}` : "";
-  const r = await fetch(API_BASE + "/api/powerdialer/sessions" + q);
-  if (!r.ok) throw new Error(`sessions ${r.status}`);
-  return r.json();
-}
-export async function powerDialerState(sessionId: string): Promise<PdSessionState> {
-  const r = await fetch(API_BASE + `/api/powerdialer/session/${encodeURIComponent(sessionId)}/state`);
-  if (!r.ok) throw new Error(`state ${r.status}`);
-  return r.json();
-}
-export function powerDialerStart(
-  body: { campaign_id?: string; call_sid?: string; session_id?: string } = {},
-): Promise<{ ok: boolean; session_id?: string | null }> {
-  return postJSON("/api/powerdialer/start", body) as Promise<{ ok: boolean; session_id?: string | null }>;
-}
-export function powerDialerPause(campaign_id?: string): Promise<{ ok: boolean }> {
-  return postJSON("/api/powerdialer/pause", { campaign_id }) as Promise<{ ok: boolean }>;
-}
-export function powerDialerTerminate(campaign_id: string, lead_id: string): Promise<{ ok: boolean }> {
-  return postJSON("/api/powerdialer/line/terminate", { campaign_id, lead_id }) as Promise<{ ok: boolean }>;
-}
-export function powerDialerLineVm(
-  campaign_id: string,
-  lead_id: string,
-  recording_id?: string,
-): Promise<{ ok: boolean }> {
-  return postJSON("/api/powerdialer/line/vm", { campaign_id, lead_id, recording_id }) as Promise<{ ok: boolean }>;
-}
-
-// Orchestration: first answer bridges to the operator; machine / surplus-answer lines get a
-// VM drop + hang-up. Event-driven — the runner is fed line events and exposes a snapshot.
-export type PdPhase = "ringing" | "human" | "machine" | "connected" | "vm_dropped" | "dead";
-export interface PdLine {
-  lead_id: string;
-  phase: PdPhase | null;
-  vm_dropped: boolean;
-}
-export interface PdAction {
-  action: string;
-  lead_id: string;
-  reason?: string;
-  error?: string;
-}
-export interface PdOrchestrateSnapshot {
-  campaign_id: string;
-  session_id: string;
-  connected_lead: string | null;
-  lines: PdLine[];
-  actions: PdAction[];
-  vm_dropped: number;
-}
-export function powerDialerOrchestrateStart(body: {
-  campaign_id: string;
-  session_id: string;
-  vm_recording_id?: string;
-}): Promise<{ ok: boolean; session_id: string; campaign_id: string }> {
-  return postJSON("/api/powerdialer/orchestrate/start", body) as Promise<{
-    ok: boolean;
-    session_id: string;
-    campaign_id: string;
-  }>;
-}
-export async function powerDialerOrchestrateState(sessionId: string): Promise<PdOrchestrateSnapshot | null> {
-  const r = await fetch(API_BASE + `/api/powerdialer/orchestrate/${encodeURIComponent(sessionId)}/state`);
-  return r.ok ? r.json() : null;
-}
-export function powerDialerOrchestrateEvent(
-  session_id: string,
-  event: Record<string, unknown>,
-): Promise<{ ok: boolean; action?: PdAction | null }> {
-  return postJSON("/api/powerdialer/orchestrate/event", { session_id, event }) as Promise<{
-    ok: boolean;
-    action?: PdAction | null;
-  }>;
-}
-export function powerDialerOrchestrateStop(session_id: string): Promise<{ ok: boolean; stopped: boolean }> {
-  return postJSON("/api/powerdialer/orchestrate/stop", { session_id }) as Promise<{
-    ok: boolean;
-    stopped: boolean;
-  }>;
-}
 
 export interface Comm {
   comm_type?: string | null;
