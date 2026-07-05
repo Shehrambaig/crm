@@ -1,0 +1,632 @@
+{
+  "app_id": 28005115,
+  "config": {
+    "allow_attachments": true,
+    "allow_comments": true,
+    "allow_create": true,
+    "allow_edit": true,
+    "allow_tags": false,
+    "app_item_id_padding": 1,
+    "app_item_id_prefix": "",
+    "approved": false,
+    "calendar_color_category_field_id": null,
+    "default_view": "table",
+    "description": null,
+    "disable_notifications": false,
+    "external_id": null,
+    "fivestar": false,
+    "fivestar_label": null,
+    "icon": "379.png",
+    "icon_id": 379,
+    "item_name": "Phone #",
+    "name": "Phone #",
+    "rsvp": false,
+    "rsvp_label": null,
+    "show_app_item_id": false,
+    "silent_creates": false,
+    "silent_edits": false,
+    "tasks": [],
+    "thumbs": false,
+    "thumbs_label": null,
+    "type": "standard",
+    "usage": null,
+    "yesno": false,
+    "yesno_label": null
+  },
+  "current_revision": 16,
+  "default_view_id": null,
+  "fields": [
+    {
+      "config": {
+        "default_value": null,
+        "delta": 0,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Phone",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "@[Phone Name](field_252907208) == null? @[All of Member](out_245025293_245131113).join()+\" \"+@[smrtPhone Number](field_245131109):@[Phone Name](field_252907208)+\" \"+@[smrtPhone Number](field_245131109)",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "phone",
+      "field_id": 252907543,
+      "label": "Phone",
+      "status": "active",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 1,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "Related Member",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "apps": [
+            {
+              "app_id": 27996137,
+              "config": {
+                "icon": "175.png",
+                "icon_id": 175,
+                "item_name": "Team Member",
+                "name": "Team Members",
+                "type": "standard"
+              },
+              "current_revision": 53,
+              "default_view_id": null,
+              "icon": "175.png",
+              "icon_id": 175,
+              "is_default": false,
+              "item_accounting_info": null,
+              "item_name": "Team Member",
+              "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members",
+              "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members/items/new",
+              "name": "Team Members",
+              "rights": [
+                "view",
+                "view_structure",
+                "add_task",
+                "add_item",
+                "subscribe",
+                "add_hook"
+              ],
+              "sharefile_vault_url": null,
+              "space": {
+                "item_accounting_info": null,
+                "name": "360 Home Offers",
+                "org_id": 1772426,
+                "sharefile_vault_url": null,
+                "space_id": 7707520,
+                "task_accounting_info": null,
+                "type": "regular",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                "url_label": "najea-estates-and-investments",
+                "v8_engine_updated": false,
+                "workflow_accounting_info": null
+              },
+              "space_id": 7707520,
+              "status": "active",
+              "task_accounting_info": null,
+              "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members/items/new",
+              "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members",
+              "url_label": "team-members",
+              "workflow_accounting_info": null
+            }
+          ],
+          "multiple": true,
+          "referenceable_types": [
+            27996137
+          ],
+          "referenced_apps": [
+            {
+              "app": {
+                "app_id": 27996137,
+                "config": {
+                  "icon": "175.png",
+                  "icon_id": 175,
+                  "item_name": "Team Member",
+                  "name": "Team Members",
+                  "type": "standard"
+                },
+                "current_revision": 53,
+                "default_view_id": null,
+                "icon": "175.png",
+                "icon_id": 175,
+                "is_default": false,
+                "item_accounting_info": null,
+                "item_name": "Team Member",
+                "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members",
+                "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members/items/new",
+                "name": "Team Members",
+                "rights": [
+                  "view",
+                  "view_structure",
+                  "add_task",
+                  "add_item",
+                  "subscribe",
+                  "add_hook"
+                ],
+                "sharefile_vault_url": null,
+                "space": {
+                  "item_accounting_info": null,
+                  "name": "360 Home Offers",
+                  "org_id": 1772426,
+                  "sharefile_vault_url": null,
+                  "space_id": 7707520,
+                  "task_accounting_info": null,
+                  "type": "regular",
+                  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                  "url_label": "najea-estates-and-investments",
+                  "v8_engine_updated": false,
+                  "workflow_accounting_info": null
+                },
+                "space_id": 7707520,
+                "status": "active",
+                "task_accounting_info": null,
+                "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members/items/new",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members",
+                "url_label": "team-members",
+                "workflow_accounting_info": null
+              },
+              "app_id": 27996137,
+              "view": null,
+              "view_id": null
+            }
+          ]
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "related-member",
+      "field_id": 245131113,
+      "label": "Related Member",
+      "status": "active",
+      "type": "app"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 2,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Phone Name",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "small",
+          "format": "plain"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "phone-name",
+      "field_id": 252907208,
+      "label": "Phone Name",
+      "status": "active",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 3,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "smrtPhone Number",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "small",
+          "format": "plain"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "title",
+      "field_id": 245131109,
+      "label": "smrtPhone Number",
+      "status": "active",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 4,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "Phone Type",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Drip Phone",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Mailer Phone",
+              "color": "B5E3FF"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "phone-type",
+      "field_id": 252906840,
+      "label": "Phone Type",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 5,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Market",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 10,
+              "status": "active",
+              "text": "Huntville, AL",
+              "color": "FFD5B8"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Phoenix, AZ",
+              "color": "FF8B38"
+            },
+            {
+              "id": 26,
+              "status": "active",
+              "text": "GA",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Atlanta, GA",
+              "color": "CCADFF"
+            },
+            {
+              "id": 11,
+              "status": "active",
+              "text": "Jacksonville, FL",
+              "color": "B5E3FF"
+            },
+            {
+              "id": 12,
+              "status": "active",
+              "text": "Orlando, FL",
+              "color": "BDF0ED"
+            },
+            {
+              "id": 13,
+              "status": "active",
+              "text": "Tampa, FL",
+              "color": "7DC7FF"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "FL",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Indianapolis, IN",
+              "color": "FAF2C4"
+            },
+            {
+              "id": 23,
+              "status": "active",
+              "text": "IN",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 14,
+              "status": "active",
+              "text": "Charlotte, NC",
+              "color": "E3D6FF"
+            },
+            {
+              "id": 15,
+              "status": "active",
+              "text": "Greensboro, NC",
+              "color": "CCADFF"
+            },
+            {
+              "id": 16,
+              "status": "active",
+              "text": "Raleigh, NC",
+              "color": "7DC7FF"
+            },
+            {
+              "id": 17,
+              "status": "active",
+              "text": "Winston-Salem, NC",
+              "color": "36C2CC"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "NC",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 18,
+              "status": "active",
+              "text": "Las Vegas, NV",
+              "color": "C8C8C8"
+            },
+            {
+              "id": 8,
+              "status": "active",
+              "text": "Reno, NV",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Columbia, SC",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 24,
+              "status": "active",
+              "text": "SC",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 7,
+              "status": "active",
+              "text": "Nashville, TN",
+              "color": "CCADFF"
+            },
+            {
+              "id": 25,
+              "status": "active",
+              "text": "TN",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 19,
+              "status": "active",
+              "text": "Austin, TX",
+              "color": "FAF2C4"
+            },
+            {
+              "id": 20,
+              "status": "active",
+              "text": "Dallas-Fort Worth, TX",
+              "color": "FFD652"
+            },
+            {
+              "id": 21,
+              "status": "active",
+              "text": "Houston, TX",
+              "color": "FF8B38"
+            },
+            {
+              "id": 22,
+              "status": "active",
+              "text": "San Antonio, TX",
+              "color": "FF7373"
+            },
+            {
+              "id": 9,
+              "status": "active",
+              "text": "TX",
+              "color": "F3F3F3"
+            }
+          ],
+          "multiple": false,
+          "display": "dropdown"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "market",
+      "field_id": 245131112,
+      "label": "Market",
+      "status": "active",
+      "type": "category"
+    }
+  ],
+  "integration": null,
+  "is_default": false,
+  "item_accounting_info": null,
+  "layouts": {
+    "badge_v2": {
+      "default": false,
+      "fields": {
+        "header": {
+          "id": 252907208,
+          "type": "field"
+        },
+        "content": {
+          "id": 252906840,
+          "type": "field"
+        },
+        "details_1": {
+          "id": 245131112,
+          "type": "field"
+        },
+        "details_2": {
+          "id": 252907543,
+          "type": "field"
+        },
+        "details_3": {
+          "id": 245131113,
+          "type": "field"
+        },
+        "footer_1": {
+          "id": "created_on",
+          "type": "virtual"
+        },
+        "footer_2": {
+          "id": "created_by",
+          "type": "virtual"
+        },
+        "footer_3": {
+          "id": "comment_count",
+          "type": "virtual"
+        }
+      }
+    },
+    "badge": {
+      "default": false,
+      "fields": {
+        "header": {
+          "id": 252907208,
+          "type": "field"
+        },
+        "content": {
+          "id": 252906840,
+          "type": "field"
+        },
+        "details_1": {
+          "id": 245131112,
+          "type": "field"
+        },
+        "details_2": {
+          "id": 252907543,
+          "type": "field"
+        },
+        "details_3": {
+          "id": 245131113,
+          "type": "field"
+        },
+        "footer_1": {
+          "id": "created_on",
+          "type": "virtual"
+        },
+        "footer_2": {
+          "id": "created_by",
+          "type": "virtual"
+        },
+        "footer_3": {
+          "id": "comment_count",
+          "type": "virtual"
+        }
+      }
+    },
+    "relationship": {
+      "default": false,
+      "fields": {
+        "header": {
+          "id": 252907543,
+          "type": "field"
+        },
+        "details_1": null,
+        "details_2": null,
+        "details_3": null,
+        "details_4": null
+      }
+    },
+    "card": {
+      "default": false,
+      "fields": {
+        "header": {
+          "id": 252907208,
+          "type": "field"
+        },
+        "content": {
+          "id": 252906840,
+          "type": "field"
+        },
+        "details_1": {
+          "id": 245131112,
+          "type": "field"
+        },
+        "details_2": {
+          "id": 252907543,
+          "type": "field"
+        },
+        "details_3": {
+          "id": 245131113,
+          "type": "field"
+        }
+      }
+    }
+  },
+  "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/phone",
+  "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/phone/items/new",
+  "original": null,
+  "original_revision": null,
+  "owner": {
+    "image": {
+      "external_file_id": null,
+      "file_id": 1888575335,
+      "hosted_by": "podio",
+      "hosted_by_humanized_name": "Podio",
+      "link": "https://files.podio.com/1888575335",
+      "link_target": "_blank",
+      "thumbnail_link": "https://files.podio.com/1888575335",
+      "uuid_link": "https://files.podio.com/198715ac-836d-41d2-91fa-bdce23e3cd30"
+    },
+    "last_seen_on": "2026-06-21 20:10:04",
+    "link": "https://podio.com/users/6448305",
+    "org_id": null,
+    "profile_id": 200662400,
+    "type": "user",
+    "space_id": null,
+    "user_id": 6448305,
+    "avatar": 1888575335,
+    "name": "Admin"
+  },
+  "rights": [
+    "view",
+    "view_structure",
+    "add_task",
+    "add_item",
+    "subscribe",
+    "add_hook"
+  ],
+  "sharefile_vault_url": null,
+  "space_id": 7707520,
+  "status": "active",
+  "subscribed": false,
+  "task_accounting_info": null,
+  "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/phone/items/new",
+  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/phone",
+  "url_label": "phone",
+  "workflow_accounting_info": null,
+  "token": null,
+  "mailbox": null
+}

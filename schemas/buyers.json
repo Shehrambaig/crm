@@ -1,0 +1,5793 @@
+{
+  "app_id": 28143479,
+  "config": {
+    "allow_attachments": true,
+    "allow_comments": true,
+    "allow_create": true,
+    "allow_edit": true,
+    "allow_tags": true,
+    "app_item_id_padding": 1,
+    "app_item_id_prefix": "",
+    "approved": false,
+    "calendar_color_category_field_id": null,
+    "default_view": "table",
+    "description": "This is where information about Buyers is maintained.",
+    "disable_notifications": false,
+    "external_id": null,
+    "fivestar": false,
+    "fivestar_label": null,
+    "icon": "181.png",
+    "icon_id": 181,
+    "item_name": "Buyer",
+    "name": "Buyers",
+    "rsvp": false,
+    "rsvp_label": null,
+    "show_app_item_id": false,
+    "silent_creates": false,
+    "silent_edits": false,
+    "tasks": [],
+    "thumbs": false,
+    "thumbs_label": null,
+    "type": "standard",
+    "usage": null,
+    "yesno": false,
+    "yesno_label": null
+  },
+  "current_revision": 233,
+  "default_view_id": null,
+  "fields": [
+    {
+      "config": {
+        "default_value": null,
+        "delta": 0,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Buyer Reference",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "if (@[Property Address](field_246680000) != null)\n{ \n var prop = @[Property Address](field_246680000).join();\n var street = prop.split(\",\")[0] + ' ' + prop.split(\",\")[1];\n street + ' - ' + @[Full Name](field_246679993)\n}\nelse \n{\n @[Full Name](field_246679993)\n}",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "lead-reference",
+      "field_id": 246679984,
+      "label": "Buyer Reference",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 0,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "FULL NAME",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "(@[First Name](field_246679994)?@[First Name](field_246679994):'') + ' ' + (@[Last Name](field_246679995)?@[Last Name](field_246679995):'')",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "full-name",
+      "field_id": 246679993,
+      "label": "FULL NAME",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 0,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Name",
+        "mapping": null,
+        "read_only": false,
+        "required": true,
+        "settings": {
+          "size": "small",
+          "format": "plain"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "first-name",
+      "field_id": 246679994,
+      "label": "Name",
+      "status": "active",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 1,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": ">>>>",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var sec1 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-3'+'\\\">Seller Information</a>';\n\nvar sec2 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-4'+'\\\">Property Information</a>';\n\nvar sec3 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-7'+'\\\">Notes</a>';\n\nvar sec4 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-6'+'\\\">Underwriting</a>';\n\nvar sec5 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-9'+'\\\">Links</a>';\n\nvar sec6 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field'+'\\\">Follow Up Details</a>';\n\nvar sec7 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-5'+'\\\">Text Drip</a>';\n\nvar sec8 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-8'+'\\\">MISC</a>';\n\nvar nav = sec1 + \"  |  \" + sec2 + \"  |  \" + sec3 + \"  |  \" + sec4 + \"  |  \" + sec5 + \"  |  \" + sec6 + \"  |  \" + sec7 + \"  |  \" + sec8 ;\n\nnav;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-2",
+      "field_id": 246679985,
+      "label": ">>>>",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 1,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "-",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "@[Unique ID](item_app_item_id);\nvar txt = \"SELLER INFORMATION\"\n\"<hl><strong>\"+txt+\"</strong></hl><br/><hr>\"",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-3",
+      "field_id": 246679992,
+      "label": "-",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 1,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Company Name",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "small",
+          "format": "plain"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "company-name",
+      "field_id": 246680502,
+      "label": "Company Name",
+      "status": "active",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 2,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Acquisition Manager ",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "apps": [
+            {
+              "app_id": 27996137,
+              "config": {
+                "icon": "175.png",
+                "icon_id": 175,
+                "item_name": "Team Member",
+                "name": "Team Members",
+                "type": "standard"
+              },
+              "current_revision": 53,
+              "default_view_id": null,
+              "icon": "175.png",
+              "icon_id": 175,
+              "is_default": false,
+              "item_accounting_info": null,
+              "item_name": "Team Member",
+              "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members",
+              "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members/items/new",
+              "name": "Team Members",
+              "rights": [
+                "add_task",
+                "view_structure",
+                "subscribe",
+                "add_item",
+                "view",
+                "add_hook"
+              ],
+              "sharefile_vault_url": null,
+              "space": {
+                "item_accounting_info": null,
+                "name": "360 Home Offers",
+                "org_id": 1772426,
+                "sharefile_vault_url": null,
+                "space_id": 7707520,
+                "task_accounting_info": null,
+                "type": "regular",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                "url_label": "najea-estates-and-investments",
+                "v8_engine_updated": false,
+                "workflow_accounting_info": null
+              },
+              "space_id": 7707520,
+              "status": "active",
+              "task_accounting_info": null,
+              "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members/items/new",
+              "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members",
+              "url_label": "team-members",
+              "workflow_accounting_info": null
+            }
+          ],
+          "multiple": true,
+          "referenceable_types": [
+            27996137
+          ],
+          "referenced_apps": [
+            {
+              "app": {
+                "app_id": 27996137,
+                "config": {
+                  "icon": "175.png",
+                  "icon_id": 175,
+                  "item_name": "Team Member",
+                  "name": "Team Members",
+                  "type": "standard"
+                },
+                "current_revision": 53,
+                "default_view_id": null,
+                "icon": "175.png",
+                "icon_id": 175,
+                "is_default": false,
+                "item_accounting_info": null,
+                "item_name": "Team Member",
+                "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members",
+                "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members/items/new",
+                "name": "Team Members",
+                "rights": [
+                  "add_task",
+                  "view_structure",
+                  "subscribe",
+                  "add_item",
+                  "view",
+                  "add_hook"
+                ],
+                "sharefile_vault_url": null,
+                "space": {
+                  "item_accounting_info": null,
+                  "name": "360 Home Offers",
+                  "org_id": 1772426,
+                  "sharefile_vault_url": null,
+                  "space_id": 7707520,
+                  "task_accounting_info": null,
+                  "type": "regular",
+                  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                  "url_label": "najea-estates-and-investments",
+                  "v8_engine_updated": false,
+                  "workflow_accounting_info": null
+                },
+                "space_id": 7707520,
+                "status": "active",
+                "task_accounting_info": null,
+                "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members/items/new",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/team-members",
+                "url_label": "team-members",
+                "workflow_accounting_info": null
+              },
+              "app_id": 27996137,
+              "view": null,
+              "view_id": null
+            }
+          ]
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "acquisition-manager-2",
+      "field_id": 246679986,
+      "label": "Acquisition Manager ",
+      "status": "deleted",
+      "type": "app"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 2,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "WEBSITE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "website",
+      "field_id": 247492338,
+      "label": "WEBSITE",
+      "status": "deleted",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 2,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Phone Number",
+        "mapping": null,
+        "read_only": false,
+        "required": true,
+        "settings": {
+          "possible_types": [
+            "home",
+            "main",
+            "mobile",
+            "other",
+            "private_fax",
+            "work",
+            "work_fax"
+          ],
+          "call_link_scheme": "callto"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "phone-numbers",
+      "field_id": 246679996,
+      "label": "Phone Number",
+      "status": "active",
+      "type": "phone"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 3,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "LEAD TEMPATURE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "HOT",
+              "color": "FFD5C2"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "WARM",
+              "color": "F7F0C5"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "COLD",
+              "color": "D1F3EC"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "lead-temperature",
+      "field_id": 246679987,
+      "label": "LEAD TEMPATURE",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 3,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "DEALS DONE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "deals-done",
+      "field_id": 246709991,
+      "label": "DEALS DONE",
+      "status": "deleted",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 3,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": true,
+        "label": "Stripped",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": 0,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var phone = @[Phone Number](field_246679996);\nvar final = \"\";\n\nvar var_strip = phone.map(function (obj) \n{ return obj.value}).join()  || \"\" ;\n\nvar phone1 = var_strip.replace(/[#+()-\\s]/g,\"\");\nvar phone2 = phone1.split(',');\n\nfor(var i=0;i<phone2.length;i++)\n{\nif(phone2[i].length == 11)\n{\nfinal = final +\",\"+phone2[i].slice(1);\n}\nelse if (phone2[i].length == 10)\n{\nfinal = final +\",\"+phone2[i];\n}\n}\nfinal.slice(1);",
+          "return_type": "number"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "stripped",
+      "field_id": 268617204,
+      "label": "Stripped",
+      "status": "active",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 4,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "LEAD STATUS",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Not Contacted",
+              "color": "DDDDDD"
+            },
+            {
+              "id": 12,
+              "status": "active",
+              "text": "Long Term Follow Up",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 7,
+              "status": "active",
+              "text": "Contact In Progress",
+              "color": "E1D8ED"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Appointment Booked",
+              "color": "D2E4EB"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Made Offer",
+              "color": "FFD5C2"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Under Contract",
+              "color": "D1F3EC"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Closed",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Dead Deal",
+              "color": "F7D1D0"
+            },
+            {
+              "id": 13,
+              "status": "active",
+              "text": "Bad Number",
+              "color": "FFD5C2"
+            },
+            {
+              "id": 21,
+              "status": "deleted",
+              "text": "Drip Every Other Day",
+              "color": "F7F0C5"
+            },
+            {
+              "id": 17,
+              "status": "active",
+              "text": "3 Day Drip",
+              "color": "F7F0C5"
+            },
+            {
+              "id": 18,
+              "status": "active",
+              "text": "Weekly Drip (cycle days)",
+              "color": "F7F0C5"
+            },
+            {
+              "id": 23,
+              "status": "active",
+              "text": "Monthly Drip",
+              "color": "F7F0C5"
+            },
+            {
+              "id": 20,
+              "status": "active",
+              "text": "Follow-Up",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 22,
+              "status": "deleted",
+              "text": "Prospecting",
+              "color": "F7F0C5"
+            },
+            {
+              "id": 8,
+              "status": "deleted",
+              "text": "1st Call Attempted",
+              "color": "F7F0C5"
+            },
+            {
+              "id": 9,
+              "status": "deleted",
+              "text": "2nd Call Attempted",
+              "color": "DDDDDD"
+            },
+            {
+              "id": 10,
+              "status": "deleted",
+              "text": "3rd Call Attempted",
+              "color": "F7D1D0"
+            },
+            {
+              "id": 11,
+              "status": "deleted",
+              "text": "Short Term Drip Campaign",
+              "color": "D1F3EC"
+            },
+            {
+              "id": 14,
+              "status": "deleted",
+              "text": "Cold Lead",
+              "color": "D1F3EC"
+            },
+            {
+              "id": 15,
+              "status": "deleted",
+              "text": "Warm Lead",
+              "color": "F7F0C5"
+            },
+            {
+              "id": 16,
+              "status": "deleted",
+              "text": "Hot Lead",
+              "color": "FFD5C2"
+            },
+            {
+              "id": 19,
+              "status": "deleted",
+              "text": "Monthly Drip",
+              "color": "F7F0C5"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "lead-status",
+      "field_id": 246679988,
+      "label": "LEAD STATUS",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 4,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "LAST NAME",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "small",
+          "format": "plain"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "last-name",
+      "field_id": 246679995,
+      "label": "LAST NAME",
+      "status": "deleted",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 4,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Email (Text field)",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "small",
+          "format": "plain"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "email-address",
+      "field_id": 246679997,
+      "label": "Email (Text field)",
+      "status": "active",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 5,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "DRIP TYPE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Daily (7 days of HELL)",
+              "color": "FF8B38"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Weekly (7 weeks of HELL)",
+              "color": "FFD652"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Monthly (12 Months of HELL)",
+              "color": "FAF2C4"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Seller Replied -  DRIP STOPPED",
+              "color": "FF7373"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "drip-type",
+      "field_id": 246679989,
+      "label": "DRIP TYPE",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 5,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Email (Email field)",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "include_in_cc": false,
+          "include_in_bcc": false,
+          "possible_types": [
+            "home",
+            "other",
+            "work"
+          ]
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "email-email-field",
+      "field_id": 267764550,
+      "label": "Email (Email field)",
+      "status": "active",
+      "type": "email"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 6,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "FOLLOW UP DATE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "calendar": false,
+          "end": "disabled",
+          "time": "disabled",
+          "color": "DCEBD8"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "task",
+      "field_id": 246679990,
+      "label": "FOLLOW UP DATE",
+      "status": "deleted",
+      "type": "date"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 6,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Buyer Type",
+        "mapping": null,
+        "read_only": false,
+        "required": true,
+        "settings": {
+          "options": [
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Regular Buyer",
+              "color": "7DC7FF"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Realtor Rep (Cash Buyer)",
+              "color": "E3D6FF"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Realtor Rep (Homestead Buyer)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Hedge Fund",
+              "color": "FFD652"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Creative",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 7,
+              "status": "active",
+              "text": "Wholesaler (Decent)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 8,
+              "status": "active",
+              "text": "Wholesaler (Institution)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 1,
+              "status": "active",
+              "text": "VIP Buyer",
+              "color": "8FDE6B"
+            },
+            {
+              "id": 9,
+              "status": "active",
+              "text": "Owner Occupant",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 10,
+              "status": "active",
+              "text": "Agent/Investor",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 11,
+              "status": "active",
+              "text": "Listing Agent",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "buyer-type",
+      "field_id": 249159163,
+      "label": "Buyer Type",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 7,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Relationship",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "apps": [],
+          "multiple": true,
+          "referenceable_types": [],
+          "referenced_apps": []
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "relationship-2",
+      "field_id": 267772461,
+      "label": "Relationship",
+      "status": "deleted",
+      "type": "app"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 7,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "APPOINTMENT DATE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "calendar": true,
+          "end": "disabled",
+          "time": "enabled",
+          "color": "DCEBD8"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "appointment-date",
+      "field_id": 246679991,
+      "label": "APPOINTMENT DATE",
+      "status": "deleted",
+      "type": "date"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 7,
+        "description": "Vetted that they are a real buyer by County record/title comp./Propstream",
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Vetted?",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Vetted (Received & Verified HUDs)",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "vetted",
+      "field_id": 246711248,
+      "label": "Vetted?",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 8,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Buyer Source",
+        "mapping": null,
+        "read_only": false,
+        "required": true,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "deleted",
+              "text": "Investor Lift",
+              "color": "BDF0ED"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "MLS",
+              "color": "CCADFF"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Propstream",
+              "color": "FFD5B8"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "IL God Mode",
+              "color": "E3D6FF"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Zillow",
+              "color": "36C2CC"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Facebook",
+              "color": "7DC7FF"
+            },
+            {
+              "id": 8,
+              "status": "active",
+              "text": "Acquisitions Dept",
+              "color": "8FDE6B"
+            },
+            {
+              "id": 9,
+              "status": "active",
+              "text": "Referral",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 7,
+              "status": "active",
+              "text": "Homevestor",
+              "color": "FF8B38"
+            },
+            {
+              "id": 10,
+              "status": "active",
+              "text": "Realtor.com",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 11,
+              "status": "active",
+              "text": "Smarter Contact",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 12,
+              "status": "active",
+              "text": "InvestorBase",
+              "color": "B8D0F5"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "buyer-sourced",
+      "field_id": 247172718,
+      "label": "Buyer Source",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 9,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": ">>>>",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var sec1 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-3'+'\\\">SELLER  INFORMATION</a>';\n\nvar sec2 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-4'+'\\\">PROPERTY INFORMATION</a>';\n\nvar sec3 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-7'+'\\\">NOTES</a>';\n\nvar sec4 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-6'+'\\\">UNDERWRITING</a>';\n\nvar sec5 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-9'+'\\\">LINKS</a>';\n\nvar sec6 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field'+'\\\">FOLLOW UP DETAILS</a>';\n\nvar sec7 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-5'+'\\\">TEXT DRIP</a>';\n\nvar sec8 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-8'+'\\\">MISC</a>';\n\nvar nav = sec1 + \"  |  \" + sec2 + \"  |  \" + sec3 + \"  |  \" + sec4 + \"  |  \" + sec5 + \"  |  \" + sec6 + \"  |  \" + sec7 + \"  |  \" + sec8 ;\n\nnav;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-13",
+      "field_id": 246679998,
+      "label": ">>>>",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 9,
+        "description": "Enter the actual property address if it is different than what is shown in the Mail List record",
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "PROPERTY ADDRESS",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "structured": false,
+          "has_map": true
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "address-map",
+      "field_id": 246680000,
+      "label": "PROPERTY ADDRESS",
+      "status": "deleted",
+      "type": "location"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 9,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Are They Actively Buying?",
+        "mapping": null,
+        "read_only": false,
+        "required": true,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Active",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Inactive",
+              "color": "FF7373"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "active-buyer",
+      "field_id": 246754571,
+      "label": "Are They Actively Buying?",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 10,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Who Added the Buyer?",
+        "mapping": null,
+        "read_only": false,
+        "required": true,
+        "settings": {
+          "type": "space_users",
+          "valid_types": [
+            "user"
+          ]
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "who-added-the-buyer",
+      "field_id": 261218820,
+      "label": "Who Added the Buyer?",
+      "status": "active",
+      "type": "contact"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 11,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "-",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "@[Unique ID](item_app_item_id);\nvar txt = \"UNDERWRITING\"\n\"<hl><strong>\"+txt+\"</strong></hl><br/><hr>\"",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-6",
+      "field_id": 246680010,
+      "label": "-",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 11,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "-",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "@[Unique ID](item_app_item_id);\nvar txt = \"WHAT, WHERE, AND HOW THEY BUY\"\n\"<hl><strong>\"+txt+\"</strong></hl><br/><hr>\"",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "field-4",
+      "field_id": 246679999,
+      "label": "-",
+      "status": "active",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 12,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Markets",
+        "mapping": null,
+        "read_only": false,
+        "required": true,
+        "settings": {
+          "options": [
+            {
+              "id": 114,
+              "status": "active",
+              "text": "GA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "FL",
+              "color": "B5E3FF"
+            },
+            {
+              "id": 120,
+              "status": "active",
+              "text": "OH",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 24,
+              "status": "active",
+              "text": "IN",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 23,
+              "status": "active",
+              "text": "NC",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 25,
+              "status": "active",
+              "text": "SC",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 26,
+              "status": "active",
+              "text": "TN",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 9,
+              "status": "active",
+              "text": "TX",
+              "color": "FF7373"
+            },
+            {
+              "id": 115,
+              "status": "active",
+              "text": "AL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 116,
+              "status": "active",
+              "text": "LA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 117,
+              "status": "active",
+              "text": "AZ",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 18,
+              "status": "active",
+              "text": "Austin, TX",
+              "color": "FAF2C4"
+            },
+            {
+              "id": 19,
+              "status": "active",
+              "text": "Dallas-Fort Worth, TX",
+              "color": "FFD652"
+            },
+            {
+              "id": 20,
+              "status": "active",
+              "text": "Houston, TX",
+              "color": "FF8B38"
+            },
+            {
+              "id": 21,
+              "status": "active",
+              "text": "San Antonio, TX",
+              "color": "FF7373"
+            },
+            {
+              "id": 112,
+              "status": "active",
+              "text": "New Braunfels, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 10,
+              "status": "active",
+              "text": "Huntsville, AL",
+              "color": "FFD5B8"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Phoenix, AZ",
+              "color": "FF8B38"
+            },
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Atlanta, GA",
+              "color": "CCADFF"
+            },
+            {
+              "id": 11,
+              "status": "active",
+              "text": "Jacksonville, FL",
+              "color": "B5E3FF"
+            },
+            {
+              "id": 12,
+              "status": "active",
+              "text": "Orlando, FL",
+              "color": "BDF0ED"
+            },
+            {
+              "id": 13,
+              "status": "active",
+              "text": "Tampa, FL",
+              "color": "7DC7FF"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Indianapolis, IN",
+              "color": "FAF2C4"
+            },
+            {
+              "id": 14,
+              "status": "active",
+              "text": "Charlotte, NC",
+              "color": "E3D6FF"
+            },
+            {
+              "id": 15,
+              "status": "active",
+              "text": "Greensboro, NC",
+              "color": "CCADFF"
+            },
+            {
+              "id": 16,
+              "status": "active",
+              "text": "Raleigh, NC",
+              "color": "7DC7FF"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Winston-Salem, NC",
+              "color": "36C2CC"
+            },
+            {
+              "id": 22,
+              "status": "active",
+              "text": "Las Vegas, NV",
+              "color": "C8C8C8"
+            },
+            {
+              "id": 8,
+              "status": "active",
+              "text": "Reno, NV",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Columbia, SC",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 7,
+              "status": "active",
+              "text": "Nashville, TN",
+              "color": "CCADFF"
+            },
+            {
+              "id": 47,
+              "status": "active",
+              "text": "Ft. Lauderdale, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 56,
+              "status": "active",
+              "text": "Tampa/St Petersburg, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 118,
+              "status": "active",
+              "text": "Danville, VA",
+              "color": "FFD1D1"
+            },
+            {
+              "id": 119,
+              "status": "active",
+              "text": "VA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 61,
+              "status": "deleted",
+              "text": "Atlanta, GA 1",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 95,
+              "status": "deleted",
+              "text": "Dallas, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 97,
+              "status": "deleted",
+              "text": "Ft. Worth, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 96,
+              "status": "deleted",
+              "text": "El Paso, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 39,
+              "status": "deleted",
+              "text": "Fort Collins, CO",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 40,
+              "status": "deleted",
+              "text": "Grand Junction, CO",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 44,
+              "status": "deleted",
+              "text": "Brevard County, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 45,
+              "status": "deleted",
+              "text": "Dade County / Miami, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 46,
+              "status": "deleted",
+              "text": "DeSoto County, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 48,
+              "status": "deleted",
+              "text": "Ft. Myers, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 49,
+              "status": "deleted",
+              "text": "Ft. Walton Beach, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 50,
+              "status": "deleted",
+              "text": "Gainesville, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 52,
+              "status": "deleted",
+              "text": "Monroe County, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 53,
+              "status": "deleted",
+              "text": "Panama City, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 54,
+              "status": "deleted",
+              "text": "Sarasota, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 55,
+              "status": "deleted",
+              "text": "Tallahassee, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 58,
+              "status": "deleted",
+              "text": "West Palm Beach, fl",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 59,
+              "status": "deleted",
+              "text": "Albany, GA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 60,
+              "status": "deleted",
+              "text": "Athens, GA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 62,
+              "status": "deleted",
+              "text": "Augusta, GA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 63,
+              "status": "deleted",
+              "text": "Macon, GA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 72,
+              "status": "deleted",
+              "text": "Hammond/Gary, IN",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 78,
+              "status": "deleted",
+              "text": "Cincinnati, OH",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 79,
+              "status": "deleted",
+              "text": "Cleveland, OH",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 80,
+              "status": "deleted",
+              "text": "Columbus, OH",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 81,
+              "status": "deleted",
+              "text": "Dayton, OH",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 82,
+              "status": "deleted",
+              "text": "Toledo, OH",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 86,
+              "status": "deleted",
+              "text": "Georgetown County, SC",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 87,
+              "status": "deleted",
+              "text": "Greenville-Asheville, SC",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 88,
+              "status": "deleted",
+              "text": "Myrtle Beach-Florence, SC",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 89,
+              "status": "deleted",
+              "text": "Abilene, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 90,
+              "status": "deleted",
+              "text": "Amarillo, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 91,
+              "status": "deleted",
+              "text": "Beaumont, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 92,
+              "status": "deleted",
+              "text": "Bryan/College Station, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 93,
+              "status": "deleted",
+              "text": "Cleburne-Hillsboro, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 98,
+              "status": "deleted",
+              "text": "Greenville-Paris, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 101,
+              "status": "deleted",
+              "text": "Kaufman-Henderson, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 102,
+              "status": "deleted",
+              "text": "Lubbock, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 103,
+              "status": "deleted",
+              "text": "San Angelo, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 104,
+              "status": "deleted",
+              "text": "Sherman/Ada, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 105,
+              "status": "deleted",
+              "text": "Shreveport, LA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 106,
+              "status": "deleted",
+              "text": "Tyler/Longview, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 107,
+              "status": "deleted",
+              "text": "Victoria, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 108,
+              "status": "deleted",
+              "text": "Waco, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 109,
+              "status": "deleted",
+              "text": "Waxahachie-Corsicana, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 110,
+              "status": "deleted",
+              "text": "Wichita Falls/Lawton, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 111,
+              "status": "deleted",
+              "text": "San Marcos, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 113,
+              "status": "deleted",
+              "text": "Cibolo, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 17,
+              "status": "deleted",
+              "text": "Las Vegas, NV",
+              "color": "8FDE6B"
+            },
+            {
+              "id": 27,
+              "status": "deleted",
+              "text": "Birmingham, AL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 28,
+              "status": "deleted",
+              "text": "Huntsville-Decatur, AL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 29,
+              "status": "deleted",
+              "text": "Mobile-Pensacola, AL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 30,
+              "status": "deleted",
+              "text": "Montgomery, AL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 31,
+              "status": "deleted",
+              "text": "Flagstaff - Prescott, AZ",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 32,
+              "status": "deleted",
+              "text": "Mohave-La Paz, AZ",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 33,
+              "status": "deleted",
+              "text": "Tucson, AZ",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 34,
+              "status": "deleted",
+              "text": "Jonesboro, AR",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 35,
+              "status": "deleted",
+              "text": "Little Rock, AR",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 36,
+              "status": "deleted",
+              "text": "Paducah-Cape Girardeau, MO",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 37,
+              "status": "deleted",
+              "text": "Colorado Springs, CO",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 38,
+              "status": "deleted",
+              "text": "Denver, CO",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 41,
+              "status": "deleted",
+              "text": "Hartford, CT",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 42,
+              "status": "deleted",
+              "text": "New London-Windham, CT",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 43,
+              "status": "deleted",
+              "text": "Wilmington, DE",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 51,
+              "status": "deleted",
+              "text": "Grady-Thomas, GA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 57,
+              "status": "deleted",
+              "text": "Treasure Coast, FL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 64,
+              "status": "deleted",
+              "text": "Northeast Georgia, GA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 65,
+              "status": "deleted",
+              "text": "Savannah, GA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 66,
+              "status": "deleted",
+              "text": "Southeast Georgia, GA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 67,
+              "status": "deleted",
+              "text": "Boise, ID",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 68,
+              "status": "deleted",
+              "text": "Idaho Falls, ID",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 69,
+              "status": "deleted",
+              "text": "Twin Falls, ID",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 70,
+              "status": "deleted",
+              "text": "Chicago, IL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 71,
+              "status": "deleted",
+              "text": "East St. Louis, IL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 73,
+              "status": "deleted",
+              "text": "Northern Chicago, IL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 74,
+              "status": "deleted",
+              "text": "Rockford, IL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 75,
+              "status": "deleted",
+              "text": "South & West Chicago Suburbs, IL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 76,
+              "status": "deleted",
+              "text": "Fort Wayne, IN",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 77,
+              "status": "deleted",
+              "text": "Marion-Muncie, IN",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 83,
+              "status": "deleted",
+              "text": "Union County, NJ",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 84,
+              "status": "deleted",
+              "text": "Union County, OH",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 85,
+              "status": "deleted",
+              "text": "Charleston, SC",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 94,
+              "status": "deleted",
+              "text": "Corpus Christi, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 99,
+              "status": "deleted",
+              "text": "Hood-Parker-Wise Counties, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 100,
+              "status": "deleted",
+              "text": "Hunt County, TX",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 121,
+              "status": "deleted",
+              "text": "Pittsburgh, PA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 122,
+              "status": "active",
+              "text": "MD",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 123,
+              "status": "active",
+              "text": "KY",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 124,
+              "status": "active",
+              "text": "MI",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 125,
+              "status": "active",
+              "text": "MS",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 126,
+              "status": "active",
+              "text": "NJ",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 127,
+              "status": "active",
+              "text": "PA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 128,
+              "status": "active",
+              "text": "MO",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 129,
+              "status": "active",
+              "text": "IL",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 130,
+              "status": "active",
+              "text": "MN",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 131,
+              "status": "active",
+              "text": "WA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 132,
+              "status": "active",
+              "text": "AR",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 133,
+              "status": "active",
+              "text": "IA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 134,
+              "status": "active",
+              "text": "MA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 135,
+              "status": "active",
+              "text": "CT",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 136,
+              "status": "active",
+              "text": "WV",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 137,
+              "status": "active",
+              "text": "VT",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 138,
+              "status": "active",
+              "text": "NY",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 139,
+              "status": "active",
+              "text": "ME",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 140,
+              "status": "active",
+              "text": "CA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 141,
+              "status": "active",
+              "text": "RI",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 142,
+              "status": "active",
+              "text": "WI",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 143,
+              "status": "active",
+              "text": "IN",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 144,
+              "status": "active",
+              "text": "KS",
+              "color": "B8D0F5"
+            },
+            {
+              "id": 145,
+              "status": "active",
+              "text": "OK",
+              "color": "B8D0F5"
+            },
+            {
+              "id": 146,
+              "status": "active",
+              "text": "NE",
+              "color": "B8D0F5"
+            },
+            {
+              "id": 147,
+              "status": "active",
+              "text": "OR",
+              "color": "B8D0F5"
+            },
+            {
+              "id": 148,
+              "status": "active",
+              "text": "NH",
+              "color": "B8D0F5"
+            },
+            {
+              "id": 149,
+              "status": "active",
+              "text": "CO",
+              "color": "B8D0F5"
+            },
+            {
+              "id": 150,
+              "status": "active",
+              "text": "UT",
+              "color": "B8D0F5"
+            }
+          ],
+          "multiple": true,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "market",
+      "field_id": 246680001,
+      "label": "Markets",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 13,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": ">>>>",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var sec1 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-3'+'\\\">SELLER INFORMATION</a>';\n\nvar sec2 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-4'+'\\\">PROPERTY INFORMATION</a>';\n\nvar sec3 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-7'+'\\\">NOTES</a>';\n\nvar sec4 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-6'+'\\\">UNDERWRITING</a>';\n\nvar sec5 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-9'+'\\\">LINKS</a>';\n\nvar sec6 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field'+'\\\">FOLLOW UP DETAILS</a>';\n\nvar sec7 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-5'+'\\\">TEXT DRIP</a>';\n\nvar sec8 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-8'+'\\\">MISC</a>';\n\nvar nav = sec1 + \"  |  \" + sec2 + \"  |  \" + sec3 + \"  |  \" + sec4 + \"  |  \" + sec5 + \"  |  \" + sec6 + \"  |  \" + sec7 + \"  |  \" + sec8 ;\n\nnav;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-10",
+      "field_id": 246680004,
+      "label": ">>>>",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 13,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": true,
+        "label": "County",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "county",
+      "field_id": 274915096,
+      "label": "County",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 14,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Types of Properties They Buy",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Single Family Homes",
+              "color": "B5E3FF"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Town Homes",
+              "color": "FAF2C4"
+            },
+            {
+              "id": 10,
+              "status": "active",
+              "text": "Condos",
+              "color": "FFD1D1"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Mobile Homes",
+              "color": "FF8B38"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Duplex",
+              "color": "E3D6FF"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Triplex",
+              "color": "E3D6FF"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Multifamily (4+ Doors)",
+              "color": "CCADFF"
+            },
+            {
+              "id": 7,
+              "status": "active",
+              "text": "Commercial",
+              "color": "8FDE6B"
+            },
+            {
+              "id": 8,
+              "status": "active",
+              "text": "Vacant Land",
+              "color": "F3F3F3"
+            },
+            {
+              "id": 9,
+              "status": "deleted",
+              "text": "Fire-Damaged",
+              "color": "FF7373"
+            }
+          ],
+          "multiple": true,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "types-of-properties",
+      "field_id": 251147425,
+      "label": "Types of Properties They Buy",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 15,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "-",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "@[Unique ID](item_app_item_id);\nvar txt = \"TEXT DRIP\"\n\"<hl><strong>\"+txt+\"</strong></hl><br/><hr>\"",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-5",
+      "field_id": 246680036,
+      "label": "-",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 15,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "How they fund deals",
+        "mapping": null,
+        "read_only": false,
+        "required": true,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Cash",
+              "color": "8FDE6B"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Credit Line",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Hard Money Loan",
+              "color": "FF8B38"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Private Money Loan",
+              "color": "FFD652"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Conventional Loan",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 4,
+              "status": "deleted",
+              "text": "Creative",
+              "color": "36C2CC"
+            },
+            {
+              "id": 7,
+              "status": "active",
+              "text": "FHA",
+              "color": "7DC7FF"
+            },
+            {
+              "id": 8,
+              "status": "active",
+              "text": "USDA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 9,
+              "status": "active",
+              "text": "1031",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 10,
+              "status": "active",
+              "text": "VA",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 11,
+              "status": "active",
+              "text": "HELOC",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": true,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "method-of-purchase",
+      "field_id": 251148355,
+      "label": "How they fund deals",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 16,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": ">>>>",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var sec1 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-3'+'\\\">SELLER INFORMATION</a>';\n\nvar sec2 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-4'+'\\\">PROPERTY INFORMATION</a>';\n\nvar sec3 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-7'+'\\\">NOTES</a>';\n\nvar sec4 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-6'+'\\\">UNDERWRITING</a>';\n\nvar sec5 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-9'+'\\\">LINKS</a>';\n\nvar sec6 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field'+'\\\">FOLLOW UP DETAILS</a>';\n\nvar sec7 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-5'+'\\\">TEXT DRIP</a>';\n\nvar sec8 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-8'+'\\\">MISC</a>';\n\nvar nav = sec1 + \"  |  \" + sec2 + \"  |  \" + sec3 + \"  |  \" + sec4 + \"  |  \" + sec5 + \"  |  \" + sec6 + \"  |  \" + sec7 + \"  |  \" + sec8 ;\n\nnav;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "calculation-3",
+      "field_id": 246680009,
+      "label": ">>>>",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 16,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Levels of Rehab They Are Ok Doing",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Low (10-25k)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Med (25-60k)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "High (60-100k)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Full Gut (100k+)",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "levels-of-rehab-they-are-ok-doing",
+      "field_id": 267764548,
+      "label": "Levels of Rehab They Are Ok Doing",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 17,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Exit Strategies",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Fix-n-Flip",
+              "color": "CCADFF"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Long- Term Rentals",
+              "color": "B5E3FF"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Short-Term Rentals",
+              "color": "36C2CC"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Seller Finance",
+              "color": "FAF2C4"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Lease Option",
+              "color": "E3D6FF"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Homestead Buyer / Realtor Rep",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": true,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "exit-strategy",
+      "field_id": 251293100,
+      "label": "Exit Strategies",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 18,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "CAMPAIGN",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Absentee",
+              "color": "B5E3FF"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Tired Landlord",
+              "color": "BDF0ED"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Probate",
+              "color": "7DC7FF"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Tax Lien",
+              "color": "FF8B38"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Lien",
+              "color": "FFD652"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Pre Foreclosure",
+              "color": "FF7373"
+            },
+            {
+              "id": 7,
+              "status": "active",
+              "text": "Bankruptcy",
+              "color": "CCADFF"
+            },
+            {
+              "id": 8,
+              "status": "active",
+              "text": "Divorce",
+              "color": "C8C8C8"
+            },
+            {
+              "id": 9,
+              "status": "active",
+              "text": "OOS Owner",
+              "color": "FFD5B8"
+            }
+          ],
+          "multiple": true,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "campaign",
+      "field_id": 246680002,
+      "label": "CAMPAIGN",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 18,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Buyer Profit Category",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Flipper (0-15k)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Flipper (15-30k)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Flipper (30k-50k)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Flipper (75 percent rule) ",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Flipper (70- percent rule) ",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Rental (Cash Flow per Door)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 7,
+              "status": "deleted",
+              "text": "1 Percent Rule",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 8,
+              "status": "active",
+              "text": "Rental (Cap Rate)",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": true,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "purchase-method",
+      "field_id": 247172719,
+      "label": "Buyer Profit Category",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 19,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": ">>>>",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var sec1 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-3'+'\\\">SELLER INFORMATION</a>';\n\nvar sec2 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-4'+'\\\">PROPERTY INFORMATION</a>';\n\nvar sec3 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-7'+'\\\">NOTES</a>';\n\nvar sec4 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-6'+'\\\">UNDERWRITING</a>';\n\nvar sec5 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-9'+'\\\">LINKS</a>';\n\nvar sec6 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field'+'\\\">FOLLOW UP DETAILS</a>';\n\nvar sec7 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-5'+'\\\">TEXT DRIP</a>';\n\nvar sec8 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-8'+'\\\">MISC</a>';\n\nvar nav = sec1 + \"  |  \" + sec2 + \"  |  \" + sec3 + \"  |  \" + sec4 + \"  |  \" + sec5 + \"  |  \" + sec6 + \"  |  \" + sec7 + \"  |  \" + sec8 ;\n\nnav;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-32",
+      "field_id": 246680022,
+      "label": ">>>>",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 19,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "LEAD SOURCE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "deleted",
+              "text": "Direct Mail",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Cold Calling",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 3,
+              "status": "deleted",
+              "text": "Facebook",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 7,
+              "status": "deleted",
+              "text": "Google Adwords",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 6,
+              "status": "deleted",
+              "text": "Website",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 4,
+              "status": "deleted",
+              "text": "Referral",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 5,
+              "status": "deleted",
+              "text": "Bandit Sign",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 8,
+              "status": "deleted",
+              "text": "Drive For Dollars",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 9,
+              "status": "active",
+              "text": "Slapi",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 10,
+              "status": "active",
+              "text": "SMS",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 11,
+              "status": "active",
+              "text": "THB",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 12,
+              "status": "active",
+              "text": "Referral",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 13,
+              "status": "active",
+              "text": "Dead Wholesaler Lead",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 14,
+              "status": "active",
+              "text": "JV with Student",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 15,
+              "status": "deleted",
+              "text": "Amazing Properties LLC",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 16,
+              "status": "active",
+              "text": "Munif JV",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 17,
+              "status": "deleted",
+              "text": "Randy JV",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 18,
+              "status": "deleted",
+              "text": "FB",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 19,
+              "status": "deleted",
+              "text": "FSBO",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 20,
+              "status": "deleted",
+              "text": "Zorba JV",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 21,
+              "status": "active",
+              "text": "SLAPi Leads",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 22,
+              "status": "active",
+              "text": "iSpeedToLead",
+              "color": "FF7373"
+            }
+          ],
+          "multiple": false,
+          "display": "dropdown"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "lead-source",
+      "field_id": 246680003,
+      "label": "LEAD SOURCE",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 19,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Tags",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Landlord",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Land",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "Cash Buyer",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 7,
+              "status": "active",
+              "text": "Wholesaler",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 9,
+              "status": "active",
+              "text": "Realtor",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 27,
+              "status": "active",
+              "text": "Realtor with Investor(s)",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 13,
+              "status": "active",
+              "text": "Commercial",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 8,
+              "status": "active",
+              "text": "SFH",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 11,
+              "status": "active",
+              "text": "MFH",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 12,
+              "status": "active",
+              "text": "HF",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 14,
+              "status": "active",
+              "text": "FNF",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 15,
+              "status": "active",
+              "text": "Buys Now",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 16,
+              "status": "active",
+              "text": "Developer/ Home Builder",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 17,
+              "status": "active",
+              "text": "Mobile Homes",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 18,
+              "status": "active",
+              "text": "Creative",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 19,
+              "status": "active",
+              "text": "Homevestor",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 20,
+              "status": "active",
+              "text": "Fire Damage",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 21,
+              "status": "active",
+              "text": "Management Company Agent",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 22,
+              "status": "active",
+              "text": "Has Own Crews",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 23,
+              "status": "active",
+              "text": "Uses Own Cash",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 24,
+              "status": "active",
+              "text": "Discounted Agent Fee",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 25,
+              "status": "active",
+              "text": "Uses HML",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 26,
+              "status": "active",
+              "text": "Uses PML",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 5,
+              "status": "deleted",
+              "text": "S3",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 10,
+              "status": "deleted",
+              "text": "PR",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 1,
+              "status": "deleted",
+              "text": "Yes",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 2,
+              "status": "deleted",
+              "text": "No",
+              "color": "F7D1D0"
+            },
+            {
+              "id": 28,
+              "status": "active",
+              "text": "Mortgage Broker",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": true,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "hedgefunds-in-area",
+      "field_id": 246680013,
+      "label": "Tags",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 20,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Buyer Notes",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "management-notes",
+      "field_id": 246680006,
+      "label": "Buyer Notes",
+      "status": "active",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 21,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": ">>>>",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var sec1 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-3'+'\\\">SELLER INFORMATION</a>';\n\nvar sec2 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-4'+'\\\">PROPERTY INFORMATION</a>';\n\nvar sec3 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-7'+'\\\">NOTES</a>';\n\nvar sec4 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-6'+'\\\">UNDERWRITING</a>';\n\nvar sec5 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-9'+'\\\">LINKS</a>';\n\nvar sec6 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field'+'\\\">FOLLOW UP DETAILS</a>';\n\nvar sec7 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-5'+'\\\">TEXT DRIP</a>';\n\nvar sec8 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-8'+'\\\">MISC</a>';\n\nvar nav = sec1 + \"  |  \" + sec2 + \"  |  \" + sec3 + \"  |  \" + sec4 + \"  |  \" + sec5 + \"  |  \" + sec6 + \"  |  \" + sec7 + \"  |  \" + sec8 ;\n\nnav;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-11",
+      "field_id": 246680029,
+      "label": ">>>>",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 21,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Push to Mailchimp",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Yes",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "push-to-mailchimp",
+      "field_id": 268609205,
+      "label": "Push to Mailchimp",
+      "status": "active",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 22,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "-",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "@[Unique ID](item_app_item_id);\nvar txt = \"DESIRED PROPERTIES SPECS\"\n\"<hl><strong>\"+txt+\"</strong></hl><br/><hr>\"",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "field-7",
+      "field_id": 246680005,
+      "label": "-",
+      "status": "active",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 23,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": ">>>>",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var sec1 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-3'+'\\\">SELLER INFORMATION</a>';\n\nvar sec2 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-4'+'\\\">PROPERTY INFORMATION</a>';\n\nvar sec3 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-7'+'\\\">NOTES</a>';\n\nvar sec4 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-6'+'\\\">UNDERWRITING</a>';\n\nvar sec5 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-9'+'\\\">LINKS</a>';\n\nvar sec6 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field'+'\\\">FOLLOW UP DETAILS</a>';\n\nvar sec7 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-5'+'\\\">TEXT DRIP</a>';\n\nvar sec8 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-8'+'\\\">MISC</a>';\n\nvar nav = sec1 + \"  |  \" + sec2 + \"  |  \" + sec3 + \"  |  \" + sec4 + \"  |  \" + sec5 + \"  |  \" + sec6 + \"  |  \" + sec7 + \"  |  \" + sec8 ;\n\nnav;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-17",
+      "field_id": 246680035,
+      "label": ">>>>",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 23,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "LEAD GEN NOTES",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "call-notes",
+      "field_id": 246680007,
+      "label": "LEAD GEN NOTES",
+      "status": "deleted",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 23,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "MIN. BED ",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-bed",
+      "field_id": 246710188,
+      "label": "MIN. BED ",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 24,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "ACQUISITIONS NOTES",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "acquisition-notes-2",
+      "field_id": 246680008,
+      "label": "ACQUISITIONS NOTES",
+      "status": "deleted",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 24,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "MAX. BED",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "max-bed",
+      "field_id": 246710189,
+      "label": "MAX. BED",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 25,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": ">>>>",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var sec1 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-3'+'\\\">SELLER INFORMATION</a>';\n\nvar sec2 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-4'+'\\\">PROPERTY INFORMATION</a>';\n\nvar sec3 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-7'+'\\\">NOTES</a>';\n\nvar sec4 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-6'+'\\\">UNDERWRITING</a>';\n\nvar sec5 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-9'+'\\\">LINKS</a>';\n\nvar sec6 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field'+'\\\">FOLLOW UP DETAILS</a>';\n\nvar sec7 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-5'+'\\\">TEXT DRIP</a>';\n\nvar sec8 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-8'+'\\\">MISC</a>';\n\nvar nav = sec1 + \"  |  \" + sec2 + \"  |  \" + sec3 + \"  |  \" + sec4 + \"  |  \" + sec5 + \"  |  \" + sec6 + \"  |  \" + sec7 + \"  |  \" + sec8 ;\n\nnav;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-20",
+      "field_id": 246680046,
+      "label": ">>>>",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 25,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "MIN. BATH",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-bath",
+      "field_id": 246710193,
+      "label": "MIN. BATH",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 26,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "MAX. BATH",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "max-bath",
+      "field_id": 246710194,
+      "label": "MAX. BATH",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 27,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": ">>>>",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var sec1 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-3'+'\\\">SELLER INFORMATION</a>';\n\nvar sec2 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-4'+'\\\">PROPERTY INFORMATION</a>';\n\nvar sec3 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-7'+'\\\">NOTES</a>';\n\nvar sec4 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-6'+'\\\">UNDERWRITING</a>';\n\nvar sec5 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-9'+'\\\">LINKS</a>';\n\nvar sec6 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field'+'\\\">FOLLOW UP DETAILS</a>';\n\nvar sec7 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-5'+'\\\">TEXT DRIP</a>';\n\nvar sec8 = '<a href=\\\"https://podio.com/najeaestatescom/najea-estates-and-investments/apps/seller-leads-2/items/'+@[Unique ID](item_app_item_id)+'#field-8'+'\\\">MISC</a>';\n\nvar nav = sec1 + \"  |  \" + sec2 + \"  |  \" + sec3 + \"  |  \" + sec4 + \"  |  \" + sec5 + \"  |  \" + sec6 + \"  |  \" + sec7 + \"  |  \" + sec8 ;\n\nnav;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-21",
+      "field_id": 246680050,
+      "label": ">>>>",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 27,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "UNDERWRITING",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "underwriting",
+      "field_id": 246680011,
+      "label": "UNDERWRITING",
+      "status": "deleted",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 27,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "MIN SQ FT",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-sq-ft",
+      "field_id": 246710190,
+      "label": "MIN SQ FT",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 28,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "HF INFO REQUIRIED",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "hf-info-requiried",
+      "field_id": 246680012,
+      "label": "HF INFO REQUIRIED",
+      "status": "deleted",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 28,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "MAX SQ FT",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "max-sq-ft",
+      "field_id": 246710191,
+      "label": "MAX SQ FT",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 29,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "MIN. YEAR BUILT",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "year-built-min",
+      "field_id": 246710192,
+      "label": "MIN. YEAR BUILT",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 30,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "HF NOTES",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "hf-notes",
+      "field_id": 246680014,
+      "label": "HF NOTES",
+      "status": "deleted",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 30,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "MIN. GARAGE SIZE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-garage-size",
+      "field_id": 247492302,
+      "label": "MIN. GARAGE SIZE",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 31,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "-",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "@[Unique ID](item_app_item_id);\nvar txt = \"PURCHASE METHOD\"\n\"<hl><strong>\"+txt+\"</strong></hl><br/><hr>\"",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field-9",
+      "field_id": 246680023,
+      "label": "-",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 31,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "OPENDOOR PRELIM",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "opendoor-prelim-2",
+      "field_id": 246680015,
+      "label": "OPENDOOR PRELIM",
+      "status": "deleted",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 31,
+        "description": "Minimum Purchase Price",
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "MIN. P.P",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-pp",
+      "field_id": 247492295,
+      "label": "MIN. P.P",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 32,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "RENT",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "rent",
+      "field_id": 246680016,
+      "label": "RENT",
+      "status": "deleted",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 32,
+        "description": "Max Purchase Price",
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "MAX P.P",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "max-pp",
+      "field_id": 247492297,
+      "label": "MAX P.P",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 33,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "TASK",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "apps": [
+            {
+              "app_id": 26744444,
+              "config": {
+                "icon": "51.png",
+                "icon_id": 51,
+                "item_name": "Task List",
+                "name": "Task Lists",
+                "type": "standard"
+              },
+              "current_revision": 64,
+              "default_view_id": null,
+              "icon": "51.png",
+              "icon_id": 51,
+              "is_default": false,
+              "item_accounting_info": null,
+              "item_name": "Task List",
+              "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/task-lists",
+              "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/task-lists/items/new",
+              "name": "Task Lists",
+              "rights": [
+                "add_task",
+                "view_structure",
+                "subscribe",
+                "add_item",
+                "view",
+                "add_hook"
+              ],
+              "sharefile_vault_url": null,
+              "space": {
+                "item_accounting_info": null,
+                "name": "360 Home Offers",
+                "org_id": 1772426,
+                "sharefile_vault_url": null,
+                "space_id": 7707520,
+                "task_accounting_info": null,
+                "type": "regular",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                "url_label": "najea-estates-and-investments",
+                "v8_engine_updated": false,
+                "workflow_accounting_info": null
+              },
+              "space_id": 7707520,
+              "status": "active",
+              "task_accounting_info": null,
+              "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/task-lists/items/new",
+              "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/task-lists",
+              "url_label": "task-lists",
+              "workflow_accounting_info": null
+            }
+          ],
+          "multiple": true,
+          "referenceable_types": [
+            26744444
+          ],
+          "referenced_apps": [
+            {
+              "app": {
+                "app_id": 26744444,
+                "config": {
+                  "icon": "51.png",
+                  "icon_id": 51,
+                  "item_name": "Task List",
+                  "name": "Task Lists",
+                  "type": "standard"
+                },
+                "current_revision": 64,
+                "default_view_id": null,
+                "icon": "51.png",
+                "icon_id": 51,
+                "is_default": false,
+                "item_accounting_info": null,
+                "item_name": "Task List",
+                "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/task-lists",
+                "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/task-lists/items/new",
+                "name": "Task Lists",
+                "rights": [
+                  "add_task",
+                  "view_structure",
+                  "subscribe",
+                  "add_item",
+                  "view",
+                  "add_hook"
+                ],
+                "sharefile_vault_url": null,
+                "space": {
+                  "item_accounting_info": null,
+                  "name": "360 Home Offers",
+                  "org_id": 1772426,
+                  "sharefile_vault_url": null,
+                  "space_id": 7707520,
+                  "task_accounting_info": null,
+                  "type": "regular",
+                  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                  "url_label": "najea-estates-and-investments",
+                  "v8_engine_updated": false,
+                  "workflow_accounting_info": null
+                },
+                "space_id": 7707520,
+                "status": "active",
+                "task_accounting_info": null,
+                "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/task-lists/items/new",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/task-lists",
+                "url_label": "task-lists",
+                "workflow_accounting_info": null
+              },
+              "app_id": 26744444,
+              "view": null,
+              "view_id": null
+            }
+          ]
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "relationship",
+      "field_id": 246680031,
+      "label": "TASK",
+      "status": "deleted",
+      "type": "app"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 33,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "REHAB ESTIMATE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "rehab-estimate",
+      "field_id": 246680017,
+      "label": "REHAB ESTIMATE",
+      "status": "deleted",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 33,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "MIN. PROFIT PER DEAL",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-profit-per-deal",
+      "field_id": 247429286,
+      "label": "MIN. PROFIT PER DEAL",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 34,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": " SV Gross Yield",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 2
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "sl-gross-yield",
+      "field_id": 246680018,
+      "label": " SV Gross Yield",
+      "status": "deleted",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 34,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "MIN. CASH FLOW PER DOOR",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-cash-flow-per-door",
+      "field_id": 247429420,
+      "label": "MIN. CASH FLOW PER DOOR",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 35,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "TC Gross Yield",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 2
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "tc-gross-yield",
+      "field_id": 246680019,
+      "label": "TC Gross Yield",
+      "status": "deleted",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 35,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "MIN. CAP RATE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-cap-rate",
+      "field_id": 247429295,
+      "label": "MIN. CAP RATE",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 36,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "SV MAO @ 10k Profit",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": "$",
+          "decimals": 0,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "((@[Rent](field_246680016)*12)/((@[ SL Gross Yield](field_246680018)/100))-(@[Rehab Estimate](field_246680017)))*.95-10000",
+          "return_type": "number"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "sl-mao-10k-profit",
+      "field_id": 246680020,
+      "label": "SV MAO @ 10k Profit",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 36,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "MIN. GROSS YIELD",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-gross-yield",
+      "field_id": 247429296,
+      "label": "MIN. GROSS YIELD",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 37,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "TC MAO @ 10k Profit",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": "$",
+          "decimals": 0,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "((@[Rent](field_246680016)*12)/((@[TC Gross Yield](field_246680019)/100))-(@[Rehab Estimate](field_246680017)))*.98-10000",
+          "return_type": "number"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "tc-mao-10k-profit",
+      "field_id": 246680021,
+      "label": "TC MAO @ 10k Profit",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 37,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "LAST CONTACTED",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "calendar": false,
+          "end": "enabled",
+          "time": "enabled",
+          "color": "DCEBD8"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "last-contacted",
+      "field_id": 246755978,
+      "label": "LAST CONTACTED",
+      "status": "deleted",
+      "type": "date"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 37,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "MIN. ROI REHAB",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "min-roi-rehab",
+      "field_id": 247429297,
+      "label": "MIN. ROI REHAB",
+      "status": "active",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 38,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "NUMBER",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "decimals": 0
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "number",
+      "field_id": 247492296,
+      "label": "NUMBER",
+      "status": "deleted",
+      "type": "number"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 38,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "-",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "@[Unique ID](item_app_item_id);\nvar txt = \"MISC\"\n\"<hl><strong>\"+txt+\"</strong></hl><br/><hr>\"",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "field-8",
+      "field_id": 246680047,
+      "label": "-",
+      "status": "active",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 39,
+        "description": "Has 1 of the following qualities + are vetted buyers\n\n- uses own cash or PML\n\n- has own construction crews\n\n- Is there own agent OR has an agent they have a discounted commission with",
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "VIP",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "VIP",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "vip",
+      "field_id": 246711249,
+      "label": "VIP",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 39,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Deals Interested In",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "apps": [
+            {
+              "app_id": 27791369,
+              "config": {
+                "icon": "251.png",
+                "icon_id": 251,
+                "item_name": "Deal",
+                "name": "Dispositions",
+                "type": "standard"
+              },
+              "current_revision": 539,
+              "default_view_id": null,
+              "icon": "251.png",
+              "icon_id": 251,
+              "is_default": false,
+              "item_accounting_info": null,
+              "item_name": "Deal",
+              "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+              "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+              "name": "Dispositions",
+              "rights": [
+                "add_task",
+                "view_structure",
+                "subscribe",
+                "add_item",
+                "view",
+                "add_hook"
+              ],
+              "sharefile_vault_url": null,
+              "space": {
+                "item_accounting_info": null,
+                "name": "360 Home Offers",
+                "org_id": 1772426,
+                "sharefile_vault_url": null,
+                "space_id": 7707520,
+                "task_accounting_info": null,
+                "type": "regular",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                "url_label": "najea-estates-and-investments",
+                "v8_engine_updated": false,
+                "workflow_accounting_info": null
+              },
+              "space_id": 7707520,
+              "status": "active",
+              "task_accounting_info": null,
+              "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+              "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+              "url_label": "dispositions",
+              "workflow_accounting_info": null
+            }
+          ],
+          "multiple": true,
+          "referenceable_types": [
+            27791369
+          ],
+          "referenced_apps": [
+            {
+              "app": {
+                "app_id": 27791369,
+                "config": {
+                  "icon": "251.png",
+                  "icon_id": 251,
+                  "item_name": "Deal",
+                  "name": "Dispositions",
+                  "type": "standard"
+                },
+                "current_revision": 539,
+                "default_view_id": null,
+                "icon": "251.png",
+                "icon_id": 251,
+                "is_default": false,
+                "item_accounting_info": null,
+                "item_name": "Deal",
+                "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+                "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+                "name": "Dispositions",
+                "rights": [
+                  "add_task",
+                  "view_structure",
+                  "subscribe",
+                  "add_item",
+                  "view",
+                  "add_hook"
+                ],
+                "sharefile_vault_url": null,
+                "space": {
+                  "item_accounting_info": null,
+                  "name": "360 Home Offers",
+                  "org_id": 1772426,
+                  "sharefile_vault_url": null,
+                  "space_id": 7707520,
+                  "task_accounting_info": null,
+                  "type": "regular",
+                  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                  "url_label": "najea-estates-and-investments",
+                  "v8_engine_updated": false,
+                  "workflow_accounting_info": null
+                },
+                "space_id": 7707520,
+                "status": "active",
+                "task_accounting_info": null,
+                "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+                "url_label": "dispositions",
+                "workflow_accounting_info": null
+              },
+              "app_id": 27791369,
+              "view": null,
+              "view_id": null
+            }
+          ]
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "deals-interested-in",
+      "field_id": 267772462,
+      "label": "Deals Interested In",
+      "status": "active",
+      "type": "app"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 40,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "CALL RECORDING",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": null,
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "call-recording",
+      "field_id": 246680024,
+      "label": "CALL RECORDING",
+      "status": "deleted",
+      "type": "embed"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 40,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "WHY VIP?",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "why-vip",
+      "field_id": 247641484,
+      "label": "WHY VIP?",
+      "status": "deleted",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 40,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Deals Offered On",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "apps": [
+            {
+              "app_id": 27791369,
+              "config": {
+                "icon": "251.png",
+                "icon_id": 251,
+                "item_name": "Deal",
+                "name": "Dispositions",
+                "type": "standard"
+              },
+              "current_revision": 539,
+              "default_view_id": null,
+              "icon": "251.png",
+              "icon_id": 251,
+              "is_default": false,
+              "item_accounting_info": null,
+              "item_name": "Deal",
+              "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+              "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+              "name": "Dispositions",
+              "rights": [
+                "add_task",
+                "view_structure",
+                "subscribe",
+                "add_item",
+                "view",
+                "add_hook"
+              ],
+              "sharefile_vault_url": null,
+              "space": {
+                "item_accounting_info": null,
+                "name": "360 Home Offers",
+                "org_id": 1772426,
+                "sharefile_vault_url": null,
+                "space_id": 7707520,
+                "task_accounting_info": null,
+                "type": "regular",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                "url_label": "najea-estates-and-investments",
+                "v8_engine_updated": false,
+                "workflow_accounting_info": null
+              },
+              "space_id": 7707520,
+              "status": "active",
+              "task_accounting_info": null,
+              "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+              "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+              "url_label": "dispositions",
+              "workflow_accounting_info": null
+            },
+            {
+              "app_id": 29503528,
+              "config": {
+                "icon": "290.png",
+                "icon_id": 290,
+                "item_name": "Property",
+                "name": "Needs Offer App",
+                "type": "standard"
+              },
+              "current_revision": 22,
+              "default_view_id": null,
+              "icon": "290.png",
+              "icon_id": 290,
+              "is_default": false,
+              "item_accounting_info": null,
+              "item_name": "Property",
+              "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/needs-offer-app",
+              "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/needs-offer-app/items/new",
+              "name": "Needs Offer App",
+              "rights": [
+                "add_task",
+                "view_structure",
+                "subscribe",
+                "add_item",
+                "view",
+                "add_hook"
+              ],
+              "sharefile_vault_url": null,
+              "space": {
+                "item_accounting_info": null,
+                "name": "360 Home Offers",
+                "org_id": 1772426,
+                "sharefile_vault_url": null,
+                "space_id": 7707520,
+                "task_accounting_info": null,
+                "type": "regular",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                "url_label": "najea-estates-and-investments",
+                "v8_engine_updated": false,
+                "workflow_accounting_info": null
+              },
+              "space_id": 7707520,
+              "status": "active",
+              "task_accounting_info": null,
+              "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/needs-offer-app/items/new",
+              "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/needs-offer-app",
+              "url_label": "needs-offer-app",
+              "workflow_accounting_info": null
+            }
+          ],
+          "multiple": true,
+          "referenceable_types": [
+            27791369,
+            29503528
+          ],
+          "referenced_apps": [
+            {
+              "app": {
+                "app_id": 27791369,
+                "config": {
+                  "icon": "251.png",
+                  "icon_id": 251,
+                  "item_name": "Deal",
+                  "name": "Dispositions",
+                  "type": "standard"
+                },
+                "current_revision": 539,
+                "default_view_id": null,
+                "icon": "251.png",
+                "icon_id": 251,
+                "is_default": false,
+                "item_accounting_info": null,
+                "item_name": "Deal",
+                "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+                "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+                "name": "Dispositions",
+                "rights": [
+                  "add_task",
+                  "view_structure",
+                  "subscribe",
+                  "add_item",
+                  "view",
+                  "add_hook"
+                ],
+                "sharefile_vault_url": null,
+                "space": {
+                  "item_accounting_info": null,
+                  "name": "360 Home Offers",
+                  "org_id": 1772426,
+                  "sharefile_vault_url": null,
+                  "space_id": 7707520,
+                  "task_accounting_info": null,
+                  "type": "regular",
+                  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                  "url_label": "najea-estates-and-investments",
+                  "v8_engine_updated": false,
+                  "workflow_accounting_info": null
+                },
+                "space_id": 7707520,
+                "status": "active",
+                "task_accounting_info": null,
+                "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+                "url_label": "dispositions",
+                "workflow_accounting_info": null
+              },
+              "app_id": 27791369,
+              "view": null,
+              "view_id": null
+            },
+            {
+              "app": {
+                "app_id": 29503528,
+                "config": {
+                  "icon": "290.png",
+                  "icon_id": 290,
+                  "item_name": "Property",
+                  "name": "Needs Offer App",
+                  "type": "standard"
+                },
+                "current_revision": 22,
+                "default_view_id": null,
+                "icon": "290.png",
+                "icon_id": 290,
+                "is_default": false,
+                "item_accounting_info": null,
+                "item_name": "Property",
+                "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/needs-offer-app",
+                "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/needs-offer-app/items/new",
+                "name": "Needs Offer App",
+                "rights": [
+                  "add_task",
+                  "view_structure",
+                  "subscribe",
+                  "add_item",
+                  "view",
+                  "add_hook"
+                ],
+                "sharefile_vault_url": null,
+                "space": {
+                  "item_accounting_info": null,
+                  "name": "360 Home Offers",
+                  "org_id": 1772426,
+                  "sharefile_vault_url": null,
+                  "space_id": 7707520,
+                  "task_accounting_info": null,
+                  "type": "regular",
+                  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                  "url_label": "najea-estates-and-investments",
+                  "v8_engine_updated": false,
+                  "workflow_accounting_info": null
+                },
+                "space_id": 7707520,
+                "status": "active",
+                "task_accounting_info": null,
+                "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/needs-offer-app/items/new",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/needs-offer-app",
+                "url_label": "needs-offer-app",
+                "workflow_accounting_info": null
+              },
+              "app_id": 29503528,
+              "view": null,
+              "view_id": null
+            }
+          ]
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "deals-done-2",
+      "field_id": 246711250,
+      "label": "Deals Offered On",
+      "status": "active",
+      "type": "app"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 41,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "SENT DEAL TO",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Interest During First Contact (2 Day FU)",
+              "color": "FAF2C4"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Actively Reached Out (3 Day FU)",
+              "color": "FFD5B8"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "sent-deal-to",
+      "field_id": 248162150,
+      "label": "SENT DEAL TO",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 41,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Zillow/Realtor/Property Links",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": null,
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "realtor-link-2",
+      "field_id": 246680025,
+      "label": "Zillow/Realtor/Property Links",
+      "status": "deleted",
+      "type": "embed"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 41,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Deals Won",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "apps": [
+            {
+              "app_id": 27791369,
+              "config": {
+                "icon": "251.png",
+                "icon_id": 251,
+                "item_name": "Deal",
+                "name": "Dispositions",
+                "type": "standard"
+              },
+              "current_revision": 539,
+              "default_view_id": null,
+              "icon": "251.png",
+              "icon_id": 251,
+              "is_default": false,
+              "item_accounting_info": null,
+              "item_name": "Deal",
+              "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+              "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+              "name": "Dispositions",
+              "rights": [
+                "add_task",
+                "view_structure",
+                "subscribe",
+                "add_item",
+                "view",
+                "add_hook"
+              ],
+              "sharefile_vault_url": null,
+              "space": {
+                "item_accounting_info": null,
+                "name": "360 Home Offers",
+                "org_id": 1772426,
+                "sharefile_vault_url": null,
+                "space_id": 7707520,
+                "task_accounting_info": null,
+                "type": "regular",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                "url_label": "najea-estates-and-investments",
+                "v8_engine_updated": false,
+                "workflow_accounting_info": null
+              },
+              "space_id": 7707520,
+              "status": "active",
+              "task_accounting_info": null,
+              "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+              "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+              "url_label": "dispositions",
+              "workflow_accounting_info": null
+            }
+          ],
+          "multiple": true,
+          "referenceable_types": [
+            27791369
+          ],
+          "referenced_apps": [
+            {
+              "app": {
+                "app_id": 27791369,
+                "config": {
+                  "icon": "251.png",
+                  "icon_id": 251,
+                  "item_name": "Deal",
+                  "name": "Dispositions",
+                  "type": "standard"
+                },
+                "current_revision": 539,
+                "default_view_id": null,
+                "icon": "251.png",
+                "icon_id": 251,
+                "is_default": false,
+                "item_accounting_info": null,
+                "item_name": "Deal",
+                "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+                "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+                "name": "Dispositions",
+                "rights": [
+                  "add_task",
+                  "view_structure",
+                  "subscribe",
+                  "add_item",
+                  "view",
+                  "add_hook"
+                ],
+                "sharefile_vault_url": null,
+                "space": {
+                  "item_accounting_info": null,
+                  "name": "360 Home Offers",
+                  "org_id": 1772426,
+                  "sharefile_vault_url": null,
+                  "space_id": 7707520,
+                  "task_accounting_info": null,
+                  "type": "regular",
+                  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                  "url_label": "najea-estates-and-investments",
+                  "v8_engine_updated": false,
+                  "workflow_accounting_info": null
+                },
+                "space_id": 7707520,
+                "status": "active",
+                "task_accounting_info": null,
+                "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions/items/new",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/dispositions",
+                "url_label": "dispositions",
+                "workflow_accounting_info": null
+              },
+              "app_id": 27791369,
+              "view": null,
+              "view_id": null
+            }
+          ]
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "deals-won",
+      "field_id": 267764549,
+      "label": "Deals Won",
+      "status": "active",
+      "type": "app"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 42,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "DAYS SINCE DEAL WAS SENT",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Today",
+              "color": "B5E3FF"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Day 1",
+              "color": "BDF0ED"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "Day 2",
+              "color": "E3D6FF"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "Day 3",
+              "color": "FFD652"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "Deal Sent to this Person",
+              "color": "FFD1D1"
+            }
+          ],
+          "multiple": false,
+          "display": "dropdown"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "days-since-deal-was-sent",
+      "field_id": 248162151,
+      "label": "DAYS SINCE DEAL WAS SENT",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 42,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "ARV Comp Links ",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": null,
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "comp-links-with-pictures",
+      "field_id": 246680026,
+      "label": "ARV Comp Links ",
+      "status": "deleted",
+      "type": "embed"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 42,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Last Name",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": null,
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "last-name-2",
+      "field_id": 267764547,
+      "label": "Last Name",
+      "status": "active",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 43,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Rental Comp Links",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": null,
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "rental-comp-links",
+      "field_id": 246680027,
+      "label": "Rental Comp Links",
+      "status": "deleted",
+      "type": "embed"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 43,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "First Name",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": null,
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "first-name-2",
+      "field_id": 267764546,
+      "label": "First Name",
+      "status": "active",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 44,
+        "description": null,
+        "hidden": true,
+        "hidden_create_view_edit": false,
+        "label": "Zillow Link",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": null,
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "zillow",
+      "field_id": 246680028,
+      "label": "Zillow Link",
+      "status": "deleted",
+      "type": "embed"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 44,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Date Added",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "calendar": false,
+          "end": "enabled",
+          "time": "enabled",
+          "color": "DCEBD8"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "date-added",
+      "field_id": 249132779,
+      "label": "Date Added",
+      "status": "active",
+      "type": "date"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 45,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "AI Notes",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "acq-notes",
+      "field_id": 268852456,
+      "label": "AI Notes",
+      "status": "active",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 46,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "-",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "@[Unique ID](item_app_item_id);\nvar txt = \"FOLLOW UP DETAILS\"\n\"<hl><strong>\"+txt+\"</strong></hl><br/><hr>\"",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "field",
+      "field_id": 246680030,
+      "label": "-",
+      "status": "deleted",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 46,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Communication Log",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "unit": null,
+          "decimals": null,
+          "time": null,
+          "calendar": null,
+          "color": null,
+          "expression": null,
+          "script": "var table=\"\";\nvar dt2= @[All of Created On : Local](in_245131242_268852286);\nvar time2= @[All of Created On : Local](in_245131242_268852286);\nvar type2=@[All of Type with nulls](inn_244691462_268852286); \nvar smrt2=@[All of smrtPhone Number with nulls](inn_244691460_268852286);\nvar text2=@[All of Call Notes](in_244691467_244691458);\nvar sender_name = \"\";\nvar ints =[];\nvar count = 0;\nfor (var i = 0; i < dt2.length; i++){\nints[i] = {date: moment(dt2[i]).format(\"MM/DD/YYYY h:mm A\"),type:type2[i],channel:time2[i], text:text2[i], smrt: smrt2[i],name:sender_name[i]}; count++;\n};\nints.sort(function(a,b){\nreturn new Date(b.date) - new Date(a.date);\n});\nvar trunc = \"\";\nvar smrt3 = \"\";\nfor (var j in ints) \n{\nif (ints[j].channel != \"Email\")\n{\nsmrt3 = ints[j].smrt;\n\n}\nelse if (ints[j].channel == \"Email\")\n{\n  smrt3 = ints[j].name;\n}\nif (ints[j].type == \"Inbound\")\n{\ntable += \"![image](https://img.shields.io/badge/\" + ints[j].date+ \"-INBOUND-green.svg) \" + \"![image](https://img.shields.io/badge/\" +ints[j].channel+ \"-\" + smrt3 + \"-blue.svg)\" + \"\\n\" + ints[j].text + \"\\n\" + \"\\n\" + \"\\n --- \\n\";\n}\nif (ints[j].type == \"Outbound\")\n{\ntable += \"![image](https://img.shields.io/badge/\" + ints[j].date+ \"-OUTBOUND-red.svg) \" + \"![image](https://img.shields.io/badge/\" +ints[j].channel+ \"-\" + smrt3 + \"-blue.svg)\" + \"\\n\" + ints[j].text + \"\\n\" + \"\\n\" + \"\\n --- \\n\";\n}\n};\nif (table == \"\") {\ntable += \"![image](https://img.shields.io/badge/-No%20communication%20yet%20-red.svg)\" + \"\\n\" ;\n};\ntable + trunc;",
+          "return_type": "text"
+        },
+        "unique": false,
+        "visible": true
+      },
+      "external_id": "communication-log",
+      "field_id": 268852440,
+      "label": "Communication Log",
+      "status": "active",
+      "type": "calculation"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 48,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": " LAST CONTACTED DATE",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "calendar": false,
+          "end": "disabled",
+          "time": "disabled",
+          "color": "DCEBD8"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "last-contacted-date",
+      "field_id": 246680032,
+      "label": " LAST CONTACTED DATE",
+      "status": "deleted",
+      "type": "date"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 49,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "FOLLOW UP STATUS",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "7 DAYS OF HELL",
+              "color": "FFD652"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "12 WEEKS OF HELL",
+              "color": "FF8B38"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "12 MONTHS  OF HELL",
+              "color": "FF7373"
+            },
+            {
+              "id": 4,
+              "status": "active",
+              "text": "7 days of YES",
+              "color": "8FDE6B"
+            },
+            {
+              "id": 5,
+              "status": "active",
+              "text": "12 weeks of YES",
+              "color": "CFFCC7"
+            },
+            {
+              "id": 6,
+              "status": "active",
+              "text": "12 months of YES",
+              "color": "F3F3F3"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "follow-up-status",
+      "field_id": 246680033,
+      "label": "FOLLOW UP STATUS",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 50,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "OFFER PRESENTATION",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "7 days Offer Presentation",
+              "color": "8FDE6B"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "12 weeks Offer Presentation",
+              "color": "DCEBD8"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "offer-presentation",
+      "field_id": 246680034,
+      "label": "OFFER PRESENTATION",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 53,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": true,
+        "label": "DRIP ACTION",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "ADD TO DRIP",
+              "color": "7DC7FF"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "REMOVE FROM DRIP",
+              "color": "FF7373"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "action",
+      "field_id": 246680037,
+      "label": "DRIP ACTION",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 54,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": true,
+        "label": "DRIP",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "apps": [
+            {
+              "app_id": 27967027,
+              "config": {
+                "icon": "23.png",
+                "icon_id": 23,
+                "item_name": "Drip Campaign",
+                "name": "Drip",
+                "type": "standard"
+              },
+              "current_revision": 1,
+              "default_view_id": null,
+              "icon": "23.png",
+              "icon_id": 23,
+              "is_default": false,
+              "item_accounting_info": null,
+              "item_name": "Drip Campaign",
+              "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/drip",
+              "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/drip/items/new",
+              "name": "Drip",
+              "rights": [
+                "add_task",
+                "view_structure",
+                "subscribe",
+                "view",
+                "add_hook"
+              ],
+              "sharefile_vault_url": null,
+              "space": {
+                "item_accounting_info": null,
+                "name": "360 Home Offers",
+                "org_id": 1772426,
+                "sharefile_vault_url": null,
+                "space_id": 7707520,
+                "task_accounting_info": null,
+                "type": "regular",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                "url_label": "najea-estates-and-investments",
+                "v8_engine_updated": false,
+                "workflow_accounting_info": null
+              },
+              "space_id": 7707520,
+              "status": "inactive",
+              "task_accounting_info": null,
+              "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/drip/items/new",
+              "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/drip",
+              "url_label": "drip",
+              "workflow_accounting_info": null
+            }
+          ],
+          "multiple": true,
+          "referenceable_types": [
+            27967027
+          ],
+          "referenced_apps": [
+            {
+              "app": {
+                "app_id": 27967027,
+                "config": {
+                  "icon": "23.png",
+                  "icon_id": 23,
+                  "item_name": "Drip Campaign",
+                  "name": "Drip",
+                  "type": "standard"
+                },
+                "current_revision": 1,
+                "default_view_id": null,
+                "icon": "23.png",
+                "icon_id": 23,
+                "is_default": false,
+                "item_accounting_info": null,
+                "item_name": "Drip Campaign",
+                "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/drip",
+                "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/drip/items/new",
+                "name": "Drip",
+                "rights": [
+                  "add_task",
+                  "view_structure",
+                  "subscribe",
+                  "view",
+                  "add_hook"
+                ],
+                "sharefile_vault_url": null,
+                "space": {
+                  "item_accounting_info": null,
+                  "name": "360 Home Offers",
+                  "org_id": 1772426,
+                  "sharefile_vault_url": null,
+                  "space_id": 7707520,
+                  "task_accounting_info": null,
+                  "type": "regular",
+                  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments",
+                  "url_label": "najea-estates-and-investments",
+                  "v8_engine_updated": false,
+                  "workflow_accounting_info": null
+                },
+                "space_id": 7707520,
+                "status": "inactive",
+                "task_accounting_info": null,
+                "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/drip/items/new",
+                "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/drip",
+                "url_label": "drip",
+                "workflow_accounting_info": null
+              },
+              "app_id": 27967027,
+              "view": null,
+              "view_id": null
+            }
+          ]
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "drip",
+      "field_id": 246680038,
+      "label": "DRIP",
+      "status": "deleted",
+      "type": "app"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 55,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "DRIP STATUS",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "ON DRIP SEQUENCE",
+              "color": "FFD5B8"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "DRIP COMPLETED",
+              "color": "8FDE6B"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "drip-status",
+      "field_id": 246680039,
+      "label": "DRIP STATUS",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 56,
+        "description": "Be sure to validate this date with the number of days until Action 1 begins for this sequence.  For example, if the Sequence Start Date entered here is June 1st, and Action 1 for the follow up sequence is set up to run on day 0, then the first action will execute on June 1st.  If the Sequence  Start Date is June 1st, and Action 1 for the follow-up sequence is set to run on day 3, then the action will execute on June 4th.",
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Drip START Date",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "calendar": false,
+          "end": "disabled",
+          "time": "disabled",
+          "color": "DCEBD8"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "sequence-start-date",
+      "field_id": 246680040,
+      "label": "Drip START Date",
+      "status": "deleted",
+      "type": "date"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 57,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Drip END Date",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "calendar": true,
+          "end": "enabled",
+          "time": "enabled",
+          "color": "DCEBD8"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "drip-end-date",
+      "field_id": 246680041,
+      "label": "Drip END Date",
+      "status": "deleted",
+      "type": "date"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 58,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": true,
+        "label": "Needs SMS",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Jessie",
+              "color": "FFD5C2"
+            }
+          ],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "needs-sms",
+      "field_id": 246680042,
+      "label": "Needs SMS",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 61,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Text Threads from Reireply",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "size": "large",
+          "format": "html"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "text-threads-from-reireply",
+      "field_id": 246680045,
+      "label": "Text Threads from Reireply",
+      "status": "deleted",
+      "type": "text"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 64,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "MARKED FOR OVERVIEW",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [
+            {
+              "id": 1,
+              "status": "active",
+              "text": "Overview",
+              "color": "DCEBD8"
+            },
+            {
+              "id": 2,
+              "status": "active",
+              "text": "Manager overview",
+              "color": "FFD652"
+            },
+            {
+              "id": 3,
+              "status": "active",
+              "text": "CLOSERS Call Overview",
+              "color": "7DC7FF"
+            }
+          ],
+          "multiple": true,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "marked-for-overview",
+      "field_id": 246680048,
+      "label": "MARKED FOR OVERVIEW",
+      "status": "deleted",
+      "type": "category"
+    },
+    {
+      "config": {
+        "default_value": null,
+        "delta": 65,
+        "description": null,
+        "hidden": false,
+        "hidden_create_view_edit": false,
+        "label": "Category",
+        "mapping": null,
+        "read_only": false,
+        "required": false,
+        "settings": {
+          "options": [],
+          "multiple": false,
+          "display": "inline"
+        },
+        "unique": false,
+        "visible": false
+      },
+      "external_id": "category-3",
+      "field_id": 246680049,
+      "label": "Category",
+      "status": "deleted",
+      "type": "category"
+    }
+  ],
+  "integration": null,
+  "is_default": false,
+  "item_accounting_info": null,
+  "layouts": {
+    "badge_v2": {
+      "default": false,
+      "fields": {
+        "header": null,
+        "content": null,
+        "details_1": null,
+        "details_2": {
+          "id": 246679996,
+          "type": "field"
+        },
+        "details_3": null,
+        "footer_1": {
+          "id": "created_on",
+          "type": "virtual"
+        },
+        "footer_2": {
+          "id": "created_by",
+          "type": "virtual"
+        },
+        "footer_3": {
+          "id": "comment_count",
+          "type": "virtual"
+        }
+      }
+    },
+    "badge": {
+      "default": false,
+      "fields": {
+        "header": null,
+        "content": null,
+        "details_1": null,
+        "details_2": {
+          "id": 246679996,
+          "type": "field"
+        },
+        "details_3": null,
+        "footer_1": {
+          "id": "created_on",
+          "type": "virtual"
+        },
+        "footer_2": {
+          "id": "created_by",
+          "type": "virtual"
+        },
+        "footer_3": {
+          "id": "comment_count",
+          "type": "virtual"
+        }
+      }
+    },
+    "relationship": {
+      "default": false,
+      "fields": {
+        "header": {
+          "id": 246679994,
+          "type": "field"
+        },
+        "details_1": {
+          "id": 246680502,
+          "type": "field"
+        },
+        "details_2": {
+          "id": 246679996,
+          "type": "field"
+        },
+        "details_3": {
+          "id": 267764550,
+          "type": "field"
+        },
+        "details_4": {
+          "id": 249159163,
+          "type": "field"
+        }
+      }
+    },
+    "card": {
+      "default": false,
+      "fields": {
+        "header": null,
+        "content": null,
+        "details_1": null,
+        "details_2": {
+          "id": 246679996,
+          "type": "field"
+        },
+        "details_3": null
+      }
+    }
+  },
+  "link": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/buyers",
+  "link_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/buyers/items/new",
+  "original": 26741112,
+  "original_revision": 220,
+  "owner": {
+    "image": {
+      "external_file_id": null,
+      "file_id": 1377294962,
+      "hosted_by": "podio",
+      "hosted_by_humanized_name": "Podio",
+      "link": "https://files.podio.com/1377294962",
+      "link_target": "_blank",
+      "thumbnail_link": "https://files.podio.com/1377294962",
+      "uuid_link": "https://files.podio.com/0bec377a-1969-43a8-8468-6065c1815b6a"
+    },
+    "last_seen_on": "2026-06-21 19:37:19",
+    "link": "https://podio.com/users/6464360",
+    "org_id": null,
+    "profile_id": 200729097,
+    "type": "user",
+    "space_id": null,
+    "user_id": 6464360,
+    "avatar": 1377294962,
+    "name": "Gabriel Guerra"
+  },
+  "rights": [
+    "add_task",
+    "view_structure",
+    "subscribe",
+    "add_item",
+    "view",
+    "add_hook"
+  ],
+  "sharefile_vault_url": null,
+  "space_id": 7707520,
+  "status": "active",
+  "subscribed": false,
+  "task_accounting_info": null,
+  "url_add": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/buyers/items/new",
+  "url": "https://podio.com/najeaestatescom/najea-estates-and-investments/apps/buyers",
+  "url_label": "buyers",
+  "workflow_accounting_info": null,
+  "token": null,
+  "mailbox": null
+}

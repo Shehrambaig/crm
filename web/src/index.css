@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+/* Match the existing 360 dashboard: Geist, light gray-50 canvas, clean SaaS. */
+@theme {
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  /* Roboto Mono: same grotesque skeleton as Geist Mono but a PLAIN zero —
+     the slashed 0 was explicitly unwanted (user, 2026-07-03). */
+  --font-mono: "Roboto Mono", ui-monospace, "SF Mono", monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: #f9fafb; /* gray-50 */
+    color: #111827; /* gray-900 */
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: #dbeafe; /* blue-100 */
+  }
+}
+
+@layer utilities {
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+  /* light, unobtrusive scrollbar */
+  .scroll::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .scroll::-webkit-scrollbar-thumb {
+    background: #d1d5db; /* gray-300 */
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+  .scroll::-webkit-scrollbar-thumb:hover {
+    background: #9ca3af; /* gray-400 */
+    background-clip: padding-box;
+  }
+  .pulse-ring {
+    position: relative;
+  }
+  .pulse-ring::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 999px;
+    border: 1px solid currentColor;
+    animation: ping 1.9s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+  @keyframes ping {
+    0% { transform: scale(0.75); opacity: 0.8; }
+    80%, 100% { transform: scale(2); opacity: 0; }
+  }
+}
