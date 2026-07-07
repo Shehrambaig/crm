@@ -89,13 +89,13 @@ export function TopNav(props: {
         </button>
 
         <div className="flex h-10 items-center gap-2 rounded-full border border-white bg-white/70 px-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
-          <span className={`h-2 w-2 rounded-full ${agent.dot} ${agent.label === "On-Call" ? "pulse-ring" : ""}`} />
+          <span className={`h-2 w-2 rounded-full ${agent.dot}`} />
           <span className="text-xs font-semibold text-gray-700">{agent.label}</span>
           <span className="font-mono text-xs tnum text-gray-400">{agent.timer}</span>
         </div>
 
         <div className="flex items-center gap-1.5 text-gray-400">
-          <span className={`h-2 w-2 rounded-full ${props.live ? "bg-emerald-500 pulse-ring" : "bg-gray-300"}`} />
+          <span className={`h-2 w-2 rounded-full ${props.live ? "bg-emerald-500" : "bg-gray-300"}`} />
           <span className="text-[11px] font-semibold uppercase tracking-wide">{props.live ? "Live" : "Idle"}</span>
         </div>
 
@@ -154,9 +154,15 @@ export function Sidebar(props: {
   const items: { key: Tab; label: string; icon: ReactNode; live?: boolean; runDot?: boolean; badge?: number }[] = [
     {
       key: "desk",
-      label: "Voice Call Center",
-      live: true,
-      icon: <path d="M15.5 14.5 13 17a15 15 0 0 1-6-6l2.5-2.5L8 4H4a16 16 0 0 0 16 16v-4z" />,
+      label: "Team Dashboard",
+      icon: (
+        <>
+          <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+          <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" />
+          <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+          <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
+        </>
+      ),
     },
     {
       key: "dialer",
@@ -287,7 +293,7 @@ export function Sidebar(props: {
                 {it.icon}
               </svg>
               {it.live && (
-                <span className="pulse-ring absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-red-500 text-red-500 ring-2 ring-canvas" />
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-canvas" />
               )}
               {!!it.badge && (
                 <span className="absolute -right-1.5 -top-1 grid h-[17px] min-w-[17px] place-items-center rounded-full bg-gray-900 px-1 text-[9px] font-bold text-white ring-2 ring-canvas">
@@ -295,7 +301,7 @@ export function Sidebar(props: {
                 </span>
               )}
               {it.runDot && props.runActive && (
-                <span className="pulse-ring absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 text-emerald-500 ring-2 ring-canvas" />
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-canvas" />
               )}
             </button>
           );
@@ -346,7 +352,7 @@ export function ResumeBar(props: {
       className="flex w-full items-center gap-3.5 rounded-lg bg-gray-900 px-4 py-2.5 text-left text-white shadow-md transition-colors hover:bg-black"
     >
       <span className="inline-flex items-center gap-1.5 text-sm font-bold">
-        <span className="pulse-ring h-2 w-2 rounded-full bg-emerald-400 text-emerald-400" /> Run in progress
+        <span className="h-2 w-2 rounded-full bg-emerald-400" /> Run in progress
       </span>
       <span className="text-xs font-medium text-white/50">{run.strategy}</span>
       <span className="font-mono text-xs tnum text-white/70">

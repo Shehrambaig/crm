@@ -182,8 +182,7 @@ export function TeamDashboard(props: {
                       className={cx(
                         "absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-white",
                         a.online ? sm.dot : "bg-gray-300",
-                        a.online && a.status === "On-Call" && "pulse-ring text-violet-500",
-                      )}
+                                              )}
                     />
                   </span>
                   <div className="min-w-0 flex-1">
