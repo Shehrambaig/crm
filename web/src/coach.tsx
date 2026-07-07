@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
+import { ChatCircleText, Flag, Lightbulb, Sparkle } from "@phosphor-icons/react";
 import { API_BASE, type Lead } from "./api";
 import { displayName } from "./lib";
 import { getCurrentCall, waitForRemoteStream } from "./dialer";
@@ -47,12 +48,12 @@ export interface CoachCardData {
 
 const TRIGGER: Record<
   CoachTrigger,
-  { accent: string; border: string; soft: string; fg: string; label: string }
+  { accent: string; chip: string; soft: string; fg: string; label: string }
 > = {
-  objection: { accent: "bg-rose-600", border: "border-l-rose-600", soft: "bg-rose-50", fg: "text-rose-700", label: "Objection" },
-  motivation: { accent: "bg-violet-600", border: "border-l-violet-600", soft: "bg-violet-50", fg: "text-violet-700", label: "Motivation" },
-  buying_signal: { accent: "bg-emerald-600", border: "border-l-emerald-600", soft: "bg-emerald-50", fg: "text-emerald-700", label: "Buying signal" },
-  stage_shift: { accent: "bg-blue-600", border: "border-l-blue-600", soft: "bg-blue-50", fg: "text-blue-700", label: "Stage shift" },
+  objection: { accent: "bg-rose-500", chip: "bg-rose-100/80 text-rose-700", soft: "bg-rose-50/90", fg: "text-rose-700", label: "OBJECTION" },
+  motivation: { accent: "bg-violet-500", chip: "bg-violet-100/80 text-violet-700", soft: "bg-violet-50/90", fg: "text-violet-700", label: "MOTIVATION" },
+  buying_signal: { accent: "bg-emerald-500", chip: "bg-emerald-100/80 text-emerald-700", soft: "bg-emerald-50/90", fg: "text-emerald-700", label: "BUYING SIGNAL" },
+  stage_shift: { accent: "bg-blue-500", chip: "bg-blue-100/80 text-blue-700", soft: "bg-blue-50/90", fg: "text-blue-700", label: "STAGE SHIFT" },
 };
 
 /** Reveal `text` character-by-character when `on`; otherwise show it whole. */
@@ -94,16 +95,19 @@ export function CoachCard({
   // `streaming` is undefined — demos / scripted panel) get the local typewriter.
   const isLive = card.streaming !== undefined;
   const typed = useTyped(card.say, fresh && !isLive);
-  const dotColor = t.accent;
   return (
-    <div className={`overflow-hidden rounded-2xl border border-l-[3px] border-gray-200 ${t.border} bg-white shadow-lg`}>
+    /* perfect-pixels reference anatomy: frosted card, left accent bar, chip
+       header, READ + stage pill, tinted SAY block, lightbulb WHY. */
+    <div className="relative overflow-hidden rounded-2xl border border-white bg-white/90 shadow-[0_10px_30px_-15px_rgba(60,60,120,0.25)] backdrop-blur-md">
+      <span className={`absolute bottom-3 left-0 top-3 w-[3px] rounded-full ${t.accent}`} />
+
       {/* header — AI provenance + trigger + talk ratio */}
-      <div className="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5">
-        <span className="inline-flex items-center gap-1.5 rounded bg-violet-50 px-2 py-0.5 text-[10px] font-bold tracking-wider text-violet-600">
-          <span className="pulse-ring h-[5px] w-[5px] rounded-full bg-violet-600 text-violet-600" />
+      <div className="flex items-center gap-2 px-4 pb-2.5 pt-3.5">
+        <span className="inline-flex items-center gap-1 rounded-full bg-violet-100/70 px-2.5 py-1 text-[10px] font-bold tracking-[0.08em] text-violet-700">
+          <Sparkle size={10} weight="fill" />
           NEPQ COACH
         </span>
-        <span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${t.soft} ${t.fg}`}>{t.label}</span>
+        <span className={`rounded-md px-2.5 py-1 text-[10px] font-bold tracking-[0.08em] ${t.chip}`}>{t.label}</span>
         {card.talkRatio != null && (
           <span
             title="Your share of talk time this call (lower is better)"
@@ -115,32 +119,30 @@ export function CoachCard({
         )}
       </div>
 
-      <div className="px-4 pb-4 pt-3.5">
-        {/* ⚑ READ + stage */}
-        <div className="mb-3 flex items-start gap-2">
-          <span className={`mt-px text-[13px] leading-[18px] ${t.fg}`}>⚑</span>
-          <div className="min-w-0 flex-1">
-            <p className="m-0 text-[13px] text-gray-700">
-              <span className="font-bold text-gray-900">READ&nbsp;</span>
-              {card.read}
-            </p>
-            {card.stage && (
-              <span className="mt-1.5 inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-500">
-                <span className={`h-[5px] w-[5px] rounded-full ${dotColor}`} />
-                {card.stage}
-              </span>
-            )}
-          </div>
-        </div>
+      <div className="border-t border-gray-100/80 px-4 pb-4 pt-3">
+        {/* READ + stage pill */}
+        <p className="m-0 text-[13px] leading-snug text-gray-700">
+          <Flag size={13} weight="fill" className={`-mt-0.5 mr-1.5 inline-block ${t.fg}`} />
+          <span className="font-bold text-gray-900">READ&nbsp;</span>
+          {card.read}
+        </p>
+        {card.stage && (
+          <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-600">
+            <span className={`h-1.5 w-1.5 rounded-full ${t.accent}`} />
+            {card.stage}
+          </span>
+        )}
 
-        {/* 🗣 SAY — the line the rep reads aloud */}
-        <div className={`mb-3 rounded-xl border px-3.5 py-3 ${t.soft} border-transparent`}>
-          <div className="mb-1.5 flex items-center gap-1.5">
-            <span className="text-[12px]">🗣</span>
-            <span className={`text-[10px] font-bold uppercase tracking-wide ${t.fg}`}>Say</span>
-            {card.tone && <span className="ml-auto text-[10px] italic text-gray-500">{card.tone} tone</span>}
+        {/* SAY — the one line the rep reads aloud */}
+        <div className={`mt-3 rounded-2xl p-3.5 ${t.soft}`}>
+          <div className="flex items-center justify-between">
+            <span className={`flex items-center gap-1.5 text-[11px] font-bold tracking-wider ${t.fg}`}>
+              <ChatCircleText size={13} weight="fill" />
+              SAY
+            </span>
+            {card.tone && <span className="text-[11px] italic text-gray-400">{card.tone} tone</span>}
           </div>
-          <p className="m-0 text-[15px] font-semibold leading-snug text-gray-900">
+          <p className="m-0 mt-2 text-[14px] font-bold leading-snug text-gray-900">
             "{typed}"
             {(card.streaming || (fresh && typed.length < card.say.length)) && (
               <span className="ml-0.5 inline-block h-[1.05em] w-[7px] -translate-y-px animate-pulse bg-gray-900 align-middle" />
@@ -148,15 +150,15 @@ export function CoachCard({
           </p>
         </div>
 
-        {/* 💡 WHY */}
-        <div className="flex items-center gap-2">
-          <span className="text-[12px]">💡</span>
-          <p className="m-0 text-[12px] text-gray-500">
-            <span className="font-semibold text-gray-700">WHY&nbsp;</span>
+        {/* WHY */}
+        {(card.why || card.section) && (
+          <p className="m-0 mt-3 text-[12.5px] leading-snug text-gray-500">
+            <Lightbulb size={13} weight="fill" className="-mt-0.5 mr-1.5 inline-block text-amber-500" />
+            <span className="font-bold text-gray-800">WHY&nbsp;</span>
             {card.why}
             {card.section && <span className="ml-1.5 font-mono text-gray-400">{card.section}</span>}
           </p>
-        </div>
+        )}
 
         {actions && <div className="mt-3 flex items-center gap-1.5">{actions}</div>}
       </div>
@@ -221,11 +223,13 @@ export function CoachToggle({ on, onChange }: { on: boolean; onChange: (on: bool
     <button
       onClick={() => onChange(!on)}
       title={on ? "NEPQ coach is listening — click to turn off" : "NEPQ coach is off — click to resume live coaching"}
-      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-        on ? "bg-violet-50 text-violet-700 hover:bg-violet-100" : "bg-gray-100 text-gray-500 hover:bg-gray-200"
+      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11.5px] font-bold transition-colors ${
+        on
+          ? "border-violet-200 bg-white/90 text-violet-700 hover:bg-white"
+          : "border-gray-200 bg-white/70 text-gray-400 hover:text-gray-600"
       }`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${on ? "pulse-ring bg-violet-600 text-violet-600" : "bg-gray-400"}`} />
+      <Sparkle size={12} weight="fill" className={on ? "text-violet-500" : "text-gray-300"} />
       Coach {on ? "on" : "off"}
     </button>
   );

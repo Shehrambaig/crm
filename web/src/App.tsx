@@ -208,7 +208,7 @@ function AppInner({ user }: { user: User }) {
     },
     [user.name],
   );
-  const { agenda, live, source } = useAgenda(handleStream);
+  const { agenda, source } = useAgenda(handleStream);
   const dialer = useDialer(); // in-browser Twilio Device (real call audio)
   const [agents, setAgents] = useState<Agent[]>([]); // call-transfer targets
   const [xferMsg, setXferMsg] = useState<string | null>(null);
@@ -872,7 +872,6 @@ function AppInner({ user }: { user: User }) {
   }, []);
 
   const viewLabel = view === "all" ? "All Leads" : BUCKETS.find((b) => b.key === view)?.label ?? "Leads";
-  const clock = new Date(now).toLocaleTimeString("en-US", { hour12: false });
   const dm = deskMeta(desk);
   // Seconds into the current live call — drives the NEPQ coach card timeline.
   const callSecs = calling ? Math.max(0, Math.floor((now - callSince) / 1000)) : 0;
@@ -941,9 +940,9 @@ function AppInner({ user }: { user: User }) {
       <div className="relative flex min-w-0 flex-1 flex-col">
       <TopNav
         agent={{ label: desk, dot: dm.dot, ring: dm.ring, timer: mmss(now - deskSince) }}
-        live={live}
-        clock={clock}
-        onCallNext={onCallClick}
+        coachOn={coachOn}
+        onCoachToggle={setCoachOn}
+        onOpenCoach={() => setCoachOpen(true)}
         tab={tab}
         onTab={setTab}
         user={{ name: user.name, avatar: user.avatar, isManager: user.is_manager }}

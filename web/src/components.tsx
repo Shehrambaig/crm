@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
+import { ArrowUpRight, Sparkle } from "@phosphor-icons/react";
 import logo360 from "./assets/360-logo.webp";
 import type { CrmNotification } from "./api";
 import {
@@ -49,9 +50,9 @@ import {
 /* ============================ TOP NAV ============================ */
 export function TopNav(props: {
   agent: { label: string; dot: string; ring: string; timer: string };
-  live: boolean;
-  clock: string;
-  onCallNext: () => void;
+  coachOn: boolean;
+  onCoachToggle: (on: boolean) => void;
+  onOpenCoach: () => void;
   tab: Tab;
   onTab: (t: Tab) => void;
   user: { name: string; avatar?: string | null; isManager: boolean };
@@ -81,25 +82,35 @@ export function TopNav(props: {
       </h1>
 
       <div className="ml-auto flex items-center gap-3">
-        <button
-          onClick={props.onCallNext}
-          className="inline-flex h-10 items-center gap-2 rounded-full bg-gray-900 px-5 text-[13px] font-semibold text-white shadow-[0_8px_20px_-8px_rgba(16,24,40,0.55)] transition-colors hover:bg-black"
-        >
-          <span className="text-[9px] text-emerald-400">●</span> Call Next
-        </button>
+        {/* AI coach: on/off pill + full-coach opener — global, lives on every page
+            since any page can start a call (user request; reference: perfect-pixels). */}
+        <div className="flex h-10 items-center overflow-hidden rounded-full border border-white bg-white/70 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
+          <button
+            onClick={() => props.onCoachToggle(!props.coachOn)}
+            title={props.coachOn ? "NEPQ coach is listening on calls — click to turn off" : "NEPQ coach is off — click to enable live coaching"}
+            className={`flex h-full items-center gap-1.5 whitespace-nowrap pl-4 pr-3 text-[12.5px] font-bold transition-colors ${
+              props.coachOn ? "text-violet-700" : "text-gray-400 hover:text-gray-600"
+            }`}
+          >
+            <Sparkle size={14} weight="fill" className={props.coachOn ? "text-violet-500" : "text-gray-300"} />
+            Coach {props.coachOn ? "on" : "off"}
+          </button>
+          <span className="h-5 w-px bg-gray-200/80" />
+          <button
+            onClick={props.onOpenCoach}
+            title="Open the full coach"
+            aria-label="Open the full coach"
+            className="grid h-full w-9 place-items-center text-gray-400 transition-colors hover:text-violet-700"
+          >
+            <ArrowUpRight size={14} weight="bold" />
+          </button>
+        </div>
 
         <div className="flex h-10 items-center gap-2 rounded-full border border-white bg-white/70 px-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
           <span className={`h-2 w-2 rounded-full ${agent.dot}`} />
           <span className="text-xs font-semibold text-gray-700">{agent.label}</span>
           <span className="font-mono text-xs tnum text-gray-400">{agent.timer}</span>
         </div>
-
-        <div className="flex items-center gap-1.5 text-gray-400">
-          <span className={`h-2 w-2 rounded-full ${props.live ? "bg-emerald-500" : "bg-gray-300"}`} />
-          <span className="text-[11px] font-semibold uppercase tracking-wide">{props.live ? "Live" : "Idle"}</span>
-        </div>
-
-        <span className="font-mono text-xs tnum text-gray-400">{props.clock}</span>
 
         <button
           onClick={props.onReminders}
