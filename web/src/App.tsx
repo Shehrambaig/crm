@@ -930,7 +930,7 @@ function AppInner({ user }: { user: User }) {
     <div className="flex h-full bg-canvas">
       <Sidebar
         tab={tab}
-        onTab={(t) => (t === "dialer" ? setDialerOpen(true) : setTab(t))}
+        onTab={(t) => (t === "dialer" ? setDialerOpen((o) => !o) : setTab(t))}
         runActive={!!playlistRun?.active}
         inboxUnread={inboxUnread}
         isAdmin={!!user.is_admin}

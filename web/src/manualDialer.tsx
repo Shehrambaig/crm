@@ -126,10 +126,12 @@ export function ManualDialer({
   const timer = since ? mmss(Date.now() - since) : "0:00";
 
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-gray-900/40 p-4" onMouseDown={onClose}>
+    /* Docked, NON-modal: floats beside the rail's dialer button so the rest of
+       the app (dashboard, chat, leads) stays fully usable while it's open.
+       No backdrop, no click-outside close — only ✕, Esc, or the rail button. */
+    <div className="fixed left-[84px] top-[92px] z-[60] w-[400px] max-h-[calc(100vh-120px)] overflow-y-auto scroll">
       <div
-        className="w-full max-w-[400px] overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-black/5"
-        onMouseDown={(e) => e.stopPropagation()}
+        className="overflow-hidden rounded-[24px] border border-white bg-white/95 shadow-[0_24px_64px_-16px_rgba(30,40,80,0.4)] backdrop-blur-md"
       >
         {/* header */}
         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
