@@ -1,11 +1,24 @@
 @import "tailwindcss";
 
-/* Match the existing 360 dashboard: Geist, light gray-50 canvas, clean SaaS. */
+/* General Sans (Fontshare, ITF Free Font License — free for commercial use).
+   The geometric grotesque that carries the RonDesignLab-style reskin: one
+   variable file covers 200–700, so headings and UI share a single request. */
+@font-face {
+  font-family: "General Sans";
+  src: url("./assets/fonts/GeneralSans-Variable.woff2") format("woff2");
+  font-weight: 200 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 @theme {
-  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "General Sans", "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
   /* Roboto Mono: same grotesque skeleton as Geist Mono but a PLAIN zero —
      the slashed 0 was explicitly unwanted (user, 2026-07-03). */
   --font-mono: "Roboto Mono", ui-monospace, "SF Mono", monospace;
+  /* Soft lavender canvas from the perfect-pixels reference (oklch(0.90 0.02 285)).
+     Everything frosted sits on this: bg-canvas / ring-canvas utilities. */
+  --color-canvas: #e4e3ed;
 }
 
 @layer base {

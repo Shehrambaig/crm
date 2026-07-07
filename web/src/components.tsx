@@ -73,63 +73,62 @@ export function TopNav(props: {
     powerdialer: "Multi-Line Power Dialer",
   };
   return (
-    <header className="flex h-16 shrink-0 items-center gap-4 border-b border-gray-200 bg-white px-6">
-      <div>
-        <h1 className="text-base font-bold text-gray-900">{TITLES[props.tab] ?? "AI Voice Call Center"}</h1>
-        <p className="text-[11px] font-medium uppercase tracking-wide text-gray-400">
-          Acquisitions Desk · Seller lead dialer
-        </p>
-      </div>
+    /* Reference-style header: one oversized display title on the bare canvas,
+       a single black focal pill (Call Next), everything else quiet circles. */
+    <header className="flex h-[76px] shrink-0 items-center gap-4 px-7">
+      <h1 className="text-[32px] font-bold leading-none tracking-[-0.02em] text-gray-900">
+        {TITLES[props.tab] ?? "AI Voice Call Center"}
+      </h1>
 
-      <div className="ml-auto flex items-center gap-4">
+      <div className="ml-auto flex items-center gap-3">
         <button
           onClick={props.onCallNext}
-          className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-blue-700"
+          className="inline-flex h-10 items-center gap-2 rounded-full bg-gray-900 px-5 text-[13px] font-semibold text-white shadow-[0_8px_20px_-8px_rgba(16,24,40,0.55)] transition-colors hover:bg-black"
         >
-          <span className="text-[10px]">●</span> Call Next
+          <span className="text-[9px] text-emerald-400">●</span> Call Next
         </button>
 
-        <div className={`flex items-center gap-2 rounded-full border px-3 py-1.5 ${agent.ring}`}>
+        <div className="flex h-10 items-center gap-2 rounded-full border border-white bg-white/70 px-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
           <span className={`h-2 w-2 rounded-full ${agent.dot} ${agent.label === "On-Call" ? "pulse-ring" : ""}`} />
-          <span className="text-xs font-medium text-gray-700">{agent.label}</span>
+          <span className="text-xs font-semibold text-gray-700">{agent.label}</span>
           <span className="font-mono text-xs tnum text-gray-400">{agent.timer}</span>
         </div>
 
         <div className="flex items-center gap-1.5 text-gray-400">
           <span className={`h-2 w-2 rounded-full ${props.live ? "bg-emerald-500 pulse-ring" : "bg-gray-300"}`} />
-          <span className="text-[11px] font-medium uppercase tracking-wide">{props.live ? "Live" : "Idle"}</span>
+          <span className="text-[11px] font-semibold uppercase tracking-wide">{props.live ? "Live" : "Idle"}</span>
         </div>
 
         <span className="font-mono text-xs tnum text-gray-400">{props.clock}</span>
 
         <button
           onClick={props.onReminders}
-          className="relative rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
+          className="relative grid h-10 w-10 place-items-center rounded-full border border-white bg-white/70 text-gray-500 shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition-all hover:bg-white hover:text-gray-900"
           title="Notifications & reminders"
         >
-          <svg viewBox="0 0 20 20" fill="currentColor" className="h-5 w-5">
+          <svg viewBox="0 0 20 20" fill="currentColor" className="h-[18px] w-[18px]">
             <path d="M10 2a6 6 0 00-6 6v3.586l-.707.707A1 1 0 004 14h12a1 1 0 00.707-1.707L16 11.586V8a6 6 0 00-6-6zM10 18a3 3 0 01-2.83-2h5.66A3 3 0 0110 18z" />
           </svg>
           {props.reminders + props.notifications > 0 && (
-            <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white">
+            <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white ring-2 ring-canvas">
               {props.reminders + props.notifications}
             </span>
           )}
         </button>
 
-        <div className="flex items-center gap-2 border-l border-gray-200 pl-4">
+        <div className="flex items-center gap-2.5">
           {props.user.avatar ? (
-            <img src={props.user.avatar} alt="" className="h-7 w-7 rounded-full" />
+            <img src={props.user.avatar} alt="" className="h-10 w-10 rounded-full border-2 border-white shadow-[0_1px_2px_rgba(16,24,40,0.05)]" />
           ) : (
-            <div className="grid h-7 w-7 place-items-center rounded-full bg-gray-200 text-[10px] font-semibold text-gray-600">
+            <div className="grid h-10 w-10 place-items-center rounded-full border-2 border-white bg-white/80 text-[13px] font-bold text-gray-600 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
               {props.user.name[0]?.toUpperCase()}
             </div>
           )}
           <div className="leading-tight">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-gray-700">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-700">
               {props.user.name}
               {props.user.isManager && (
-                <span className="rounded bg-violet-50 px-1 py-px text-[9px] font-semibold uppercase text-violet-600">Mgr</span>
+                <span className="rounded-full bg-violet-100 px-1.5 py-px text-[9px] font-bold uppercase text-violet-600">Mgr</span>
               )}
             </div>
             <button onClick={props.onLogout} className="text-[10px] text-gray-400 transition-colors hover:text-gray-600">
@@ -252,23 +251,28 @@ export function Sidebar(props: {
     },
   ];
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-gray-200 bg-white">
-      <div className="border-b border-gray-100 px-5 py-4">
-        <img src={logo360} alt="360 Home Offers" className="h-[62px] w-auto" />
-        <div className="mt-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-          Acquisitions Desk
-        </div>
-      </div>
-      <nav className="flex-1 space-y-1 px-3 py-4">
-        <p className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">Workspace</p>
+    /* RonDesignLab-style rail: circular icon buttons floating on the canvas,
+       one black circle for the active tab. Labels live in tooltips. */
+    <aside className="flex w-[76px] shrink-0 flex-col items-center gap-4 py-5">
+      <img
+        src={logo360}
+        alt="360 Home Offers"
+        title="360 Home Offers · Acquisitions Desk"
+        className="h-12 w-12 rounded-full border border-white bg-white/80 object-contain p-1 shadow-[0_1px_2px_rgba(16,24,40,0.05)]"
+      />
+      <nav className="flex flex-1 flex-col items-center gap-2">
         {items.map((it) => {
           const on = props.tab === it.key;
           return (
             <button
               key={it.key}
               onClick={() => props.onTab(it.key)}
-              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
-                on ? "bg-gray-900 text-white shadow-sm" : "text-gray-500 hover:bg-gray-50 hover:text-gray-900"
+              title={it.label}
+              aria-label={it.label}
+              className={`relative grid h-11 w-11 place-items-center rounded-full transition-all ${
+                on
+                  ? "bg-gray-900 text-white shadow-[0_8px_18px_-6px_rgba(16,24,40,0.55)]"
+                  : "border border-white bg-white/70 text-gray-500 shadow-[0_1px_2px_rgba(16,24,40,0.05)] hover:bg-white hover:text-gray-900"
               }`}
             >
               <svg
@@ -282,57 +286,42 @@ export function Sidebar(props: {
               >
                 {it.icon}
               </svg>
-              <span className="flex-1 text-left">{it.label}</span>
               {it.live && (
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
-                    on ? "bg-white/20 text-white" : "bg-red-500 text-white"
-                  }`}
-                >
-                  LIVE
-                </span>
+                <span className="pulse-ring absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-red-500 text-red-500 ring-2 ring-canvas" />
               )}
               {!!it.badge && (
-                <span
-                  className={`grid h-4 min-w-[18px] place-items-center rounded-full px-1 text-[9px] font-bold ${
-                    on ? "bg-white/20 text-white" : "bg-blue-600 text-white"
-                  }`}
-                >
+                <span className="absolute -right-1.5 -top-1 grid h-[17px] min-w-[17px] place-items-center rounded-full bg-gray-900 px-1 text-[9px] font-bold text-white ring-2 ring-canvas">
                   {it.badge}
                 </span>
               )}
               {it.runDot && props.runActive && (
-                <span className="pulse-ring h-2 w-2 rounded-full bg-emerald-500 text-emerald-500" />
+                <span className="pulse-ring absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 text-emerald-500 ring-2 ring-canvas" />
               )}
             </button>
           );
         })}
       </nav>
-      <div className="border-t border-gray-100 p-3">
-        {props.isAdmin ? (
-          <button
-            onClick={props.onAdmin}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-900"
+      {props.isAdmin && (
+        <button
+          onClick={props.onAdmin}
+          title="Phone Admin"
+          aria-label="Phone Admin"
+          className="grid h-11 w-11 place-items-center rounded-full border border-white bg-white/70 text-gray-500 shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition-all hover:bg-white hover:text-gray-900"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.8}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="h-[18px] w-[18px]"
           >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.8}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="h-[18px] w-[18px]"
-            >
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-            <span className="flex-1 text-left">Phone Admin</span>
-            <span className="rounded bg-violet-50 px-1.5 py-px text-[9px] font-semibold uppercase text-violet-600">Admin</span>
-          </button>
-        ) : (
-          <div className="px-3 py-2 text-[10px] text-gray-300">Phone settings are managed by an admin.</div>
-        )}
-      </div>
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+      )}
     </aside>
   );
 }

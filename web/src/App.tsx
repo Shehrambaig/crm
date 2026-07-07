@@ -53,6 +53,8 @@ import { LiveCoachPanel } from "./coachPanel";
 import { CoachPreview, PlaylistPreview } from "./coachPreview";
 import { PlaylistView, type PlaylistRun } from "./playlist";
 import { LeadsPage } from "./leadsPage";
+import { TeamDashboard } from "./teamDashboard";
+import { ChatRail } from "./chatRail";
 import { PowerDialerBoard } from "./powerdialer";
 import { Reports } from "./reports";
 import { InboundView } from "./inbound";
@@ -175,12 +177,20 @@ function AppInner({ user }: { user: User }) {
   const [passoff, setPassoff] = useState<StreamEvent | null>(null);
   const [notifs, setNotifs] = useState<CrmNotification[]>([]);
   const [notifUnread, setNotifUnread] = useState(0);
+  // Team dashboard is the Desk's default face; the lead workspace is one
+  // Call-Next (or one click) away and force-shown during a live call.
+  const [deskView, setDeskView] = useState<"dashboard" | "workspace">("dashboard");
+  const [chatEvent, setChatEvent] = useState<StreamEvent | null>(null);
+  const [presenceEvent, setPresenceEvent] = useState<StreamEvent | null>(null);
   const handleStream = useCallback(
     (e: StreamEvent) => {
       // pass-off popup fires only for the agent the lead was assigned to
       if (e.event === "passoff" && e.assignee && nameMatches(e.assignee, user.name)) {
         setPassoff(e);
       }
+      // team chat + presence ride the same stream (chat rail / dashboard wall)
+      if (e.event === "chat") setChatEvent(e);
+      if (e.event === "presence") setPresenceEvent(e);
       // task/bell notifications land live for their recipient only
       if (e.event === "notification" && e.user && nameMatches(e.user, user.name) && e.notification) {
         const n = e.notification;
@@ -188,7 +198,9 @@ function AppInner({ user }: { user: User }) {
         setNotifs((ns) => [n, ...ns]);
         setNotifUnread((c) => c + 1);
         setNotice(
-          n.kind === "task_assigned"
+          n.kind === "chat_mention"
+            ? `${p.from} tagged you in team chat: “${p.snippet}”`
+            : n.kind === "task_assigned"
             ? `New task from ${p.from || "a manager"}: “${p.task_name}” (${p.lead_count} leads) — open the bell to start dialing`
             : `${p.by || "An agent"} completed “${p.task_name}”`,
         );
@@ -380,6 +392,7 @@ function AppInner({ user }: { user: User }) {
   // (the extension placed its handler on it), then sets desk state, logs the
   // attempt, and re-checks compliance server-side.
   const onCallClick = useCallback(() => {
+    setDeskView("workspace"); // Call Next always lands in the lead workspace
     if (!selected || calling) return;
     if (selected.compliance && !selected.compliance.callable) return; // compliance gate
     const phone = selected.phones?.[0];
@@ -424,6 +437,13 @@ function AppInner({ user }: { user: User }) {
   useEffect(() => {
     initDialer().catch(() => {});
   }, []);
+
+  // Presence sync: mirror every desk-state change (incl. the automatic On-Call
+  // flips around calls) onto the team dashboard wall. Silent — the Slack punch
+  // message still fires only from the manual status buttons.
+  useEffect(() => {
+    postDeskStatus(desk, undefined, true).catch(() => {});
+  }, [desk]);
 
   // load transfer targets (teammates with a smrtPhone number) once
   useEffect(() => {
@@ -846,6 +866,7 @@ function AppInner({ user }: { user: User }) {
 
   const openLead = useCallback((id: number) => {
     setTab("desk");
+    setDeskView("workspace");
     setView("all");
     setSelectedId(id);
   }, []);
@@ -907,7 +928,7 @@ function AppInner({ user }: { user: User }) {
   }
 
   return (
-    <div className="flex h-full bg-gray-50">
+    <div className="flex h-full bg-canvas">
       <Sidebar
         tab={tab}
         onTab={(t) => (t === "dialer" ? setDialerOpen(true) : setTab(t))}
@@ -916,6 +937,7 @@ function AppInner({ user }: { user: User }) {
         isAdmin={!!user.is_admin}
         onAdmin={() => (location.hash = "#admin/numbers")}
       />
+      <ChatRail user={user} chatEvent={chatEvent} />
       <div className="relative flex min-w-0 flex-1 flex-col">
       <TopNav
         agent={{ label: desk, dot: dm.dot, ring: dm.ring, timer: mmss(now - deskSince) }}
@@ -1008,10 +1030,28 @@ function AppInner({ user }: { user: User }) {
         </div>
       ) : tab === "strategy" ? (
         <StrategyManager />
-      ) : tab === "playlist" ? null : (
+      ) : tab === "playlist" ? null : deskView === "dashboard" && !calling ? (
+        <TeamDashboard
+          user={user}
+          desk={desk}
+          onDesk={(s) => {
+            postDeskStatus(s, desk); // manual punch — Slack mirror stays loud
+            setDesk(s);
+            setDeskSince(Date.now());
+          }}
+          presenceEvent={presenceEvent}
+          onOpenWorkspace={() => setDeskView("workspace")}
+        />
+      ) : (
         <div className="min-h-0 flex-1">
           <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col gap-4 px-6 py-5">
             {playlistRun?.active && <ResumeBar run={playlistRun} onResume={() => setTab("playlist")} />}
+            <button
+              onClick={() => setDeskView("dashboard")}
+              className="-mb-2 inline-flex items-center gap-1.5 self-start rounded-full px-3 py-1 text-[11.5px] font-semibold text-gray-500 transition-colors hover:bg-white/70 hover:text-gray-900"
+            >
+              ← Team dashboard
+            </button>
             <StatsRow total={leads.length} counts={counts} worked={Object.keys(worked).length} />
             <FilterBar
               view={view}

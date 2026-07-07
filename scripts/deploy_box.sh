@@ -14,6 +14,7 @@ scp -i "$KEY" -o ConnectTimeout=15 \
   "$DIR"/app/twilio_telephony.py "$DIR"/app/telephony.py "$DIR"/app/main.py \
   "$DIR"/app/config.py "$DIR"/app/crm_store.py "$DIR"/app/compliance.py "$DIR"/app/coach.py \
   "$DIR"/app/tasks.py "$DIR"/app/phone_admin.py "$DIR"/app/phone_settings.py \
+  "$DIR"/app/presence.py "$DIR"/app/team.py \
   "$HOST:/home/ubuntu/crm/app/"
 ssh -i "$KEY" -o ConnectTimeout=15 "$HOST" 'mkdir -p /home/ubuntu/crm/scripts'
 scp -i "$KEY" -o ConnectTimeout=15 \
@@ -27,7 +28,7 @@ echo "==> box: syntax check, allowlist, gates, restart"
 ssh -i "$KEY" -o ConnectTimeout=15 "$HOST" '
   set -e
   cd /home/ubuntu/crm
-  ./.venv/bin/python -c "import ast; [ast.parse(open(\"app/\" + m + \".py\").read()) for m in [\"transcribe\",\"podio_comms\",\"twilio_routes\",\"twilio_telephony\",\"telephony\",\"main\",\"config\",\"crm_store\",\"compliance\",\"coach\",\"tasks\",\"phone_admin\",\"phone_settings\"]]; print(\"box syntax OK\")"
+  ./.venv/bin/python -c "import ast; [ast.parse(open(\"app/\" + m + \".py\").read()) for m in [\"transcribe\",\"podio_comms\",\"twilio_routes\",\"twilio_telephony\",\"telephony\",\"main\",\"config\",\"crm_store\",\"compliance\",\"coach\",\"tasks\",\"phone_admin\",\"phone_settings\",\"presence\",\"team\"]]; print(\"box syntax OK\")"
   # add the test cells to the dial-test allowlist (idempotent)
   for NUM in +923136220977 +13615377558; do
     if grep -q "^CRM_DIAL_TEST_NUMBERS=" .env && ! grep -q "${NUM#+}" .env; then

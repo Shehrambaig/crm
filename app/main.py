@@ -26,7 +26,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from app import ai, auth, coach, compliance, crm_store, mirror, phone_admin, phone_settings, podio_comms, reconcile, reports, slack, strategy, tasks, telephony, transcribe, twilio_routes, twilio_telephony, webhooks
+from app import ai, auth, coach, compliance, crm_store, mirror, phone_admin, phone_settings, podio_comms, presence, reconcile, reports, slack, strategy, tasks, team, telephony, transcribe, twilio_routes, twilio_telephony, webhooks
 from app import calendar as gcal
 
 COOKIE = "crm_session"
@@ -212,6 +212,7 @@ app.include_router(webhooks.router)
 app.include_router(twilio_routes.router)
 app.include_router(phone_admin.admin_router)   # /api/admin/* — CRM_ADMIN_EMAILS only
 app.include_router(phone_admin.agent_router)   # /api/inbox/* + /api/monitor/* — any signed-in agent
+app.include_router(team.router)                # /api/team/* + /api/chat/* — presence, metrics, chat
 
 # --- Session gate: every /api/* route needs a valid login EXCEPT the auth handshake
 # and the inbound webhooks (Podio/smrtPhone call those with no cookie). Without this,
@@ -1684,18 +1685,22 @@ async def lead_slack(
 class DeskStatusIn(BaseModel):
     status: str
     prev: str | None = None
+    silent: bool = False  # presence-only sync (auto On-Call flips) — never Slack
 
 
 @app.post("/api/desk/status")
 async def desk_status(body: DeskStatusIn, crm_session: str | None = Cookie(default=None)) -> dict:
-    """Mirror an agent's clock-out to Slack. Only manual punch states are posted —
-    the automatic On-Call flip on every dial would spam the channel. Best-effort:
-    a Slack failure never blocks the UI status change."""
-    agent = (auth.verify_jwt(crm_session) or {}).get("name")
-    if body.status not in ("Available", "Break", "Lunch"):
+    """Record the agent's punch state in the presence store (feeds the team
+    dashboard wall live) and mirror it to Slack. Only manual punch states go to
+    Slack — the automatic On-Call flip on every dial would spam the channel.
+    Best-effort: a Slack failure never blocks the UI status change."""
+    u = auth.verify_jwt(crm_session) or {}
+    if body.status in ("Available", "Break", "Lunch", "On-Call"):
+        presence.set_status(u.get("email"), u.get("name"), body.status)
+    if body.silent or body.status not in ("Available", "Break", "Lunch"):
         return {"ok": True, "skipped": True}
     try:
-        return await slack.post_status(agent, body.status, body.prev)
+        return await slack.post_status(u.get("name"), body.status, body.prev)
     except slack.SlackError as e:
         return {"ok": False, "error": str(e)}
 
@@ -1742,12 +1747,20 @@ async def reminders(crm_session: str | None = Cookie(default=None)) -> dict:
 
 
 @app.get("/api/stream")
-async def stream() -> StreamingResponse:
-    """Server-Sent Events: live item changes pushed from the webhook pipeline."""
+async def stream(crm_session: str | None = Cookie(default=None)) -> StreamingResponse:
+    """Server-Sent Events: live item changes pushed from the webhook pipeline.
+    Doubles as the presence heartbeat — an open stream IS "online"; the finally
+    clears it the moment the tab closes."""
+    u = auth.verify_jwt(crm_session) or {}
+
     async def gen():
-        yield "event: ping\ndata: connected\n\n"
-        async for data in broadcaster.subscribe():
-            yield f"data: {data}\n\n"
+        presence.connect(u.get("email"), u.get("name"))
+        try:
+            yield "event: ping\ndata: connected\n\n"
+            async for data in broadcaster.subscribe():
+                yield f"data: {data}\n\n"
+        finally:
+            presence.disconnect(u.get("email"))
 
     return StreamingResponse(
         gen(),

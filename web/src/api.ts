@@ -460,9 +460,54 @@ export function postLeadSlack(
 ): Promise<{ ok: boolean; ts?: string; error?: string }> {
   return postJSON(`/api/leads/${id}/slack`, { note, tag_managers });
 }
-export function postDeskStatus(status: string, prev?: string) {
-  return postJSON(`/api/desk/status`, { status, prev });
+export function postDeskStatus(status: string, prev?: string, silent = false) {
+  // silent: presence-only (team dashboard wall) — no Slack punch message.
+  return postJSON(`/api/desk/status`, { status, prev, silent });
 }
+
+/* ------------------------------- team dashboard + chat ------------------- */
+
+export interface PresenceAgent {
+  email: string;
+  name: string;
+  status: string; // Available | Break | Lunch | On-Call
+  since: number | null; // unix seconds when the status was set
+  online: boolean;
+}
+export interface AgentMetrics {
+  dials: number;
+  connects: number;
+  talk_secs: number;
+  inbound: number;
+  dispositions: number;
+}
+export interface TeamMetrics {
+  totals: AgentMetrics;
+  agents: Record<string, AgentMetrics>; // keyed by lowercase agent name/email
+  trends: Record<string, number[]>; // 7 daily dial counts, oldest first
+}
+export interface ChatMessage {
+  id: number;
+  author_email: string;
+  author_name: string | null;
+  body: string;
+  mentions: string[];
+  created_at: string;
+}
+async function getTeamJSON<T>(url: string): Promise<T> {
+  const res = await fetch(API_BASE + url);
+  if (!res.ok) throw new Error(`${url} ${res.status}`);
+  return res.json();
+}
+export const fetchTeamPresence = () => getTeamJSON<{ agents: PresenceAgent[] }>(`/api/team/presence`);
+export const fetchTeamMetrics = () => getTeamJSON<TeamMetrics>(`/api/team/metrics`);
+export const fetchChat = (beforeId?: number) =>
+  getTeamJSON<{ messages: ChatMessage[]; last_read_id: number; roster: { email: string; name: string }[] }>(
+    `/api/chat/messages${beforeId ? `?before_id=${beforeId}` : ""}`,
+  );
+export const postChat = (body: string): Promise<{ ok: boolean; message?: ChatMessage }> =>
+  postJSON(`/api/chat/messages`, { body });
+export const postChatRead = (lastId: number) => postJSON(`/api/chat/read`, { last_id: lastId });
 
 
 export interface Comm {
@@ -615,6 +660,8 @@ export interface CrmNotification {
     from?: string;
     by?: string;
     strategy_name?: string | null;
+    snippet?: string; // chat_mention: the tagged message's first 140 chars
+    message_id?: number; // chat_mention: source chat message
   };
   read_at: string | null;
   created_at: string;
@@ -665,6 +712,8 @@ export interface StreamEvent {
   status?: string;
   user?: string; // "notification": recipient name
   notification?: CrmNotification;
+  message?: ChatMessage; // "chat": a new team-chat message
+  agent?: PresenceAgent; // "presence": an agent's status/online changed
 }
 
 /** Live agenda with SSE refresh + graceful mock fallback. `onEvent` fires for every

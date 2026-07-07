@@ -315,6 +315,25 @@ CREATE TABLE IF NOT EXISTS crm.notifications (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS crm_notifications_user_idx ON crm.notifications(user_name, created_at DESC);
+
+-- One team chat channel (the dashboard's chat rail). @mentions are resolved at
+-- post time against the roster and denormalized here for highlight rendering.
+CREATE TABLE IF NOT EXISTS crm.chat_messages (
+    id           bigserial PRIMARY KEY,
+    author_email text NOT NULL,
+    author_name  text,
+    body         text NOT NULL,
+    mentions     jsonb NOT NULL DEFAULT '[]'::jsonb,   -- display names tagged
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS crm_chat_messages_id_idx ON crm.chat_messages(id DESC);
+
+-- Per-user read cursor -> unread badge on the collapsed chat rail.
+CREATE TABLE IF NOT EXISTS crm.chat_reads (
+    email        text PRIMARY KEY,
+    last_read_id bigint NOT NULL DEFAULT 0,
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
 """
 
 SEED_FROM_PODIO_ITEMS = """

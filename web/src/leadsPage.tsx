@@ -53,12 +53,36 @@ const fmtDay = (iso?: string | null) => {
 const BUCKET_LABEL: Record<string, string> = { past_due: "Past due", today: "Today", future: "Upcoming", none: "Unscheduled" };
 const BUCKET_DOT: Record<string, string> = { past_due: "bg-red-500", today: "bg-amber-400", future: "bg-blue-400", none: "bg-gray-300" };
 
+/* Avatar-forward rows (RonDesignLab reference): every seller leads with a face.
+ * No photos in the lead universe, so: deterministic pastel monograms — same
+ * lead always gets the same tint, and a page of rows reads like the reference's
+ * avatar stacks rather than a wall of text. */
+const TINTS = [
+  "bg-violet-100 text-violet-700",
+  "bg-sky-100 text-sky-700",
+  "bg-amber-100 text-amber-700",
+  "bg-rose-100 text-rose-700",
+  "bg-emerald-100 text-emerald-700",
+  "bg-indigo-100 text-indigo-700",
+] as const;
+const tintFor = (s: string) => TINTS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % TINTS.length];
+const monogram = (name: string) => {
+  const w = name.trim().split(/\s+/).filter(Boolean);
+  return ((w[0]?.[0] ?? "") + (w[1]?.[0] ?? "")).toUpperCase() || "#";
+};
+
+/* Frosted material system, ported from the perfect-pixels reference:
+ * PANEL — the big translucent container the whole page nests inside;
+ * CARD  — near-opaque inner surfaces (rail, table) floating within it. */
+const PANEL = "rounded-[32px] border border-white/40 bg-white/25 shadow-[0_20px_60px_-20px_rgba(60,60,120,0.25)] backdrop-blur-xl";
+const CARD = "rounded-[28px] bg-white/85 shadow-[0_10px_30px_-15px_rgba(30,40,80,0.15)] backdrop-blur-md";
+
 /* ------------------------------------------------------------------ rail -- */
 
 function Section(props: { title: string; active?: number; onClear?: () => void; children: ReactNode; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(!!props.defaultOpen);
   return (
-    <div className="border-b border-gray-100">
+    <div className="border-b border-gray-100/70 last:border-0">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 px-4 py-2.5 text-left">
         <span className="flex-1 text-[12px] font-semibold text-gray-800">{props.title}</span>
         {!!props.active && (
@@ -67,14 +91,14 @@ function Section(props: { title: string; active?: number; onClear?: () => void; 
             tabIndex={0}
             onClick={(e) => { e.stopPropagation(); props.onClear?.(); }}
             onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); props.onClear?.(); } }}
-            className="group inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-1.5 py-px text-[10px] font-bold text-blue-600 hover:border-blue-300"
+            className="group inline-flex items-center gap-1 rounded-full bg-gray-900 px-2 py-px text-[10px] font-bold text-white transition-colors hover:bg-gray-700"
             title="Clear"
           >
             {props.active}
             <Ic d={I.x} s={9} sw={2.4} />
           </span>
         )}
-        <span className={cx("text-gray-400 transition-transform", open && "rotate-180")}>
+        <span className={cx("grid h-6 w-6 place-items-center rounded-full bg-gray-50 text-gray-400 transition-transform group-hover:bg-gray-100", open && "rotate-180")}>
           <Ic d={I.chevD} s={13} />
         </span>
       </button>
@@ -101,8 +125,8 @@ function FacetList(props: {
           <label key={o.value} className="group flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-[5px] hover:bg-gray-50">
             <span
               className={cx(
-                "grid h-[15px] w-[15px] shrink-0 place-items-center rounded-[4px] border transition-colors",
-                on ? "border-blue-600 bg-blue-600 text-white" : "border-gray-300 bg-white text-transparent group-hover:border-gray-400",
+                "grid h-[15px] w-[15px] shrink-0 place-items-center rounded-[5px] border transition-colors",
+                on ? "border-gray-900 bg-gray-900 text-white" : "border-gray-300 bg-white text-transparent group-hover:border-gray-400",
               )}
             >
               <Ic d={I.check} s={10} sw={3} />
@@ -114,7 +138,7 @@ function FacetList(props: {
         );
       })}
       {props.options.length > max && (
-        <button onClick={() => setAll((a) => !a)} className="px-1.5 pt-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700">
+        <button onClick={() => setAll((a) => !a)} className="px-1.5 pt-1 text-[11px] font-semibold text-gray-500 underline-offset-2 hover:text-gray-900 hover:underline">
           {all ? "Show less" : `Show all ${props.options.length}`}
         </button>
       )}
@@ -127,8 +151,8 @@ function Radios<T extends string>(props: { options: [T, string][]; value: T; onC
     <div className="space-y-px">
       {props.options.map(([v, label]) => (
         <label key={v} className="group flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-[5px] hover:bg-gray-50">
-          <span className={cx("grid h-[15px] w-[15px] place-items-center rounded-full border transition-colors", props.value === v ? "border-blue-600" : "border-gray-300 group-hover:border-gray-400")}>
-            {props.value === v && <span className="h-[7px] w-[7px] rounded-full bg-blue-600" />}
+          <span className={cx("grid h-[15px] w-[15px] place-items-center rounded-full border transition-colors", props.value === v ? "border-gray-900" : "border-gray-300 group-hover:border-gray-400")}>
+            {props.value === v && <span className="h-[7px] w-[7px] rounded-full bg-gray-900" />}
           </span>
           <input type="radio" checked={props.value === v} onChange={() => props.onChange(v)} className="sr-only" />
           <span className="text-[12px] text-gray-700">{label}</span>
@@ -147,10 +171,10 @@ function TBtn(props: { children: ReactNode; onClick?: () => void; primary?: bool
       disabled={props.disabled}
       title={props.title}
       className={cx(
-        "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-[12px] font-semibold transition-colors",
+        "inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-[12px] font-semibold transition-all",
         props.primary
-          ? "border-blue-600 bg-blue-600 text-white shadow-sm shadow-blue-600/20 hover:bg-blue-700"
-          : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50",
+          ? "bg-gray-900 text-white shadow-[0_6px_16px_-6px_rgba(16,24,40,0.5)] hover:bg-black"
+          : "border border-white bg-white/70 text-gray-700 shadow-[0_1px_2px_rgba(16,24,40,0.05)] hover:bg-white",
         props.disabled && "cursor-not-allowed opacity-45",
       )}
     >
@@ -193,7 +217,7 @@ function TaskMenu(props: {
     <div ref={ref} className="relative">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-600 bg-emerald-600 px-3 text-[12px] font-semibold text-white shadow-sm shadow-emerald-600/20 transition-colors hover:bg-emerald-700"
+        className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full bg-gray-900 px-4 text-[12px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(16,24,40,0.5)] transition-colors hover:bg-black"
       >
         <Ic d={I.check} s={13} sw={2.4} />
         Create a task
@@ -201,7 +225,7 @@ function TaskMenu(props: {
       </button>
       {open && (
         <form
-          className="absolute left-0 top-9 z-30 w-72 space-y-2.5 rounded-xl border border-gray-200 bg-white p-3 shadow-lg shadow-gray-900/5"
+          className="absolute left-0 top-10 z-30 w-72 space-y-2.5 rounded-2xl bg-white p-3 shadow-[0_2px_4px_rgba(16,24,40,0.06),0_20px_48px_-12px_rgba(16,24,40,0.25)] ring-1 ring-gray-100"
           onSubmit={async (e) => {
             e.preventDefault();
             if (!assignee || busy) return;
@@ -283,26 +307,31 @@ function Row(props: {
   return (
     <tr
       className={cx(
-        "group cursor-pointer border-b border-gray-100 transition-colors",
-        props.checked ? "bg-blue-50/50" : "hover:bg-gray-50/70",
+        "group cursor-pointer border-b border-gray-100/80 transition-colors",
+        props.checked ? "bg-gray-900/[0.04]" : "hover:bg-gray-50/80",
       )}
       onClick={props.onOpen}
     >
       <td className="w-10 px-0 text-center" onClick={(e) => { e.stopPropagation(); props.onCheck((e as unknown as MouseEvent).shiftKey); }}>
         <span
           className={cx(
-            "mx-auto grid h-[15px] w-[15px] place-items-center rounded-[4px] border transition-colors",
+            "mx-auto grid h-[15px] w-[15px] place-items-center rounded-[5px] border transition-colors",
             props.checked
-              ? "border-blue-600 bg-blue-600 text-white"
+              ? "border-gray-900 bg-gray-900 text-white"
               : "border-gray-300 bg-white text-transparent hover:border-gray-400",
           )}
         >
           <Ic d={I.check} s={10} sw={3} />
         </span>
       </td>
-      <td className="py-[9px] pr-3">
-        <span className="block truncate text-[12.5px] font-semibold text-gray-900 group-hover:text-blue-700 group-hover:underline group-hover:decoration-blue-300 group-hover:underline-offset-2">
-          {name}
+      <td className="py-[7px] pr-3">
+        <span className="flex items-center gap-2.5">
+          <span className={cx("grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full text-[10px] font-bold", tintFor(name))}>
+            {monogram(name)}
+          </span>
+          <span className="min-w-0 truncate text-[12.5px] font-semibold text-gray-900 underline-offset-2 group-hover:underline group-hover:decoration-gray-300">
+            {name}
+          </span>
         </span>
       </td>
       <td className="max-w-0 truncate pr-3 text-[12px] text-gray-500">{l.property_address?.formatted || "—"}</td>
@@ -445,19 +474,20 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
   const to = res ? Math.min(qy.page * qy.pageSize, res.total) : 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-gray-50/80">
+    // one frosted mega-panel on the lavender canvas; toolbar + cards nest inside it
+    <div className={cx(PANEL, "mx-4 mb-4 mt-1 flex min-h-0 flex-1 flex-col gap-2.5 p-3")}>
       {/* ---------------------------------------------------------- toolbar */}
-      <div className="flex h-[52px] shrink-0 items-center gap-2 border-b border-gray-200 bg-white px-4">
+      <div className="flex h-10 shrink-0 items-center gap-2 px-1">
         {sel.size > 0 ? (
           <>
             <button
               onClick={() => setSel(new Map())}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-gray-900 bg-gray-900 px-3 text-[12px] font-semibold text-white hover:bg-black"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white bg-white/70 px-4 text-[12px] font-semibold text-gray-700 shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition-all hover:bg-white"
             >
               <Ic d={I.x} s={12} sw={2.4} />
               Clear {sel.size.toLocaleString()} selected
             </button>
-            <div className="mx-1 h-5 w-px bg-gray-200" />
+            <div className="mx-1 h-5 w-px bg-gray-300/60" />
             <TaskMenu
               count={sel.size}
               onCreate={async (name, strategyId, assignee) => {
@@ -478,18 +508,18 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
         ) : (
           <>
             <div className="relative">
-              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400">
+              <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400">
                 <Ic d={I.search} s={13} />
               </span>
               <input
                 value={qy.q}
                 onChange={(e) => patch({ q: e.target.value })}
                 placeholder="Search name, phone, address…"
-                className="h-8 w-72 rounded-lg border border-gray-200 bg-gray-50/50 pl-8 pr-3 text-[12px] text-gray-800 outline-none transition-colors placeholder:text-gray-400 focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                className="h-9 w-80 rounded-full border border-white bg-white/70 pl-9 pr-4 text-[12px] text-gray-800 shadow-[0_1px_2px_rgba(16,24,40,0.05)] outline-none transition-all placeholder:text-gray-400 focus:bg-white focus:ring-2 focus:ring-gray-900/10"
               />
             </div>
             {activeFilters > 0 && (
-              <button onClick={() => setQy({ ...DEFAULT_QUERY, sort: qy.sort, pageSize: qy.pageSize })} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold text-gray-500 hover:bg-gray-50 hover:text-gray-800">
+              <button onClick={() => setQy({ ...DEFAULT_QUERY, sort: qy.sort, pageSize: qy.pageSize })} className="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold text-gray-500 transition-colors hover:bg-white/60 hover:text-gray-900">
                 <Ic d={I.x} s={12} sw={2.2} /> Clear filters · {activeFilters}
               </button>
             )}
@@ -505,18 +535,18 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
         </span>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 gap-2.5">
         {/* ------------------------------------------------------ filter rail */}
         {!railOpen && (
-          <aside className="flex w-11 shrink-0 flex-col items-center border-r border-gray-200 bg-white pt-2.5">
+          <aside className={cx(CARD, "flex w-12 shrink-0 flex-col items-center pt-2.5")}>
             <button
               onClick={toggleRail}
               title="Show filters"
-              className="relative grid h-8 w-8 place-items-center rounded-lg text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-800"
+              className="relative grid h-9 w-9 place-items-center rounded-full border border-white bg-white/70 text-gray-500 shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition-all hover:bg-white hover:text-gray-900"
             >
               <Ic d={I.filter} s={14} />
               {activeFilters > 0 && (
-                <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-blue-600 px-1 text-[9px] font-bold text-white">
+                <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-gray-900 px-1 text-[9px] font-bold text-white">
                   {activeFilters}
                 </span>
               )}
@@ -524,14 +554,14 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
           </aside>
         )}
         {railOpen && (
-        <aside className="flex w-[248px] shrink-0 flex-col overflow-y-auto border-r border-gray-200 bg-white">
+        <aside className={cx(CARD, "scroll flex w-[248px] shrink-0 flex-col overflow-y-auto")}>
           <div className="flex items-center gap-2 px-4 pb-1 pt-3.5">
             <Ic d={I.filter} s={13} />
             <span className="flex-1 text-[11px] font-bold uppercase tracking-wider text-gray-400">Filters</span>
             <button
               onClick={toggleRail}
               title="Collapse filters"
-              className="grid h-6 w-6 place-items-center rounded-md text-gray-400 transition-colors hover:bg-gray-50 hover:text-gray-700"
+              className="grid h-7 w-7 place-items-center rounded-full text-gray-400 transition-colors hover:bg-gray-50 hover:text-gray-700"
             >
               <Ic d={I.chevL} s={13} />
             </button>
@@ -597,12 +627,12 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
             />
           </Section>
           <div className="flex-1" />
-          <div className="border-t border-gray-100 px-4 py-3 text-[10.5px] text-gray-400">Synced live from Podio</div>
+          <div className="border-t border-gray-100/70 px-4 py-3 text-[10.5px] text-gray-400">Synced live from Podio</div>
         </aside>
         )}
 
         {/* ----------------------------------------------------------- table */}
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className={cx(CARD, "flex min-w-0 flex-1 flex-col overflow-hidden")}>
           <div className={cx("scroll min-h-0 flex-1 overflow-auto transition-opacity", loading && res && "opacity-60")}>
             {error ? (
               <div className="grid h-full place-items-center">
@@ -614,12 +644,12 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
             ) : res && res.total === 0 ? (
               <div className="grid h-full place-items-center">
                 <div className="text-center">
-                  <span className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-gray-100 text-gray-400">
+                  <span className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-full bg-gray-100 text-gray-400">
                     <Ic d={I.db} s={22} />
                   </span>
                   <p className="text-[13px] font-semibold text-gray-700">No leads match these filters</p>
                   <p className="mt-1 text-[12px] text-gray-400">Loosen a filter or clear them to see all {res.universe.toLocaleString()} leads.</p>
-                  <button onClick={() => setQy({ ...DEFAULT_QUERY, sort: qy.sort, pageSize: qy.pageSize })} className="mt-3 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-[12px] font-semibold text-gray-700 hover:bg-gray-50">
+                  <button onClick={() => setQy({ ...DEFAULT_QUERY, sort: qy.sort, pageSize: qy.pageSize })} className="mt-3 rounded-full bg-gray-900 px-4 py-1.5 text-[12px] font-semibold text-white hover:bg-black">
                     Clear all filters
                   </button>
                 </div>
@@ -627,8 +657,8 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
             ) : (
               <table className="w-full border-separate border-spacing-0">
                 <thead className="sticky top-0 z-10">
-                  <tr className="bg-gray-50/95 backdrop-blur">
-                    <th className="w-10 border-b border-gray-200 px-0 py-0 text-center">
+                  <tr className="bg-white/95 backdrop-blur">
+                    <th className="w-10 border-b border-gray-100 px-0 py-0 text-center">
                       <span
                         role="checkbox"
                         aria-checked={pageAllChecked}
@@ -636,8 +666,8 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
                         onClick={checkPage}
                         onKeyDown={(e) => e.key === "Enter" && checkPage()}
                         className={cx(
-                          "mx-auto grid h-[15px] w-[15px] cursor-pointer place-items-center rounded-[4px] border transition-colors",
-                          pageAllChecked ? "border-blue-600 bg-blue-600 text-white" : "border-gray-300 bg-white text-transparent hover:border-gray-400",
+                          "mx-auto grid h-[15px] w-[15px] cursor-pointer place-items-center rounded-[5px] border transition-colors",
+                          pageAllChecked ? "border-gray-900 bg-gray-900 text-white" : "border-gray-300 bg-white text-transparent hover:border-gray-400",
                         )}
                       >
                         <Ic d={I.check} s={10} sw={3} />
@@ -651,11 +681,11 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
                           key={c.key}
                           onClick={c.sortable ? () => sortBy(c.key) : undefined}
                           className={cx(
-                            "whitespace-nowrap border-b border-gray-200 py-2 pr-3 text-left text-[10.5px] font-bold uppercase tracking-wider",
+                            "whitespace-nowrap border-b border-gray-100 py-2.5 pr-3 text-left text-[10.5px] font-bold uppercase tracking-wider",
                             c.w,
                             c.align === "right" && "text-right",
-                            c.sortable ? "cursor-pointer select-none text-gray-500 hover:text-gray-800" : "text-gray-400",
-                            active && "text-blue-600",
+                            c.sortable ? "cursor-pointer select-none text-gray-500 hover:text-gray-900" : "text-gray-400",
+                            active && "text-gray-900",
                           )}
                         >
                           <span className={cx("inline-flex items-center gap-1", c.align === "right" && "flex-row-reverse")}>
@@ -683,13 +713,13 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
           </div>
 
           {/* ------------------------------------------------------ pagination */}
-          <div className="flex h-11 shrink-0 items-center gap-3 border-t border-gray-200 bg-white px-4">
+          <div className="flex h-12 shrink-0 items-center gap-3 border-t border-gray-100 px-4">
             <label className="flex items-center gap-1.5 text-[11.5px] text-gray-400">
               Rows
               <select
                 value={qy.pageSize}
                 onChange={(e) => patch({ pageSize: +e.target.value })}
-                className="rounded-md border border-gray-200 bg-white px-1.5 py-0.5 text-[11.5px] font-semibold text-gray-700 outline-none focus:border-blue-400"
+                className="rounded-full border border-gray-100 bg-white px-2 py-0.5 text-[11.5px] font-semibold text-gray-700 outline-none focus:border-gray-300"
               >
                 {[25, 50, 100].map((n) => (
                   <option key={n} value={n}>{n}</option>
@@ -704,7 +734,7 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
               <button
                 onClick={() => patch({ page: qy.page - 1 })}
                 disabled={qy.page <= 1}
-                className="grid h-7 w-7 place-items-center rounded-lg border border-gray-200 bg-white text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-35"
+                className="grid h-8 w-8 place-items-center rounded-full border border-gray-100 bg-white text-gray-500 transition-all hover:border-gray-200 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <Ic d={I.chevL} s={13} />
               </button>
@@ -714,7 +744,7 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
               <button
                 onClick={() => patch({ page: qy.page + 1 })}
                 disabled={qy.page >= pages}
-                className="grid h-7 w-7 place-items-center rounded-lg border border-gray-200 bg-white text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-35"
+                className="grid h-8 w-8 place-items-center rounded-full border border-gray-100 bg-white text-gray-500 transition-all hover:border-gray-200 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <Ic d={I.chevR} s={13} />
               </button>
