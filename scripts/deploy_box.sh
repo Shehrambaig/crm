@@ -55,7 +55,10 @@ ssh -i "$KEY" -o ConnectTimeout=15 "$HOST" '
   echo "error lines since restart: $ERRS"
 '
 
-echo "==> external health check"
-curl -sS https://crm.360homeoffers.com/health
-echo
+echo "==> external health check (retries while startup finishes)"
+for i in 1 2 3 4 5 6; do
+  if curl -sf https://crm.360homeoffers.com/health; then echo; break; fi
+  [ "$i" = 6 ] && { echo "STILL UNHEALTHY after 30s"; exit 1; }
+  sleep 5
+done
 echo "==> DONE"
