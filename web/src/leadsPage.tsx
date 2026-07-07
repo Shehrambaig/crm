@@ -53,24 +53,6 @@ const fmtDay = (iso?: string | null) => {
 const BUCKET_LABEL: Record<string, string> = { past_due: "Past due", today: "Today", future: "Upcoming", none: "Unscheduled" };
 const BUCKET_DOT: Record<string, string> = { past_due: "bg-red-500", today: "bg-amber-400", future: "bg-blue-400", none: "bg-gray-300" };
 
-/* Avatar-forward rows (RonDesignLab reference): every seller leads with a face.
- * No photos in the lead universe, so: deterministic pastel monograms — same
- * lead always gets the same tint, and a page of rows reads like the reference's
- * avatar stacks rather than a wall of text. */
-const TINTS = [
-  "bg-violet-100 text-violet-700",
-  "bg-sky-100 text-sky-700",
-  "bg-amber-100 text-amber-700",
-  "bg-rose-100 text-rose-700",
-  "bg-emerald-100 text-emerald-700",
-  "bg-indigo-100 text-indigo-700",
-] as const;
-const tintFor = (s: string) => TINTS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % TINTS.length];
-const monogram = (name: string) => {
-  const w = name.trim().split(/\s+/).filter(Boolean);
-  return ((w[0]?.[0] ?? "") + (w[1]?.[0] ?? "")).toUpperCase() || "#";
-};
-
 /* Frosted material system, ported from the perfect-pixels reference:
  * PANEL — the big translucent container the whole page nests inside;
  * CARD  — near-opaque inner surfaces (rail, table) floating within it. */
@@ -324,14 +306,9 @@ function Row(props: {
           <Ic d={I.check} s={10} sw={3} />
         </span>
       </td>
-      <td className="py-[7px] pr-3">
-        <span className="flex items-center gap-2.5">
-          <span className={cx("grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full text-[10px] font-bold", tintFor(name))}>
-            {monogram(name)}
-          </span>
-          <span className="min-w-0 truncate text-[12.5px] font-semibold text-gray-900 underline-offset-2 group-hover:underline group-hover:decoration-gray-300">
-            {name}
-          </span>
+      <td className="py-[9px] pr-3">
+        <span className="block truncate text-[12.5px] font-semibold text-gray-900 underline-offset-2 group-hover:underline group-hover:decoration-gray-300">
+          {name}
         </span>
       </td>
       <td className="max-w-0 truncate pr-3 text-[12px] text-gray-500">{l.property_address?.formatted || "—"}</td>

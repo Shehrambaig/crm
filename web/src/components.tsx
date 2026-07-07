@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import { ArrowUpRight, Sparkle } from "@phosphor-icons/react";
+import { AgentAvatar } from "./avatar";
 import logo360 from "./assets/360-logo.webp";
 import type { CrmNotification } from "./api";
 import {
@@ -55,7 +56,7 @@ export function TopNav(props: {
   onOpenCoach: () => void;
   tab: Tab;
   onTab: (t: Tab) => void;
-  user: { name: string; avatar?: string | null; isManager: boolean };
+  user: { name: string; email?: string | null; avatar?: string | null; isManager: boolean };
   onLogout: () => void;
   reminders: number;
   notifications: number;
@@ -128,13 +129,12 @@ export function TopNav(props: {
         </button>
 
         <div className="flex items-center gap-2.5">
-          {props.user.avatar ? (
-            <img src={props.user.avatar} alt="" className="h-10 w-10 rounded-full border-2 border-white shadow-[0_1px_2px_rgba(16,24,40,0.05)]" />
-          ) : (
-            <div className="grid h-10 w-10 place-items-center rounded-full border-2 border-white bg-white/80 text-[13px] font-bold text-gray-600 shadow-[0_1px_2px_rgba(16,24,40,0.05)]">
-              {props.user.name[0]?.toUpperCase()}
-            </div>
-          )}
+          <AgentAvatar
+            email={props.user.email}
+            name={props.user.name}
+            size={40}
+            className="border-2 border-white shadow-[0_1px_2px_rgba(16,24,40,0.05)]"
+          />
           <div className="leading-tight">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-700">
               {props.user.name}

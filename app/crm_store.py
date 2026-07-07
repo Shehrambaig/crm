@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS crm.team_members (
 );
 CREATE INDEX IF NOT EXISTS crm_team_members_dept_idx ON crm.team_members(department);
 CREATE INDEX IF NOT EXISTS crm_team_members_user_idx ON crm.team_members(podio_user_id);
+-- Profile photos pulled from Podio contact profiles (scripts/pull_avatars.py);
+-- served by GET /api/team/avatar/{email} so the browser never needs Podio auth.
+ALTER TABLE crm.team_members ADD COLUMN IF NOT EXISTS avatar bytea;
+ALTER TABLE crm.team_members ADD COLUMN IF NOT EXISTS avatar_mime text;
 
 CREATE TABLE IF NOT EXISTS crm.webhook_events (
     id           bigserial PRIMARY KEY,

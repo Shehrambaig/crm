@@ -18,7 +18,7 @@ scp -i "$KEY" -o ConnectTimeout=15 \
   "$HOST:/home/ubuntu/crm/app/"
 ssh -i "$KEY" -o ConnectTimeout=15 "$HOST" 'mkdir -p /home/ubuntu/crm/scripts'
 scp -i "$KEY" -o ConnectTimeout=15 \
-  "$DIR"/scripts/add_ring_user.py "$HOST:/home/ubuntu/crm/scripts/"
+  "$DIR"/scripts/add_ring_user.py "$DIR"/scripts/pull_avatars.py "$HOST:/home/ubuntu/crm/scripts/"
 
 echo "==> building + shipping frontend"
 (cd "$DIR/web" && npm run build >/dev/null 2>&1)

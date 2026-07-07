@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AgentAvatar } from "./avatar";
 import {
   fetchChat,
   postChat,
@@ -16,19 +17,6 @@ import {
 
 const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(" ");
 
-const TINTS = [
-  "bg-violet-100 text-violet-700",
-  "bg-sky-100 text-sky-700",
-  "bg-amber-100 text-amber-700",
-  "bg-rose-100 text-rose-700",
-  "bg-emerald-100 text-emerald-700",
-  "bg-indigo-100 text-indigo-700",
-] as const;
-const tintFor = (s: string) => TINTS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % TINTS.length];
-const monogram = (name: string) => {
-  const w = name.trim().split(/\s+/).filter(Boolean);
-  return ((w[0]?.[0] ?? "") + (w[1]?.[0] ?? "")).toUpperCase() || "?";
-};
 
 const timeLabel = (iso: string) => {
   const d = new Date(iso);
@@ -210,9 +198,7 @@ export function ChatRail(props: {
                 {compact ? (
                   <span className="w-7 shrink-0" />
                 ) : (
-                  <span className={cx("grid h-7 w-7 shrink-0 place-items-center rounded-full text-[10px] font-bold", tintFor(name))}>
-                    {monogram(name)}
-                  </span>
+                  <AgentAvatar email={m.author_email} name={name} size={28} textClass="text-[10px]" />
                 )}
                 <div className="min-w-0 flex-1">
                   {!compact && (
@@ -242,9 +228,7 @@ export function ChatRail(props: {
                   onClick={() => pick(s.name)}
                   className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-gray-50"
                 >
-                  <span className={cx("grid h-6 w-6 place-items-center rounded-full text-[9px] font-bold", tintFor(s.name))}>
-                    {monogram(s.name)}
-                  </span>
+                  <AgentAvatar email={s.email} name={s.name} size={24} textClass="text-[9px]" />
                   <span className="text-[12px] font-semibold text-gray-800">{s.name}</span>
                 </button>
               ))}

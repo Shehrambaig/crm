@@ -945,7 +945,7 @@ function AppInner({ user }: { user: User }) {
         onOpenCoach={() => setCoachOpen(true)}
         tab={tab}
         onTab={setTab}
-        user={{ name: user.name, avatar: user.avatar, isManager: user.is_manager }}
+        user={{ name: user.name, email: user.email, avatar: user.avatar, isManager: user.is_manager }}
         onLogout={() => logout().then(() => location.reload())}
         reminders={reminders.length}
         notifications={notifUnread}

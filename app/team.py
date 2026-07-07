@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Cookie, HTTPException
+from fastapi import APIRouter, Cookie, HTTPException, Response
 from pydantic import BaseModel
 
 from app import auth, presence, tasks
@@ -83,6 +83,26 @@ async def team_presence(crm_session: str | None = Cookie(default=None)) -> dict:
             agents.append(a)
     agents.sort(key=lambda a: (not a["online"], a["name"].lower()))
     return {"agents": agents}
+
+
+@router.get("/api/team/avatar/{email}")
+async def team_avatar(email: str, crm_session: str | None = Cookie(default=None)) -> Response:
+    """A teammate's profile photo (Podio, cached in crm.team_members by
+    scripts/pull_avatars.py). 404 → the UI falls back to the monogram."""
+    _user(crm_session)
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT avatar, avatar_mime FROM crm.team_members "
+            "WHERE lower(email) = lower($1) AND avatar IS NOT NULL LIMIT 1",
+            email,
+        )
+    if not row:
+        raise HTTPException(404, "no avatar")
+    return Response(
+        content=bytes(row["avatar"]),
+        media_type=row["avatar_mime"] or "image/png",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
 
 
 # ------------------------------------------------------------------- metrics --

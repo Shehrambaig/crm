@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { AgentAvatar } from "./avatar";
 import {
   fetchTeamMetrics,
   fetchTeamPresence,
@@ -19,19 +20,6 @@ const CARD = "rounded-[28px] bg-white/85 shadow-[0_10px_30px_-15px_rgba(30,40,80
 
 const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(" ");
 
-const TINTS = [
-  "bg-violet-100 text-violet-700",
-  "bg-sky-100 text-sky-700",
-  "bg-amber-100 text-amber-700",
-  "bg-rose-100 text-rose-700",
-  "bg-emerald-100 text-emerald-700",
-  "bg-indigo-100 text-indigo-700",
-] as const;
-const tintFor = (s: string) => TINTS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % TINTS.length];
-const monogram = (name: string) => {
-  const w = name.trim().split(/\s+/).filter(Boolean);
-  return ((w[0]?.[0] ?? "") + (w[1]?.[0] ?? "")).toUpperCase() || "?";
-};
 
 const STATUS_META: Record<string, { dot: string; pill: string; label: string }> = {
   "Available": { dot: "bg-emerald-500", pill: "bg-emerald-50 text-emerald-700", label: "Available" },
@@ -175,9 +163,7 @@ export function TeamDashboard(props: {
               >
                 <div className="flex items-center gap-2.5">
                   <span className="relative">
-                    <span className={cx("grid h-10 w-10 place-items-center rounded-full text-[13px] font-bold", tintFor(a.name))}>
-                      {monogram(a.name)}
-                    </span>
+                    <AgentAvatar email={a.email} name={a.name} size={40} />
                     <span
                       className={cx(
                         "absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-white",
@@ -254,9 +240,7 @@ export function TeamDashboard(props: {
                 >
                   {i + 1}
                 </span>
-                <span className={cx("grid h-8 w-8 shrink-0 place-items-center rounded-full text-[11px] font-bold", tintFor(a.name))}>
-                  {monogram(a.name)}
-                </span>
+                <AgentAvatar email={a.email} name={a.name} size={32} textClass="text-[11px]" />
                 <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-gray-900">{a.name}</span>
                 <span className="w-16 text-right text-[12px] tabular-nums text-gray-600"><b className="text-gray-900">{m!.dials}</b> dials</span>
                 <span className="w-20 text-right text-[12px] tabular-nums text-gray-600"><b className="text-gray-900">{m!.connects}</b> conn</span>
