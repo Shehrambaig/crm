@@ -194,6 +194,43 @@ export function CoachStack({ cards, onOpenFullCoach }: { cards: CoachCardData[];
   );
 }
 
+/* ---------------- rep-facing coach on/off switch (persisted per rep) ---------------- */
+
+const COACH_PREF_KEY = "crm.coach.enabled";
+
+/** The rep's coach preference. Persisted across calls/sessions; default ON. Feed it into
+ * `useCoach`'s `active` — flipping it mid-call tears down / restarts the transcription +
+ * coach socket cleanly (the remote stream resolves immediately on an already-live call). */
+export function useCoachEnabled(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(() => localStorage.getItem(COACH_PREF_KEY) !== "off");
+  const set = (v: boolean) => {
+    try {
+      localStorage.setItem(COACH_PREF_KEY, v ? "on" : "off");
+    } catch {
+      /* private mode — preference just won't stick */
+    }
+    setOn(v);
+  };
+  return [on, set];
+}
+
+/** Small pill that enables/disables the live NEPQ coach — render it with the in-call
+ * controls so it's available the moment the call connects. */
+export function CoachToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      onClick={() => onChange(!on)}
+      title={on ? "NEPQ coach is listening — click to turn off" : "NEPQ coach is off — click to resume live coaching"}
+      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+        on ? "bg-violet-50 text-violet-700 hover:bg-violet-100" : "bg-gray-100 text-gray-500 hover:bg-gray-200"
+      }`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${on ? "pulse-ring bg-violet-600 text-violet-600" : "bg-gray-400"}`} />
+      Coach {on ? "on" : "off"}
+    </button>
+  );
+}
+
 /* ---------------- live coach source (backend WS + seller transcription) ---------------- */
 // The seller profile the backend coach grounds its cards in (kept to what our projection has).
 function leadProfile(lead?: Lead | null): Record<string, string> {
@@ -338,8 +375,10 @@ export function useCoach({ active, lead }: { active: boolean; lead?: Lead | null
           onPartial: (text) => {
             if (specTimer) clearTimeout(specTimer);
             const t = text.trim();
-            if (t.split(/\s+/).length < 4 || t === lastSpec) return; // too short / already sent
-            specTimer = setTimeout(() => { lastSpec = t; send(t, true); }, 350);
+            if (t.split(/\s+/).length < 3 || t === lastSpec) return; // too short / already sent
+            // 200ms of partial stability ≈ the seller pausing — fire the provisional
+            // turn now; the server dedups/preempts so a wrong guess costs nothing extra.
+            specTimer = setTimeout(() => { lastSpec = t; send(t, true); }, 200);
           },
           onError: (e) => console.warn("[coach] transcript error", e),
         });

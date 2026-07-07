@@ -29,12 +29,29 @@ export interface EndedCall {
   to: string;
   name?: string;
 }
+export interface CallTarget {
+  to: string;
+  name?: string;
+  podioItemId?: number;
+  /** true for the power-dialer conference leg (a parked session, not a direct lead call). */
+  pd?: boolean;
+}
+/** An inbound call ringing THIS browser (simul-ring leg), awaiting answer/decline. */
+export interface IncomingInfo {
+  /** caller's number (E.164). */
+  from: string;
+  /** which of our Twilio numbers they dialed. */
+  to: string;
+}
 export interface DialerState {
   status: DialerStatus;
   error: string | null;
   muted: boolean;
   /** E.164 of the number currently being called, if any. */
   active: string | null;
+  /** Who the current call is to — grounds the live coach in the right lead (the
+   * Manual Dialer can call someone other than the selected Desk lead). */
+  callTarget: CallTarget | null;
   /** smrtPhone outbound disposition options (from config), for the post-call notes card. */
   statuses: CallStatusOption[];
   /** the call that just ended and is awaiting notes/disposition, if any. */
@@ -45,6 +62,8 @@ export interface DialerState {
   callerIds: Record<string, string | null>;
   /** The selected outbound caller ID (which owned number outbound calls show as). */
   callerId: string | null;
+  /** Inbound call ringing this browser, if any — drives the answer/decline banner. */
+  incoming: IncomingInfo | null;
 }
 
 let state: DialerState = {
@@ -52,11 +71,13 @@ let state: DialerState = {
   error: null,
   muted: false,
   active: null,
+  callTarget: null,
   statuses: [],
   lastCall: null,
   voicemailDetected: false,
   callerIds: {},
   callerId: null,
+  incoming: null,
 };
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
@@ -108,6 +129,68 @@ export function setCallerId(id: string) {
 let device: Device | null = null;
 let currentCall: Call | null = null;
 let registerPromise: Promise<Device> | null = null;
+// The inbound Call ringing this browser (not yet accepted) — see handleIncoming().
+let incomingCall: Call | null = null;
+
+// --- inbound calls (the server simul-rings every agent's Device; first accept wins) ---
+
+function handleIncoming(call: Call) {
+  const p = call.parameters as Record<string, string> | undefined;
+  const from = p?.From || "unknown";
+  // Busy (on a call, or already ringing): reject OUR leg only — the other agents'
+  // legs keep ringing, and if everyone passes the caller falls through to voicemail.
+  if (currentCall || incomingCall) {
+    console.log(`[dialer] incoming from ${from} rejected — this browser is busy`);
+    try {
+      call.reject();
+    } catch {
+      /* already gone */
+    }
+    return;
+  }
+  console.log(`[dialer] incoming call from ${from}`);
+  incomingCall = call;
+  // Caller hung up, or another agent answered first (Twilio cancels the losing legs).
+  const clear = (label: string) => () => {
+    if (incomingCall === call) {
+      console.log(`[dialer] incoming from ${from} ${label}`);
+      incomingCall = null;
+      set({ incoming: null });
+    }
+  };
+  call.on("cancel", clear("cancelled (caller hung up or another agent answered)"));
+  call.on("disconnect", clear("disconnected"));
+  call.on("error", clear("errored"));
+  set({ incoming: { from, to: p?.To || "" } });
+}
+
+/** Answer the ringing inbound call. `meta` grounds the in-call UI + live coach in the
+ *  matched lead (from the caller-ID lookup) — pass what you have, empty is fine. */
+export function acceptIncoming(meta: { name?: string; podioItemId?: number } = {}) {
+  const call = incomingCall;
+  if (!call) return;
+  incomingCall = null;
+  // Inbound is a live human — never run the outbound answering-machine detector
+  // (a stale PD arming would otherwise VM-drop into a real conversation).
+  vmDetectArmed = false;
+  armedVmClipUrl = null;
+  set({ incoming: null });
+  const from = (call.parameters as Record<string, string> | undefined)?.From || "unknown";
+  wireCall(call, from, meta); // listeners first, so accept() lands in the wired state
+  call.accept();
+}
+
+/** Decline the ringing inbound call (this browser's leg only — others keep ringing). */
+export function rejectIncoming() {
+  const call = incomingCall;
+  incomingCall = null;
+  set({ incoming: null });
+  try {
+    call?.reject();
+  } catch {
+    /* already gone */
+  }
+}
 
 // Live voicemail detection (AssemblyAI). Armed only when there are VM clips to drop.
 let vmDetectArmed = false;
@@ -215,41 +298,24 @@ function stopVmDetect() {
   }
 }
 
-/** Lazily create + register the Twilio Device (idempotent). The first call triggers
- *  the browser's mic-permission prompt, so it must run from a user gesture. */
+/** Lazily create + register the Twilio Device (idempotent). Registration itself is
+ *  prompt-free (safe at app mount, which arms inbound ringing); the mic-permission
+ *  prompt comes when a call actually starts — connect() or accept(), both user
+ *  gestures (the Call / Answer buttons). */
 async function ensureDevice(): Promise<Device> {
   if (device && (device.state === Device.State.Registered || device.state === Device.State.Registering)) {
     return device;
   }
   if (registerPromise) return registerPromise;
   registerPromise = (async () => {
-    set({ status: "initializing", error: null });
-    const cfg = await fetchDialerConfig();
-    if (cfg.outbound_statuses?.length) set({ statuses: cfg.outbound_statuses });
-    if (!callerIdsLoaded) {
-      callerIdsLoaded = true;
-      applyCallerIds((cfg.caller_ids ?? {}) as Record<string, string | null>, cfg.caller_id);
+    try {
+      return await createAndRegister();
+    } catch (e) {
+      // Don't wedge at "initializing" — matters for the silent auto-register at app
+      // start (inbound arming), where a Twilio-not-configured box must stay quiet.
+      set({ status: "offline" });
+      throw e;
     }
-    if (!cfg.twilio_token) throw new Error("server returned no Twilio token");
-    const d = new Device(cfg.twilio_token, {
-      logLevel: "error",
-      // opus for quality, pcmu fallback — matches the extension's setup
-      codecPreferences: ["opus", "pcmu"] as unknown as Call.Codec[],
-    });
-    d.on("registered", () => set({ status: "ready", error: null }));
-    d.on("unregistered", () => set({ status: "offline" }));
-    d.on("error", (e: { message?: string }) => set({ status: "error", error: e?.message || "device error" }));
-    d.on("tokenWillExpire", async () => {
-      try {
-        const c = await fetchDialerConfig();
-        if (c.twilio_token) d.updateToken(c.twilio_token);
-      } catch {
-        /* a failed refresh surfaces as a device error on next use */
-      }
-    });
-    await d.register();
-    device = d;
-    return d;
   })();
   try {
     return await registerPromise;
@@ -258,19 +324,52 @@ async function ensureDevice(): Promise<Device> {
   }
 }
 
-/** Warm up the Device ahead of dialing (optional; also fine to let placeCall do it). */
+async function createAndRegister(): Promise<Device> {
+  set({ status: "initializing", error: null });
+  const cfg = await fetchDialerConfig();
+  if (cfg.outbound_statuses?.length) set({ statuses: cfg.outbound_statuses });
+  if (!callerIdsLoaded) {
+    callerIdsLoaded = true;
+    applyCallerIds((cfg.caller_ids ?? {}) as Record<string, string | null>, cfg.caller_id);
+  }
+  if (!cfg.twilio_token) throw new Error("server returned no Twilio token");
+  const d = new Device(cfg.twilio_token, {
+    logLevel: "error",
+    // opus for quality, pcmu fallback — matches the extension's setup
+    codecPreferences: ["opus", "pcmu"] as unknown as Call.Codec[],
+  });
+  d.on("registered", () => set({ status: "ready", error: null }));
+  d.on("unregistered", () => set({ status: "offline" }));
+  d.on("incoming", handleIncoming); // inbound simul-ring leg → answer/decline banner
+  d.on("error", (e: { message?: string }) => set({ status: "error", error: e?.message || "device error" }));
+  d.on("tokenWillExpire", async () => {
+    try {
+      const c = await fetchDialerConfig();
+      if (c.twilio_token) d.updateToken(c.twilio_token);
+    } catch {
+      /* a failed refresh surfaces as a device error on next use */
+    }
+  });
+  await d.register();
+  device = d;
+  return d;
+}
+
+/** Warm up the Device ahead of dialing — and REQUIRED for inbound: only a registered
+ *  Device can receive the simul-ring leg, so App calls this once on mount. */
 export async function initDialer(): Promise<void> {
   await ensureDevice();
 }
 
-function wireCall(call: Call, to: string, name?: string) {
+function wireCall(call: Call, to: string, meta: { name?: string; podioItemId?: number; pd?: boolean } = {}) {
+  const name = meta.name;
   currentCall = call;
   lastCallVmDropped = false; // reset per call
   lastCallHadSpeech = false;
   lastCallDurationMs = 0;
   const t0 = Date.now();
   const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
-  set({ status: "connecting", active: to, error: null });
+  set({ status: "connecting", active: to, callTarget: { to, ...meta }, error: null });
   call.on("ringing", () => {
     console.log(`[dialer] ringing (${secs()}s)`);
     set({ status: "ringing" });
@@ -292,6 +391,7 @@ function wireCall(call: Call, to: string, name?: string) {
     set({
       status: device ? "ready" : "offline",
       active: null,
+      callTarget: null,
       muted: false,
       voicemailDetected: false,
       lastCall: { sid: p?.CallSid, to, name },
@@ -309,6 +409,7 @@ function wireCall(call: Call, to: string, name?: string) {
       status: "error",
       error: e?.message || "call error",
       active: null,
+      callTarget: null,
       voicemailDetected: false,
       lastCall: { sid: p?.CallSid, to, name },
     });
@@ -331,7 +432,7 @@ export async function placeCall(
   const params: Record<string, string> = {};
   for (const [k, v] of Object.entries(res.params)) if (v != null) params[k] = String(v);
   const call = await d.connect({ params });
-  wireCall(call, to, opts.name);
+  wireCall(call, to, { name: opts.name, podioItemId: opts.podioItemId });
   return call;
 }
 
@@ -351,7 +452,7 @@ export function hangup() {
   currentCall?.disconnect();
   device?.disconnectAll();
   currentCall = null;
-  set({ status: device ? "ready" : "offline", active: null, muted: false, voicemailDetected: false });
+  set({ status: device ? "ready" : "offline", active: null, callTarget: null, muted: false, voicemailDetected: false });
   if (sid) postDialerHangup(sid).catch(() => {});
 }
 
@@ -453,7 +554,7 @@ export async function transfer(
 export async function connectPdSession(sessionId: string, params: Record<string, string>): Promise<Call> {
   const d = await ensureDevice();
   const call = await d.connect({ params });
-  wireCall(call, "power dialer", `Session ${sessionId}`);
+  wireCall(call, "power dialer", { name: `Session ${sessionId}`, pd: true });
   return call;
 }
 
@@ -500,5 +601,16 @@ export function useDialer() {
       listeners.delete(l);
     };
   }, []);
-  return { ...state, placeCall, hangup, toggleMute, initDialer, clearLastCall, transfer, dropVoicemail };
+  return {
+    ...state,
+    placeCall,
+    hangup,
+    toggleMute,
+    initDialer,
+    clearLastCall,
+    transfer,
+    dropVoicemail,
+    acceptIncoming,
+    rejectIncoming,
+  };
 }

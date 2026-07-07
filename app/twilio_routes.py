@@ -450,18 +450,25 @@ async def hooks_inbound(request: Request) -> Response:
             ring_secs = int(cfg.get("inbound_ring_secs") or ring_secs)
             ring_numbers = str(cfg.get("inbound_ring_numbers") or "")
             record = bool(cfg.get("record_calls"))
-            # every team member rings unless they opted out on the admin Users page
+            # every team member rings unless they opted out on the admin Users page;
+            # agent_phone_prefs rows with inbound_ring on ring too, so people outside
+            # the Podio roster (added via PUT /api/admin/users/{email}) are reachable
             rows = await conn.fetch(
                 """
                 SELECT tm.email FROM crm.team_members tm
                 LEFT JOIN crm.agent_phone_prefs p ON lower(p.email) = lower(tm.email)
                 WHERE tm.email IS NOT NULL AND tm.email <> ''
                   AND COALESCE(p.inbound_ring, true)
+                UNION
+                SELECT p.email FROM crm.agent_phone_prefs p
+                WHERE p.inbound_ring AND p.email IS NOT NULL AND p.email <> ''
                 """
             )
+        seen: set[str] = set()
         for r in rows:
             ident = tw.identity_for_email(r["email"])
-            if ident:
+            if ident and ident not in seen:  # both sources can name the same person
+                seen.add(ident)
                 targets.append({"client": ident})
     except Exception:  # noqa: BLE001
         pass

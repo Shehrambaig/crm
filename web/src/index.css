@@ -63,4 +63,37 @@
     0% { transform: scale(0.75); opacity: 0.8; }
     80%, 100% { transform: scale(2); opacity: 0; }
   }
+  /* incoming-call Answer button: expanding halo rings (iOS-style) */
+  .call-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    border: 2px solid rgb(16 185 129); /* emerald-500 */
+    animation: call-ring 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+    pointer-events: none;
+  }
+  .call-ring--late {
+    animation-delay: 0.55s;
+  }
+  @keyframes call-ring {
+    0% { transform: scale(1); opacity: 0.55; }
+    70%, 100% { transform: scale(1.85); opacity: 0; }
+  }
+  /* incoming-call Answer icon: gentle telephone wiggle */
+  .call-wiggle {
+    animation: call-wiggle 2.2s ease-in-out infinite;
+    transform-origin: 50% 55%;
+  }
+  @keyframes call-wiggle {
+    0%, 55%, 100% { transform: rotate(0deg); }
+    60% { transform: rotate(-14deg); }
+    66% { transform: rotate(11deg); }
+    72% { transform: rotate(-8deg); }
+    78% { transform: rotate(5deg); }
+    84% { transform: rotate(0deg); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .call-ring, .call-wiggle { animation: none; }
+    .call-ring { opacity: 0; }
+  }
 }

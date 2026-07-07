@@ -95,18 +95,21 @@ def identity_for(user: dict | None) -> str:
     """Stable Twilio Client identity for a CRM user — EMAIL local part first (must
     match identity_for_email(), which inbound routing derives from crm.team_members;
     keying on employee_id here would mean a registered agent never rings), falling
-    back to employee_id for JWTs without an email."""
+    back to employee_id for JWTs without an email. Lowercased: Twilio identities are
+    case-sensitive, and the registration side (employees.email via the JWT) and the
+    inbound-dial side (team_members.email) don't agree on case."""
     user = user or {}
     raw = str(user.get("email") or "").split("@")[0] or str(user.get("employee_id") or "")
-    slug = re.sub(r"[^A-Za-z0-9_]", "_", raw).strip("_")
+    slug = re.sub(r"[^A-Za-z0-9_]", "_", raw.lower()).strip("_")
     return f"agent_{slug}" if slug else "crm_agent"
 
 
 def identity_for_email(email: str | None) -> str | None:
     """team_members rows carry no employee_id — derive the email-based identity
-    (matches identity_for() for users whose JWT lacks employee_id)."""
+    (matches identity_for() for users whose JWT lacks employee_id). Lowercased for
+    the same case-sensitivity reason as identity_for()."""
     local = (email or "").split("@")[0]
-    slug = re.sub(r"[^A-Za-z0-9_]", "_", local).strip("_")
+    slug = re.sub(r"[^A-Za-z0-9_]", "_", local.lower()).strip("_")
     return f"agent_{slug}" if slug else None
 
 

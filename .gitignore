@@ -25,6 +25,10 @@ web/dist/
 .idea/
 .DS_Store
 
-# Scratch screenshots & Office temp files
+# Scratch screenshots & Office temp files (root-level verification shots)
 /img*.png
+/*.png
 ~$*.docx
+
+# Playwright MCP session artifacts
+.playwright-mcp/

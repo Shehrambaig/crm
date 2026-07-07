@@ -42,9 +42,12 @@ export async function detectVoicemail(
 ): Promise<() => void> {
   const token = await fetchTranscribeToken();
   if (!token) throw new Error("no AssemblyAI streaming token");
+  // Universal-3.5 Pro (flagship; multilingual) steered to English-only — same model +
+  // language_codes rationale as transcript.ts. Greeting detection needs no domain prompt.
   const url =
     `wss://streaming.assemblyai.com/v3/ws?sample_rate=16000&encoding=pcm_s16le` +
-    `&speech_model=universal-streaming-english&token=${encodeURIComponent(token)}`;
+    `&speech_model=universal-3-5-pro&language_codes=${encodeURIComponent('["en"]')}` +
+    `&token=${encodeURIComponent(token)}`;
   const ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
 

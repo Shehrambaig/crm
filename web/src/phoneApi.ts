@@ -55,6 +55,7 @@ export interface PhoneSettings {
   inbound_vm_greeting: string;
   monitor_enabled: boolean;
   sms_stop_footer: boolean;
+  coach_model: string;
 }
 
 export const fetchPhoneSettings = () =>

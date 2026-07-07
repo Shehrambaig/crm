@@ -7,6 +7,9 @@ import {
   fetchReminders,
   fetchStrategies,
   fetchAgents,
+  fetchNotifications,
+  fetchTask,
+  markNotificationsRead,
   fetchVmRecordings,
   vmAudioUrl,
   postTemplateSms,
@@ -16,6 +19,7 @@ import {
   type Agent,
   type VmRecording,
   type Bucket,
+  type CrmNotification,
   type Lead,
   type Reminder,
   type StreamEvent,
@@ -44,7 +48,7 @@ import {
   PassoffPopup,
 } from "./components";
 import { CommandPalette } from "./palette";
-import { CoachStack, useCoach } from "./coach";
+import { CoachStack, CoachToggle, useCoach, useCoachEnabled } from "./coach";
 import { LiveCoachPanel } from "./coachPanel";
 import { CoachPreview, PlaylistPreview } from "./coachPreview";
 import { PlaylistView, type PlaylistRun } from "./playlist";
@@ -64,7 +68,9 @@ import {
   armVoicemailDetection,
   setArmedVmClip,
   getLastCallOutcome,
+  initDialer,
 } from "./dialer";
+import { IncomingCallBanner, IncomingCallPreview } from "./incomingCall";
 import { BUCKETS, ASC_SORT_KEYS, sortLeads, type Disposition, type LeadSort, type SortKey } from "./lib";
 
 export default function App() {
@@ -87,6 +93,10 @@ export default function App() {
   // DEV-ONLY: preview the live-call coach surfaces without a real Twilio call.
   if (import.meta.env.DEV && params.has("coachui")) {
     return <CoachPreview which={params.get("coachui") === "stack" ? "stack" : "panel"} />;
+  }
+  // DEV-ONLY: preview the incoming-call banner without a real inbound call.
+  if (import.meta.env.DEV && params.has("ringui")) {
+    return <IncomingCallPreview />;
   }
   if (import.meta.env.DEV && params.has("playlistui")) {
     return <PlaylistPreview run={params.get("playlistui") === "run"} />;
@@ -163,11 +173,25 @@ function cancelableSleep(ms: number, ctl: { cancelled: boolean }) {
 
 function AppInner({ user }: { user: User }) {
   const [passoff, setPassoff] = useState<StreamEvent | null>(null);
+  const [notifs, setNotifs] = useState<CrmNotification[]>([]);
+  const [notifUnread, setNotifUnread] = useState(0);
   const handleStream = useCallback(
     (e: StreamEvent) => {
       // pass-off popup fires only for the agent the lead was assigned to
       if (e.event === "passoff" && e.assignee && nameMatches(e.assignee, user.name)) {
         setPassoff(e);
+      }
+      // task/bell notifications land live for their recipient only
+      if (e.event === "notification" && e.user && nameMatches(e.user, user.name) && e.notification) {
+        const n = e.notification;
+        const p = n.payload || {};
+        setNotifs((ns) => [n, ...ns]);
+        setNotifUnread((c) => c + 1);
+        setNotice(
+          n.kind === "task_assigned"
+            ? `New task from ${p.from || "a manager"}: “${p.task_name}” (${p.lead_count} leads) — open the bell to start dialing`
+            : `${p.by || "An agent"} completed “${p.task_name}”`,
+        );
       }
     },
     [user.name],
@@ -194,6 +218,7 @@ function AppInner({ user }: { user: User }) {
   const [queueIdx, setQueueIdx] = useState(0);
   const [smsOpen, setSmsOpen] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false); // full-screen live coach panel
+  const [coachOn, setCoachOn] = useCoachEnabled(); // rep's coach on/off switch (persisted)
   // --- auto-dial strategy engine ---
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [autoPickId, setAutoPickId] = useState<number | null>(null); // strategy chosen in the bar
@@ -217,6 +242,12 @@ function AppInner({ user }: { user: User }) {
   useEffect(() => {
     refreshReminders();
   }, [refreshReminders]);
+  useEffect(() => {
+    fetchNotifications().then((d) => {
+      setNotifs(d.notifications);
+      setNotifUnread(d.unread);
+    });
+  }, []);
   const [tab, setTab] = useState<"desk" | "dialer" | "leads" | "reports" | "inbound" | "inbox" | "monitor" | "strategy" | "playlist" | "powerdialer">(() => {
     const h = typeof location !== "undefined" ? location.hash : "";
     return h === "#leads"
@@ -386,6 +417,13 @@ function AppInner({ user }: { user: User }) {
     if (active) setCallSince((s) => s || Date.now());
     else setXferMsg(null); // clear any transfer message once the call is over
   }, [dialer.status]);
+
+  // Register the Twilio Device at app start so INBOUND calls can reach this browser —
+  // the server simul-rings agents' Devices, and only a registered Device gets the leg.
+  // Quiet failure: on a box without Twilio configured the dialer just stays lazy.
+  useEffect(() => {
+    initDialer().catch(() => {});
+  }, []);
 
   // load transfer targets (teammates with a smrtPhone number) once
   useEffect(() => {
@@ -743,9 +781,47 @@ function AppInner({ user }: { user: User }) {
   // A queue handed over from the Leads Database ("Send to Power Dialer") — takes
   // precedence over the desk view until cleared by leaving the dialer tab.
   const [dialerQueue, setDialerQueue] = useState<Lead[] | null>(null);
+  // Strategy riding along with an assigned task (pre-seeds the PD board config).
+  const [taskStrategy, setTaskStrategy] = useState<Strategy | null>(null);
   useEffect(() => {
-    if (tab !== "powerdialer" && dialerQueue) setDialerQueue(null);
+    if (tab !== "powerdialer" && dialerQueue) {
+      setDialerQueue(null);
+      setTaskStrategy(null);
+    }
   }, [tab, dialerQueue]);
+
+  // Bell panel: opening it marks everything read server-side (badge clears);
+  // closing it drops the unread styling for the next open. The ref gates the
+  // close branch to real open→close transitions, so unread state survives mount.
+  const remWasOpen = useRef(false);
+  useEffect(() => {
+    if (remOpen) {
+      remWasOpen.current = true;
+      const ids = notifs.filter((n) => !n.read_at).map((n) => n.id);
+      if (ids.length) {
+        markNotificationsRead(ids);
+        setNotifUnread(0);
+      }
+    } else if (remWasOpen.current) {
+      remWasOpen.current = false;
+      setNotifs((ns) =>
+        ns.some((n) => !n.read_at) ? ns.map((n) => (n.read_at ? n : { ...n, read_at: new Date().toISOString() })) : ns,
+      );
+    }
+  }, [remOpen, notifs]);
+
+  // Assigned-task notification clicked → load its leads + strategy into the PD board.
+  const openTask = useCallback(async (taskId: number) => {
+    const t = await fetchTask(taskId);
+    if (!t?.leads?.length) {
+      setNotice("Couldn’t load that task — its leads may have been closed");
+      return;
+    }
+    setDialerQueue(t.leads);
+    setTaskStrategy(t.strategy ?? null);
+    setRemOpen(false);
+    setTab("powerdialer");
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -779,10 +855,27 @@ function AppInner({ user }: { user: User }) {
   const dm = deskMeta(desk);
   // Seconds into the current live call — drives the NEPQ coach card timeline.
   const callSecs = calling ? Math.max(0, Math.floor((now - callSince) / 1000)) : 0;
-  // During a Playlist run the run page hosts its own live coach, so keep the Desk coach
-  // (and its CoachStack overlay) dormant — otherwise both mount, opening two transcription
-  // streams and showing the same guidance twice.
-  const coachCards = useCoach({ active: calling && !playlistRun?.active, lead: selected, callSecs });
+  // Ground the coach in whoever the call is actually TO — the Manual Dialer can call
+  // someone other than the selected Desk lead, or a raw number with no lead at all.
+  const callTarget = dialer.callTarget;
+  const coachLead = useMemo<Lead | null>(() => {
+    if (!calling || !callTarget || callTarget.pd) return selected;
+    if (callTarget.podioItemId)
+      return (
+        leads.find((l) => l.podio_item_id === callTarget.podioItemId) ??
+        { podio_item_id: callTarget.podioItemId, full_name: callTarget.name, bucket: "none" }
+      );
+    return callTarget.name ? { podio_item_id: 0, full_name: callTarget.name, bucket: "none" } : null;
+  }, [calling, callTarget, leads, selected]);
+  // During a Playlist run the run page hosts its own live coach, and during a Power
+  // Dialer session the PD board does — keep the Desk coach (and its CoachStack overlay)
+  // dormant then, otherwise both mount, opening two transcription streams and showing
+  // the same guidance twice.
+  const coachCards = useCoach({
+    active: calling && !playlistRun?.active && !callTarget?.pd && coachOn,
+    lead: coachLead,
+    callSecs,
+  });
 
   // The /admin shell replaces the whole desk while open (its own nav + pages).
   if (adminOpen) {
@@ -803,7 +896,14 @@ function AppInner({ user }: { user: User }) {
         </div>
       );
     }
-    return <AdminApp user={user} onExit={() => (location.hash = "#desk")} />;
+    return (
+      <>
+        <AdminApp user={user} onExit={() => (location.hash = "#desk")} />
+        {/* Inbound calls still reach an admin working in #admin; answering bounces
+            back to the Desk, where the in-call controls + live coach live. */}
+        <IncomingCallBanner onAnswered={() => (location.hash = "#desk")} />
+      </>
+    );
   }
 
   return (
@@ -827,19 +927,29 @@ function AppInner({ user }: { user: User }) {
         user={{ name: user.name, avatar: user.avatar, isManager: user.is_manager }}
         onLogout={() => logout().then(() => location.reload())}
         reminders={reminders.length}
+        notifications={notifUnread}
         onReminders={() => setRemOpen((o) => !o)}
       />
       <RemindersPanel
         open={remOpen}
         reminders={reminders}
         hasMore={remHasMore}
+        notifications={notifs}
         onOpenLead={(id) => {
           openLead(id);
           setRemOpen(false);
         }}
+        onOpenTask={openTask}
         onClose={() => setRemOpen(false)}
       />
-      {dialerOpen && <ManualDialer onClose={() => setDialerOpen(false)} />}
+      {dialerOpen && (
+        <ManualDialer
+          onClose={() => setDialerOpen(false)}
+          coachCards={coachCards}
+          coachOn={coachOn}
+          onCoachToggle={setCoachOn}
+        />
+      )}
       {/* ALWAYS-ON kill bar: whenever any call is live (or the auto-dialer is running)
           this floats above every view, so the agent can end the call in ANY state —
           including mid-VM-drop — and stop the runner. No orphan dialing, ever. */}
@@ -894,7 +1004,7 @@ function AppInner({ user }: { user: User }) {
       ) : tab === "powerdialer" ? (
         <div className="scroll min-h-0 flex-1 overflow-y-auto">
           {/* board playlist = Leads-Database handoff, else desk picks, else the whole view */}
-          <PowerDialerBoard leads={dialerQueue ?? playlistLeads} />
+          <PowerDialerBoard leads={dialerQueue ?? playlistLeads} strategy={taskStrategy} />
         </div>
       ) : tab === "strategy" ? (
         <StrategyManager />
@@ -1009,6 +1119,9 @@ function AppInner({ user }: { user: User }) {
                 : "In-browser call (Twilio) · this tab handles the audio"}
             </div>
           </div>
+          {dialer.status === "oncall" && !playlistRun?.active && (
+            <CoachToggle on={coachOn} onChange={setCoachOn} />
+          )}
           {dialer.status === "oncall" && (
             <VmDropButton recordings={vmRecordings} onDrop={handleDropVm} />
           )}
@@ -1040,9 +1153,15 @@ function AppInner({ user }: { user: User }) {
           </button>
         </div>
       )}
-      {calling && !playlistRun?.active && <CoachStack cards={coachCards} onOpenFullCoach={() => setCoachOpen(true)} />}
+      {/* Inbound call ringing this browser — answer/decline + lead screen-pop */}
+      <IncomingCallBanner onAnswered={(lead) => lead && openLead(lead.podio_item_id)} />
+      {/* dialerOpen: the Manual Dialer popup shows the live card itself (the corner
+          stack would sit dimmed behind its backdrop, duplicated) */}
+      {calling && !playlistRun?.active && !callTarget?.pd && !dialerOpen && (
+        <CoachStack cards={coachCards} onOpenFullCoach={() => setCoachOpen(true)} />
+      )}
       {coachOpen && (
-        <LiveCoachPanel cards={coachCards} lead={selected} callSecs={callSecs} live={calling} onClose={() => setCoachOpen(false)} />
+        <LiveCoachPanel cards={coachCards} lead={coachLead} callSecs={callSecs} live={calling && coachOn} onClose={() => setCoachOpen(false)} />
       )}
       {smsOpen && <SmsDropModal leads={pickedLeads} onClose={() => setSmsOpen(false)} />}
       {passoff && (

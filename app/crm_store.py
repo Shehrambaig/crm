@@ -286,6 +286,35 @@ CREATE TABLE IF NOT EXISTS crm.number_meta (
     notes      text,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Manager-assigned call tasks: a lead list + dial strategy handed to an agent.
+-- worked_ids ⊆ lead_ids; the task auto-completes when every lead has a disposition
+-- by the assignee after assignment (hooked into POST /api/leads/{id}/disposition).
+CREATE TABLE IF NOT EXISTS crm.tasks (
+    id            bigserial PRIMARY KEY,
+    name          text NOT NULL,
+    strategy_id   bigint,          -- crm.dial_strategies.id (strategy may be deleted later)
+    assignee      text NOT NULL,   -- employee name, same convention as dispositions.agent
+    created_by    text NOT NULL,
+    lead_ids      bigint[] NOT NULL,
+    worked_ids    bigint[] NOT NULL DEFAULT '{}',
+    status        text NOT NULL DEFAULT 'open',   -- open | completed
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    completed_at  timestamptz
+);
+CREATE INDEX IF NOT EXISTS crm_tasks_assignee_idx ON crm.tasks(assignee) WHERE status = 'open';
+
+-- In-app notifications (bell in the top nav). Delivered live over SSE when the
+-- recipient has the app open; persisted here so they survive until read.
+CREATE TABLE IF NOT EXISTS crm.notifications (
+    id         bigserial PRIMARY KEY,
+    user_name  text NOT NULL,      -- recipient, matched like dispositions.agent
+    kind       text NOT NULL,      -- task_assigned | task_completed
+    payload    jsonb NOT NULL DEFAULT '{}'::jsonb,
+    read_at    timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS crm_notifications_user_idx ON crm.notifications(user_name, created_at DESC);
 """
 
 SEED_FROM_PODIO_ITEMS = """

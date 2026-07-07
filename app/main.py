@@ -26,7 +26,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from app import ai, auth, coach, compliance, crm_store, mirror, phone_admin, podio_comms, reconcile, reports, slack, strategy, telephony, transcribe, twilio_routes, twilio_telephony, webhooks
+from app import ai, auth, coach, compliance, crm_store, mirror, phone_admin, phone_settings, podio_comms, reconcile, reports, slack, strategy, tasks, telephony, transcribe, twilio_routes, twilio_telephony, webhooks
 from app import calendar as gcal
 
 COOKIE = "crm_session"
@@ -778,6 +778,16 @@ async def post_disposition(
                 val = v.get("value") if isinstance(v, dict) else None
                 if val:
                     await compliance.add_suppression(conn, val, "DNC disposition", agent)
+        # Task progress: this disposition may finish an assigned call task → tell the
+        # creator. Best-effort; a tracking failure never blocks the disposition.
+        try:
+            for done in await tasks.mark_lead_worked(conn, podio_item_id, agent):
+                await tasks.notify(conn, done["created_by"], "task_completed", {
+                    "task_id": done["id"], "task_name": done["name"],
+                    "lead_count": done["lead_count"], "by": done["assignee"],
+                })
+        except Exception:  # noqa: BLE001
+            pass
 
     # Auto-text cadence: after N "No Answer" dispositions, fire the fallback SMS once
     # (best-effort; a send failure never blocks the disposition).
@@ -1049,6 +1059,96 @@ async def delete_strategy_ep(sid: int) -> dict:
     return {"ok": True}
 
 
+class TaskIn(BaseModel):
+    name: str
+    strategy_id: int | None = None
+    assignee: str
+    lead_ids: list[int]
+
+
+@app.get("/api/team/members")
+async def team_members() -> dict:
+    """Assignee picker for task creation — the synced Podio roster."""
+    async with pool().acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT name, email FROM crm.team_members WHERE name IS NOT NULL AND name <> '' ORDER BY name"
+        )
+    return {"members": [dict(r) for r in rows]}
+
+
+@app.post("/api/tasks")
+async def create_task_ep(body: TaskIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = auth.verify_jwt(crm_session) or {}
+    created_by = user.get("name") or "Unknown"
+    if not body.lead_ids:
+        raise HTTPException(400, "a task needs at least one lead")
+    if not body.assignee.strip():
+        raise HTTPException(400, "a task needs an assignee")
+    async with pool().acquire() as conn:
+        strat = None
+        if body.strategy_id is not None:
+            strat = await conn.fetchrow(
+                "SELECT id, name FROM crm.dial_strategies WHERE id=$1", body.strategy_id
+            )
+            if not strat:
+                raise HTTPException(404, "strategy not found")
+        task = await tasks.create_task(
+            conn, name=body.name.strip() or "Call task", strategy_id=body.strategy_id,
+            assignee=body.assignee.strip(), created_by=created_by, lead_ids=body.lead_ids,
+        )
+        await tasks.notify(conn, task["assignee"], "task_assigned", {
+            "task_id": task["id"], "task_name": task["name"],
+            "lead_count": task["lead_count"], "from": created_by,
+            "strategy_name": strat["name"] if strat else None,
+        })
+    return task
+
+
+@app.get("/api/tasks")
+async def list_tasks_ep(crm_session: str | None = Cookie(default=None)) -> dict:
+    user = auth.verify_jwt(crm_session) or {}
+    async with pool().acquire() as conn:
+        return {"tasks": await tasks.list_for(conn, user.get("name") or "")}
+
+
+@app.get("/api/tasks/{tid}")
+async def get_task_ep(tid: int) -> dict:
+    """Task detail incl. full lead objects (same shape as the Leads page list),
+    ready to hand to the Power Dialer, and the strategy row if one is attached."""
+    async with pool().acquire() as conn:
+        task = await tasks.get_task(conn, tid)
+        if not task:
+            raise HTTPException(404, "task not found")
+        strat = None
+        if task["strategy_id"] is not None:
+            r = await conn.fetchrow("SELECT * FROM crm.dial_strategies WHERE id=$1", task["strategy_id"])
+            strat = strategy._row(r) if r else None
+    wanted = set(task["lead_ids"])
+    task["leads"] = [l for l in await _leads_universe() if l["podio_item_id"] in wanted]
+    task["strategy"] = strat
+    return task
+
+
+@app.get("/api/notifications")
+async def list_notifications_ep(crm_session: str | None = Cookie(default=None)) -> dict:
+    user = auth.verify_jwt(crm_session) or {}
+    async with pool().acquire() as conn:
+        rows = await tasks.list_notifications(conn, user.get("name") or "")
+    return {"notifications": rows, "unread": sum(1 for r in rows if not r["read_at"])}
+
+
+class NotifReadIn(BaseModel):
+    ids: list[int]
+
+
+@app.post("/api/notifications/read")
+async def mark_notifications_read_ep(body: NotifReadIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = auth.verify_jwt(crm_session) or {}
+    async with pool().acquire() as conn:
+        n = await tasks.mark_read(conn, user.get("name") or "", body.ids)
+    return {"ok": True, "marked": n}
+
+
 @app.get("/api/sms/templates")
 async def sms_templates() -> dict:
     """First-party SMS templates (crm.sms_templates, managed in /admin) for the
@@ -1104,6 +1204,11 @@ async def dialer_config(crm_session: str | None = Cookie(default=None)) -> dict:
         raise HTTPException(503, "Twilio is not configured — set the TWILIO_* keys (scripts/twilio_provision.py)")
     s = get_settings()
     user = auth.verify_jwt(crm_session) or {}
+    if not (user.get("email") or user.get("employee_id")):
+        # Refuse to register an anonymous Device: it would take the identity
+        # "crm_agent", which inbound routing never dials — a silently unringable
+        # registration. The app-mount auto-register catches this and stays lazy.
+        raise HTTPException(401, "sign in to register the dialer")
     identity = twilio_telephony.identity_for(user)
     try:
         numbers = await twilio_telephony.incoming_numbers()
@@ -1237,6 +1342,12 @@ async def transcribe_token() -> dict:
     return {"token": r.json().get("token")}
 
 
+def _norm_turn(text: str) -> str:
+    """Punctuation/case/whitespace-insensitive form of a seller turn — a final turn
+    that differs from its speculative twin only cosmetically must not count as new."""
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
 @app.websocket("/api/coach/ws")
 async def coach_ws(ws: WebSocket) -> None:
     """Live NEPQ coach. The browser transcribes the seller's audio and sends each
@@ -1258,9 +1369,27 @@ async def coach_ws(ws: WebSocket) -> None:
         await ws.close(code=1008)  # policy violation — not authenticated
         return
     await ws.accept()
-    # Warm the cached handbook during call-connect so the first card isn't cold-cache slow.
-    # Keep a reference so this fire-and-forget task isn't garbage-collected mid-flight.
-    _prime = asyncio.create_task(coach.prime_cache())
+
+    async def _coach_model() -> str | None:
+        """Admin-flippable coach model (Settings page → phone_settings 'coach_model',
+        10s TTL cache — flips apply mid-call). None → CRM_COACH_MODEL via coach.py."""
+        try:
+            async with pool().acquire() as conn:
+                cfg = await phone_settings.get_cached(conn)
+            return str(cfg.get("coach_model") or "") or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _cache_keepalive() -> None:
+        """Keep the ~10k-token handbook prompt-cache HOT for the whole call. The cache
+        TTL is 5 min and key moments are routinely further apart, so without this a
+        mid-call card pays a cold cache WRITE before its first token (~+1-2s — the
+        dominant latency spike). Warms on socket open, then inside every TTL window."""
+        while True:
+            await coach.prime_cache(model=await _coach_model())
+            await asyncio.sleep(240)
+
+    keepalive = asyncio.create_task(_cache_keepalive())
     profile: dict | None = None
     turns: list[str] = []        # COMMITTED seller turns (context); speculative turns excluded
     call_sid: str | None = None  # bound by the client once the call connects (live-transcript save)
@@ -1279,7 +1408,7 @@ async def coach_ws(ws: WebSocket) -> None:
         acc: list[str] = []
         decided = nocoach = False  # decided: seen enough to rule out the NOCOACH sentinel?
         try:
-            async for chunk in coach.stream_nepq_coach(snapshot, profile):
+            async for chunk in coach.stream_nepq_coach(snapshot, profile, model=await _coach_model()):
                 acc.append(chunk)
                 if not decided:
                     head = "".join(acc).lstrip()
@@ -1345,11 +1474,14 @@ async def coach_ws(ws: WebSocket) -> None:
             # A non-key turn is context only — never preempt a good card mid-stream for it.
             if not coach.is_key_moment(text):
                 continue
-            # Dedup: a speculative card already covered this exact text — don't re-spend a
-            # Claude call when the identical real turn lands right after it.
-            if text == last_coached:
+            # Dedup: a speculative card already covered this text — don't re-spend a
+            # Claude call (or worse, CANCEL its healthy in-flight card and restart) when
+            # the real turn lands right after it. Compared punctuation/case-insensitively:
+            # AssemblyAI's end-of-turn/formatting pass re-emits the same words with
+            # casing+punctuation, which used to read as "new text" and restart the card.
+            if _norm_turn(text) == last_coached:
                 continue
-            last_coached = text
+            last_coached = _norm_turn(text)
             await _supersede()  # drop any stale in-flight card; coach the freshest turn
             cid += 1
             current = asyncio.create_task(_coach_latest(cid, snapshot))
@@ -1362,6 +1494,7 @@ async def coach_ws(ws: WebSocket) -> None:
         except Exception:  # noqa: BLE001
             pass
     finally:
+        keepalive.cancel()  # stop re-warming the prompt cache once the call is over
         await _supersede()  # tear down the generation task on disconnect
         # The coach already heard (and we already paid to transcribe) the seller's whole
         # side — persist it as the call's live transcript. Seller-side only; the

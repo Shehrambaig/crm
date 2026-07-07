@@ -1160,6 +1160,22 @@ function SettingsPage({ say }: { say: Say }) {
         </SettingRow>
       </Card>
 
+      <Card title="Live NEPQ coach" hint="Applies to new coaching cards immediately — no restart needed">
+        <SettingRow
+          label="Coach model"
+          hint="Haiku shows the first card fastest; Sonnet writes sharper cards ~1s slower. Flip mid-call to A/B on a live conversation."
+        >
+          <select
+            value={settings.coach_model}
+            onChange={(e) => put({ coach_model: e.target.value })}
+            className="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 outline-none focus:border-blue-400"
+          >
+            <option value="claude-haiku-4-5">Haiku 4.5 — fastest card</option>
+            <option value="claude-sonnet-5">Sonnet 5 — sharpest card</option>
+          </select>
+        </SettingRow>
+      </Card>
+
       <Card title="Phone admins" hint="Managed via CRM_ADMIN_EMAILS in the server .env — edit there and restart.">
         <div className="flex flex-wrap gap-1.5">
           {admins.map((a) => (

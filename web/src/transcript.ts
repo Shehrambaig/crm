@@ -26,6 +26,13 @@ export interface TranscriptOpts {
 
 const MAX_RECONNECTS = 8;
 
+// Primes Universal-3.5 Pro with the call domain (a 3.5-Pro-only `prompt` param, ≤1750
+// chars) so seller-side vocabulary transcribes right on the first pass.
+const DOMAIN_PROMPT =
+  "Phone call between a US property seller and a real-estate cash home-buying company. " +
+  "Topics: selling a house as-is, cash offer amounts, asking price, repairs, closing, " +
+  "escrow, title, foreclosure, probate, inherited or vacant property, tenants, realtor listings.";
+
 /** Stream `mediaStream`'s audio to AssemblyAI; returns a stop() that tears it all down. */
 export async function streamTranscript(
   mediaStream: MediaStream,
@@ -69,15 +76,23 @@ export async function streamTranscript(
     // Fresh token per (re)connection; minted only once we already have real call audio.
     const token = await fetchTranscribeToken();
     if (!token) throw new Error("no AssemblyAI streaming token");
-    // `min_end_of_turn_silence_when_confident=400` trims AssemblyAI's default ~560ms wait
-    // so the coach card fires sooner (tune on real calls — too low cuts a pausing seller).
-    // speech_model pinned to ENGLISH: the multilingual default mis-detects accented
-    // English as Dutch/German mid-call (observed 2026-07-04: "Ja, ik bedoel, property
-    // is going into foreclosure…"), mangling turns before the coach's key-moment gate.
+    // Universal-3.5 Pro = AssemblyAI's flagship streaming model (best accuracy, fastest;
+    // $0.45/hr vs $0.15 for the legacy universal-streaming models). It is MULTILINGUAL —
+    // bare, it mis-detected accented English as Dutch/German mid-call (observed
+    // 2026-07-04: "Ja, ik bedoel, property is going into foreclosure…"), so
+    // language_codes biases every token toward ENGLISH ONLY. If drift is ever seen
+    // again, the hard lock is `speech_model=universal-streaming-english` (older, less
+    // accurate, but literally cannot emit another language).
+    // min_turn_silence=300 (was 400): every ms here sits directly between "seller
+    // stopped talking" and the coach card. Cutting off a pausing seller is mitigated
+    // by the speculative-turn path — a provisional turn is coached early and the real
+    // end-of-turn still commits the context. Tune on real calls if turns split.
     const url =
       `wss://streaming.assemblyai.com/v3/ws?sample_rate=16000&encoding=pcm_s16le` +
-      `&speech_model=universal-streaming-english` +
-      `&min_end_of_turn_silence_when_confident=400&token=${encodeURIComponent(token)}`;
+      `&speech_model=universal-3-5-pro` +
+      `&language_codes=${encodeURIComponent('["en"]')}` +
+      `&prompt=${encodeURIComponent(DOMAIN_PROMPT)}` +
+      `&min_turn_silence=300&token=${encodeURIComponent(token)}`;
     const sock = new WebSocket(url);
     sock.binaryType = "arraybuffer";
     ws = sock;

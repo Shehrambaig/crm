@@ -14,11 +14,12 @@ import {
   fetchTemplates,
   type Lead,
   type SmsTemplate,
+  type Strategy,
   type TwilioPdSnapshot,
   type VmRecording,
 } from "./api";
 import { connectPdSession, hangup as dialerHangup } from "./dialer";
-import { CoachStack, useCoach } from "./coach";
+import { CoachStack, CoachToggle, useCoach, useCoachEnabled } from "./coach";
 import { LiveCoachPanel } from "./coachPanel";
 
 function Badge({ ok, children }: { ok: boolean; children: React.ReactNode }) {
@@ -36,21 +37,23 @@ function Badge({ ok, children }: { ok: boolean; children: React.ReactNode }) {
 
 /** Entry point — the CRM runs entirely on its own Twilio account now (the smrtPhone
  *  campaign-puppet board was removed 2026-07-02). */
-export function PowerDialerBoard({ leads, devStub = false }: { leads?: Lead[]; devStub?: boolean }) {
-  return <TwilioPowerDialerBoard leads={leads} devStub={devStub} />;
+export function PowerDialerBoard({ leads, devStub = false, strategy = null }: { leads?: Lead[]; devStub?: boolean; strategy?: Strategy | null }) {
+  return <TwilioPowerDialerBoard leads={leads} devStub={devStub} strategy={strategy} />;
 }
 
 /** The CRM-owned Twilio multi-line dialer (real audio bridge, server-side VM drop). */
-function TwilioPowerDialerBoard({ leads, devStub = false }: { leads?: Lead[]; devStub?: boolean }) {
+function TwilioPowerDialerBoard({ leads, devStub = false, strategy = null }: { leads?: Lead[]; devStub?: boolean; strategy?: Strategy | null }) {
   const pool = leads && leads.length ? leads : devStub ? STUB_LEADS : [];
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [lines, setLines] = useState(4);
   const [clips, setClips] = useState<VmRecording[]>([]);
-  const [clipId, setClipId] = useState<number | "">("");
+  // An assigned task's strategy pre-seeds the board config (VM clip + SMS fallback);
+  // the agent can still change anything before starting.
+  const [clipId, setClipId] = useState<number | "">(strategy?.vm_recording_id ?? "");
   const [surplusPolicy, setSurplusPolicy] = useState<"hangup" | "message">("hangup");
   const [surplusClipId, setSurplusClipId] = useState<number | "">("");
   const [templates, setTemplates] = useState<SmsTemplate[]>([]);
-  const [smsTplId, setSmsTplId] = useState<number | "">("");
+  const [smsTplId, setSmsTplId] = useState<number | "">(strategy?.sms_enabled ? strategy?.sms_template_id ?? "" : "");
   const [smsWait, setSmsWait] = useState(60);
   const [busy, setBusy] = useState<null | "start" | "stop">(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,7 +69,8 @@ function TwilioPowerDialerBoard({ leads, devStub = false }: { leads?: Lead[]; de
     () => (bridgedLeadId ? pool.find((p) => String(p.podio_item_id) === bridgedLeadId) ?? null : null),
     [bridgedLeadId, pool],
   );
-  const coachCards = useCoach({ active: !!bridgedLeg, lead: coachLead, callSecs: bridgedLeg?.secs ?? 0 });
+  const [coachOn, setCoachOn] = useCoachEnabled();
+  const coachCards = useCoach({ active: !!bridgedLeg && coachOn, lead: coachLead, callSecs: bridgedLeg?.secs ?? 0 });
 
   useEffect(() => {
     fetchVmRecordings().then(setClips).catch(() => {});
@@ -177,12 +181,19 @@ function TwilioPowerDialerBoard({ leads, devStub = false }: { leads?: Lead[]; de
           Same hook the desk uses: the Device leg's remote (conference) audio IS the
           seller once bridged, so the coach hears the right side of the call. */}
       {!!bridgedLeg && !coachFull && <CoachStack cards={coachCards} onOpenFullCoach={() => setCoachFull(true)} />}
+      {/* the on/off pill rides below the card stack for the whole bridged call — it must
+          stay visible while the coach is off (no cards) so the rep can turn it back on */}
+      {!!bridgedLeg && !coachFull && (
+        <div className="fixed bottom-5 right-6 z-40">
+          <CoachToggle on={coachOn} onChange={setCoachOn} />
+        </div>
+      )}
       {coachFull && (
         <LiveCoachPanel
           cards={coachCards}
           lead={coachLead}
           callSecs={bridgedLeg?.secs ?? 0}
-          live={!!bridgedLeg}
+          live={!!bridgedLeg && coachOn}
           onClose={() => setCoachFull(false)}
         />
       )}

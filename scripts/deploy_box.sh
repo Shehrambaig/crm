@@ -13,7 +13,11 @@ scp -i "$KEY" -o ConnectTimeout=15 \
   "$DIR"/app/transcribe.py "$DIR"/app/podio_comms.py "$DIR"/app/twilio_routes.py \
   "$DIR"/app/twilio_telephony.py "$DIR"/app/telephony.py "$DIR"/app/main.py \
   "$DIR"/app/config.py "$DIR"/app/crm_store.py "$DIR"/app/compliance.py "$DIR"/app/coach.py \
+  "$DIR"/app/tasks.py "$DIR"/app/phone_admin.py "$DIR"/app/phone_settings.py \
   "$HOST:/home/ubuntu/crm/app/"
+ssh -i "$KEY" -o ConnectTimeout=15 "$HOST" 'mkdir -p /home/ubuntu/crm/scripts'
+scp -i "$KEY" -o ConnectTimeout=15 \
+  "$DIR"/scripts/add_ring_user.py "$HOST:/home/ubuntu/crm/scripts/"
 
 echo "==> building + shipping frontend"
 (cd "$DIR/web" && npm run build >/dev/null 2>&1)
@@ -23,13 +27,16 @@ echo "==> box: syntax check, allowlist, gates, restart"
 ssh -i "$KEY" -o ConnectTimeout=15 "$HOST" '
   set -e
   cd /home/ubuntu/crm
-  ./.venv/bin/python -c "import ast; [ast.parse(open(\"app/\" + m + \".py\").read()) for m in [\"transcribe\",\"podio_comms\",\"twilio_routes\",\"twilio_telephony\",\"telephony\",\"main\",\"config\",\"crm_store\",\"compliance\",\"coach\"]]; print(\"box syntax OK\")"
-  # add the PK test cell to the dial-test allowlist (idempotent)
-  if grep -q "^CRM_DIAL_TEST_NUMBERS=" .env && ! grep -q "923136220977" .env; then
-    sed -i "s/^CRM_DIAL_TEST_NUMBERS=\(.*\)/CRM_DIAL_TEST_NUMBERS=\1,+923136220977/" .env
-  fi
+  ./.venv/bin/python -c "import ast; [ast.parse(open(\"app/\" + m + \".py\").read()) for m in [\"transcribe\",\"podio_comms\",\"twilio_routes\",\"twilio_telephony\",\"telephony\",\"main\",\"config\",\"crm_store\",\"compliance\",\"coach\",\"tasks\",\"phone_admin\",\"phone_settings\"]]; print(\"box syntax OK\")"
+  # add the test cells to the dial-test allowlist (idempotent)
+  for NUM in +923136220977 +13615377558; do
+    if grep -q "^CRM_DIAL_TEST_NUMBERS=" .env && ! grep -q "${NUM#+}" .env; then
+      sed -i "s/^CRM_DIAL_TEST_NUMBERS=\(.*\)/CRM_DIAL_TEST_NUMBERS=\1,$NUM/" .env
+    fi
+  done
   # enable the user-approved features (idempotent)
-  for KV in "CRM_PODIO_COMM_LOG=1" "CRM_TRANSCRIBE=1" "CRM_COACH_MODEL=claude-sonnet-5"; do
+  # coach default = Haiku (fastest first card); admins flip to Sonnet live on /admin Settings
+  for KV in "CRM_PODIO_COMM_LOG=1" "CRM_TRANSCRIBE=1" "CRM_COACH_MODEL=claude-haiku-4-5"; do
     K="${KV%%=*}"
     if grep -q "^$K=" .env; then sed -i "s/^$K=.*/$KV/" .env; else printf "\n%s\n" "$KV" >> .env; fi
   done
@@ -40,6 +47,9 @@ ssh -i "$KEY" -o ConnectTimeout=15 "$HOST" '
   sudo systemctl restart crm-api   # startup auto-applies the new DB columns
   sleep 5
   echo "service: $(systemctl is-active crm-api)"
+  # inbound simul-ring roster: make sure info@ rings (idempotent; after restart
+  # so ensure_schema has created crm.agent_phone_prefs on a fresh DB)
+  ./.venv/bin/python scripts/add_ring_user.py info@360homeoffers.com
   ERRS=$(journalctl -u crm-api --since "-45s" --no-pager | grep -icE "error|traceback" || true)
   echo "error lines since restart: $ERRS"
 '

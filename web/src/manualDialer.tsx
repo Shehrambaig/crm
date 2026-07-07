@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDialer } from "./dialer";
 import { CallerIdPicker } from "./components";
+import { CoachCard, CoachToggle, type CoachCardData } from "./coach";
 import { searchLeads, type LeadSearchHit } from "./api";
 
 const digits = (s: string) => s.replace(/\D/g, "");
@@ -27,7 +28,19 @@ const phoneIcon = (
   </svg>
 );
 
-export function ManualDialer({ onClose }: { onClose: () => void }) {
+export function ManualDialer({
+  onClose,
+  coachCards = [],
+  coachOn = true,
+  onCoachToggle,
+}: {
+  onClose: () => void;
+  /** Live NEPQ coach feed — App owns the single `useCoach` instance (grounded in the
+   * dialed contact via the dialer store's callTarget); the popup just renders it. */
+  coachCards?: CoachCardData[];
+  coachOn?: boolean;
+  onCoachToggle?: (on: boolean) => void;
+}) {
   const dialer = useDialer();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<LeadSearchHit[]>([]);
@@ -226,6 +239,28 @@ export function ManualDialer({ onClose }: { onClose: () => void }) {
               <span className="text-[11px] text-gray-400">Keep typing the full number, or search by name…</span>
             ) : null}
           </div>
+
+          {/* live NEPQ coach — same single card the Desk stack shows, rendered in the
+              popup because its backdrop covers the corner CoachStack */}
+          {dialer.status === "oncall" && (
+            <div className="mb-3 mt-1">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">NEPQ coach</span>
+                {onCoachToggle && <CoachToggle on={coachOn} onChange={onCoachToggle} />}
+              </div>
+              {!coachOn ? (
+                <div className="rounded-2xl border border-dashed border-gray-300 px-4 py-3.5 text-center text-[12px] text-gray-400">
+                  Coach is off for this call.
+                </div>
+              ) : coachCards[0] ? (
+                <CoachCard card={coachCards[0]} fresh />
+              ) : (
+                <div className="rounded-2xl border border-dashed border-gray-300 px-4 py-3.5 text-center text-[12px] text-gray-400">
+                  Listening… a card appears at the next key moment.
+                </div>
+              )}
+            </div>
+          )}
 
           {/* actions */}
           <div className="mt-1 flex items-center gap-2">

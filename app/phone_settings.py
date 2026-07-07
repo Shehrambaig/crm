@@ -37,6 +37,10 @@ def _defaults() -> dict[str, Any]:
         "monitor_enabled": True,
         # --- SMS ---
         "sms_stop_footer": True,                         # append "Reply STOP to opt out."
+        # --- live NEPQ coach ---
+        # Haiku = fastest first card; Sonnet = sharper cards, ~1s slower. Flippable
+        # here so model A/B on live calls doesn't need a redeploy.
+        "coach_model": s.crm_coach_model,
     }
 
 
@@ -62,6 +66,8 @@ def _coerce(key: str, value: Any) -> Any:
         return v
     if key == "pd_surplus_policy" and value not in ("hangup", "message"):
         raise ValueError("pd_surplus_policy must be 'hangup' or 'message'")
+    if key == "coach_model" and not str(value).startswith("claude-"):
+        raise ValueError("coach_model must be a Claude model id (claude-…)")
     return str(value)
 
 

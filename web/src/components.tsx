@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import logo360 from "./assets/360-logo.webp";
+import type { CrmNotification } from "./api";
 import {
   fetchLeadComms,
   cachedComms,
@@ -56,6 +57,7 @@ export function TopNav(props: {
   user: { name: string; avatar?: string | null; isManager: boolean };
   onLogout: () => void;
   reminders: number;
+  notifications: number;
   onReminders: () => void;
 }) {
   const { agent } = props;
@@ -103,14 +105,14 @@ export function TopNav(props: {
         <button
           onClick={props.onReminders}
           className="relative rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
-          title="Reminders to clear"
+          title="Notifications & reminders"
         >
           <svg viewBox="0 0 20 20" fill="currentColor" className="h-5 w-5">
             <path d="M10 2a6 6 0 00-6 6v3.586l-.707.707A1 1 0 004 14h12a1 1 0 00.707-1.707L16 11.586V8a6 6 0 00-6-6zM10 18a3 3 0 01-2.83-2h5.66A3 3 0 0110 18z" />
           </svg>
-          {props.reminders > 0 && (
+          {props.reminders + props.notifications > 0 && (
             <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white">
-              {props.reminders}
+              {props.reminders + props.notifications}
             </span>
           )}
         </button>
@@ -1294,11 +1296,21 @@ function Legend({ k, l }: { k: string; l: string }) {
 }
 
 /* ============================ REMINDERS PANEL ============================ */
+function notifAge(iso: string): string {
+  const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (mins < 1) return "now";
+  if (mins < 60) return `${mins}m`;
+  if (mins < 60 * 24) return `${Math.round(mins / 60)}h`;
+  return `${Math.round(mins / (60 * 24))}d`;
+}
+
 export function RemindersPanel(props: {
   open: boolean;
   reminders: Reminder[];
   hasMore: boolean;
+  notifications: CrmNotification[];
   onOpenLead: (id: number) => void;
+  onOpenTask: (taskId: number) => void;
   onClose: () => void;
 }) {
   if (!props.open) return null;
@@ -1306,6 +1318,47 @@ export function RemindersPanel(props: {
     <>
       <div className="fixed inset-0 z-30" onClick={props.onClose} />
       <div className="fixed right-4 top-[60px] z-40 w-[360px] overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
+        {props.notifications.length > 0 && (
+          <>
+            <div className="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+              <span className="text-sm font-semibold text-gray-900">Notifications</span>
+              <span className="text-xs font-semibold tnum text-gray-400">{props.notifications.length}</span>
+            </div>
+            <div className="scroll max-h-[40vh] overflow-y-auto border-b border-gray-100">
+              {props.notifications.map((n) => {
+                const p = n.payload || {};
+                const assigned = n.kind === "task_assigned";
+                return (
+                  <button
+                    key={n.id}
+                    onClick={() => { if (assigned && p.task_id) props.onOpenTask(p.task_id); }}
+                    className={`flex w-full items-start gap-3 border-b border-gray-50 px-4 py-2.5 text-left transition-colors ${assigned ? "hover:bg-emerald-50/40" : "hover:bg-gray-50"}`}
+                  >
+                    <span
+                      className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full text-[13px] ${
+                        assigned ? "bg-emerald-50 text-emerald-600" : "bg-blue-50 text-blue-600"
+                      }`}
+                    >
+                      {assigned ? "☎" : "✓"}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className={`text-sm text-gray-900 ${n.read_at ? "" : "font-semibold"}`}>
+                        {assigned
+                          ? `${p.from || "A manager"} assigned you “${p.task_name || "a task"}”`
+                          : `${p.by || "An agent"} completed “${p.task_name || "a task"}”`}
+                      </div>
+                      <div className="truncate text-[11px] text-gray-400">
+                        {p.lead_count ?? "?"} lead{p.lead_count === 1 ? "" : "s"}
+                        {p.strategy_name ? ` · ${p.strategy_name}` : ""} · {notifAge(n.created_at)} ago
+                      </div>
+                    </div>
+                    {assigned && <span className="mt-1 whitespace-nowrap text-[11px] font-medium text-emerald-600">Dial →</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
         <div className="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
           <span className="text-sm font-semibold text-gray-900">Reminders to clear</span>
           <span className="text-xs font-semibold tnum text-gray-400">

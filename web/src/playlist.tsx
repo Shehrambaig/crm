@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Lead, Strategy } from "./api";
 import { displayName, firstPhone, money, place, tempMeta, type Disposition } from "./lib";
-import { CoachCard, useCoach } from "./coach";
+import { CoachCard, CoachToggle, useCoach, useCoachEnabled } from "./coach";
 import { useDialer, type DialerStatus } from "./dialer";
 
 /* ============================================================================
@@ -423,7 +423,8 @@ function CallMode(props: {
   }, [idx, phase, paused, lead]);
 
   // coach runs ONLY while truly on the call — real seller audio, real cards
-  const coach = useCoach({ active: live && !paused, lead, callSecs });
+  const [coachOn, setCoachOn] = useCoachEnabled();
+  const coach = useCoach({ active: live && !paused && coachOn, lead, callSecs });
   const card = coach[0] ?? null;
   const over = ratio > 42;
   const ph = PHASE[paused ? "paused" : phase];
@@ -630,10 +631,13 @@ function CallMode(props: {
           {/* coach */}
           {phase === "connected" && (
             <div className="mx-4 mt-3.5">
-              <div className="mb-1.5 flex justify-end">
+              <div className="mb-1.5 flex items-center justify-end gap-2">
+                <CoachToggle on={coachOn} onChange={setCoachOn} />
                 <button onClick={props.onOpenFullCoach} className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-gray-400 hover:text-gray-700">Full coach ↗</button>
               </div>
-              {card ? (
+              {!coachOn ? (
+                <div className="rounded-2xl border border-dashed border-gray-300 px-5 py-5 text-center text-[12.5px] text-gray-400">Coach is off for this call.</div>
+              ) : card ? (
                 <CoachCard card={card} fresh />
               ) : (
                 <div className="rounded-2xl border border-dashed border-gray-300 px-5 py-5 text-center text-[12.5px] text-gray-400">Listening… a card appears at the next key moment.</div>

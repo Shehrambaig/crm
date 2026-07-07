@@ -1,12 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Lead } from "./api";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createTask, fetchStrategies, fetchTeamMembers, type Lead, type Strategy, type TeamMember } from "./api";
 import { tempMeta } from "./lib";
 import {
   DEFAULT_QUERY,
   searchLeads,
-  loadPlaylists,
-  savePlaylist,
-  addToPlaylist,
   type LeadsQuery,
   type LeadsResult,
 } from "./leadsData";
@@ -41,17 +38,6 @@ const I = {
 };
 
 const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(" ");
-
-const AVATAR_TONES = [
-  "bg-blue-50 text-blue-600",
-  "bg-emerald-50 text-emerald-600",
-  "bg-amber-50 text-amber-700",
-  "bg-rose-50 text-rose-600",
-  "bg-violet-50 text-violet-600",
-  "bg-cyan-50 text-cyan-700",
-];
-const initials = (name: string) =>
-  name.split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase();
 
 const fmtPhone = (p?: string | null) => {
   const d = (p || "").replace(/\D/g, "").replace(/^1/, "");
@@ -173,12 +159,19 @@ function TBtn(props: { children: ReactNode; onClick?: () => void; primary?: bool
   );
 }
 
-function PlaylistMenu(props: { count: number; onSave: (name: string) => void; onAdd: (id: string) => void }) {
+function TaskMenu(props: {
+  count: number;
+  onCreate: (name: string, strategyId: number | null, assignee: string) => Promise<boolean>;
+}) {
   const [open, setOpen] = useState(false);
-  const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
+  const [strategyId, setStrategyId] = useState<string>("");
+  const [assignee, setAssignee] = useState("");
+  const [strategies, setStrategies] = useState<Strategy[]>([]);
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const lists = useMemo(loadPlaylists, [open]);
+  const suggested = `Call ${props.count} lead${props.count === 1 ? "" : "s"} — ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
@@ -187,64 +180,68 @@ function PlaylistMenu(props: { count: number; onSave: (name: string) => void; on
     document.addEventListener("mousedown", onDoc);
     return () => document.removeEventListener("mousedown", onDoc);
   }, [open]);
-  useEffect(() => { if (!open) { setNaming(false); setName(""); } }, [open]);
+  useEffect(() => {
+    if (!open) { setName(""); setBusy(false); return; }
+    fetchStrategies().then((ss) => {
+      setStrategies(ss);
+      setStrategyId((cur) => cur || String(ss.find((s) => s.is_default)?.id ?? ""));
+    });
+    fetchTeamMembers().then(setMembers);
+  }, [open]);
+  const field = "w-full rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[12px] text-gray-800 outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100";
   return (
     <div ref={ref} className="relative">
-      <TBtn primary onClick={() => setOpen((o) => !o)}>
-        <Ic d={I.bolt} s={13} />
-        Add to playlist
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-600 bg-emerald-600 px-3 text-[12px] font-semibold text-white shadow-sm shadow-emerald-600/20 transition-colors hover:bg-emerald-700"
+      >
+        <Ic d={I.check} s={13} sw={2.4} />
+        Create a task
         <Ic d={I.chevD} s={12} />
-      </TBtn>
+      </button>
       {open && (
-        <div className="absolute left-0 top-9 z-30 w-64 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg shadow-gray-900/5">
-          {naming ? (
-            <form
-              className="p-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!name.trim()) return;
-                props.onSave(name.trim());
-                setOpen(false);
-              }}
-            >
-              <input
-                autoFocus
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Playlist name…"
-                className="mb-2 w-full rounded-lg border border-gray-200 px-2.5 py-1.5 text-[12px] outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-              />
-              <button type="submit" className="w-full rounded-lg bg-blue-600 py-1.5 text-[12px] font-semibold text-white hover:bg-blue-700">
-                Create with {props.count} lead{props.count === 1 ? "" : "s"}
-              </button>
-            </form>
-          ) : (
-            <>
-              <button
-                onClick={() => setNaming(true)}
-                className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[12px] font-semibold text-blue-600 hover:bg-blue-50/60"
-              >
-                <Ic d={I.plus} s={13} sw={2.2} /> New playlist…
-              </button>
-              {lists.length > 0 && (
-                <div className="border-t border-gray-100 py-1">
-                  <p className="px-3 pb-1 pt-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">Add to existing</p>
-                  {lists.slice(0, 6).map((pl) => (
-                    <button
-                      key={pl.id}
-                      onClick={() => { props.onAdd(pl.id); setOpen(false); }}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-gray-700 hover:bg-gray-50"
-                    >
-                      <Ic d={I.bolt} s={12} />
-                      <span className="min-w-0 flex-1 truncate">{pl.name}</span>
-                      <span className="text-[10.5px] tabular-nums text-gray-400">{pl.leadIds.length}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-        </div>
+        <form
+          className="absolute left-0 top-9 z-30 w-72 space-y-2.5 rounded-xl border border-gray-200 bg-white p-3 shadow-lg shadow-gray-900/5"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!assignee || busy) return;
+            setBusy(true);
+            const ok = await props.onCreate(name.trim() || suggested, strategyId ? Number(strategyId) : null, assignee);
+            setBusy(false);
+            if (ok) setOpen(false);
+          }}
+        >
+          <div>
+            <label className="mb-1 block text-[10.5px] font-bold uppercase tracking-wider text-gray-400">Task name</label>
+            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={suggested} className={field} />
+          </div>
+          <div>
+            <label className="mb-1 block text-[10.5px] font-bold uppercase tracking-wider text-gray-400">Strategy</label>
+            <select value={strategyId} onChange={(e) => setStrategyId(e.target.value)} className={field}>
+              <option value="">No strategy — agent dials manually</option>
+              {strategies.map((s) => (
+                <option key={s.id} value={s.id}>{s.name}{s.is_default ? " (default)" : ""}</option>
+              ))}
+            </select>
+            <p className="mt-1 text-[10.5px] text-gray-400">Define new strategies in the Set Strategy tab.</p>
+          </div>
+          <div>
+            <label className="mb-1 block text-[10.5px] font-bold uppercase tracking-wider text-gray-400">Assign to</label>
+            <select required value={assignee} onChange={(e) => setAssignee(e.target.value)} className={field}>
+              <option value="" disabled>Pick a team member…</option>
+              {members.map((m) => (
+                <option key={m.name} value={m.name}>{m.name}</option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="submit"
+            disabled={!assignee || busy}
+            className="w-full rounded-lg bg-emerald-600 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {busy ? "Creating…" : `Create task with ${props.count} lead${props.count === 1 ? "" : "s"}`}
+          </button>
+        </form>
       )}
     </div>
   );
@@ -304,14 +301,9 @@ function Row(props: {
         </span>
       </td>
       <td className="py-[9px] pr-3">
-        <div className="flex items-center gap-2.5">
-          <span className={cx("grid h-7 w-7 shrink-0 place-items-center rounded-full text-[10px] font-bold", AVATAR_TONES[l.podio_item_id % AVATAR_TONES.length])}>
-            {initials(name)}
-          </span>
-          <span className="truncate text-[12.5px] font-semibold text-gray-900 group-hover:text-blue-700 group-hover:underline group-hover:decoration-blue-300 group-hover:underline-offset-2">
-            {name}
-          </span>
-        </div>
+        <span className="block truncate text-[12.5px] font-semibold text-gray-900 group-hover:text-blue-700 group-hover:underline group-hover:decoration-blue-300 group-hover:underline-offset-2">
+          {name}
+        </span>
       </td>
       <td className="max-w-0 truncate pr-3 text-[12px] text-gray-500">{l.property_address?.formatted || "—"}</td>
       <td className="whitespace-nowrap pr-3 font-mono text-[11.5px] tabular-nums text-gray-600">{fmtPhone(l.phones?.[0])}</td>
@@ -352,8 +344,15 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
   const [error, setError] = useState<string | null>(null);
   const [sel, setSel] = useState<Map<number, Lead>>(new Map());
   const [toast, setToast] = useState<string | null>(null);
+  const [railOpen, setRailOpen] = useState(() => localStorage.getItem("crm.leads.filterRail") !== "0");
   const seq = useRef(0);
   const lastIdx = useRef<number | null>(null);
+
+  const toggleRail = () =>
+    setRailOpen((o) => {
+      localStorage.setItem("crm.leads.filterRail", o ? "0" : "1");
+      return !o;
+    });
 
   // DEV-ONLY screenshot harness: `?leadsui&sel=5` preselects N rows,
   // `&flt=hot` applies a canned filter — lets headless Chrome capture the
@@ -459,10 +458,15 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
               Clear {sel.size.toLocaleString()} selected
             </button>
             <div className="mx-1 h-5 w-px bg-gray-200" />
-            <PlaylistMenu
+            <TaskMenu
               count={sel.size}
-              onSave={(name) => { savePlaylist(name, [...sel.keys()]); setToast(`Playlist “${name}” created with ${sel.size} leads`); setSel(new Map()); }}
-              onAdd={(id) => { const pl = addToPlaylist(id, [...sel.keys()]); if (pl) setToast(`Added ${sel.size} leads to “${pl.name}”`); setSel(new Map()); }}
+              onCreate={async (name, strategyId, assignee) => {
+                const t = await createTask({ name, strategy_id: strategyId, assignee, lead_ids: [...sel.keys()] });
+                if (!t) { setToast("Couldn’t create the task — try again"); return false; }
+                setToast(`Task “${t.name}” assigned to ${t.assignee}`);
+                setSel(new Map());
+                return true;
+              }}
             />
             <TBtn onClick={() => props.onSendToDialer?.([...sel.values()])}>
               <Ic d={I.phone} s={13} /> Send to Power Dialer
@@ -503,10 +507,34 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
 
       <div className="flex min-h-0 flex-1">
         {/* ------------------------------------------------------ filter rail */}
+        {!railOpen && (
+          <aside className="flex w-11 shrink-0 flex-col items-center border-r border-gray-200 bg-white pt-2.5">
+            <button
+              onClick={toggleRail}
+              title="Show filters"
+              className="relative grid h-8 w-8 place-items-center rounded-lg text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-800"
+            >
+              <Ic d={I.filter} s={14} />
+              {activeFilters > 0 && (
+                <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-blue-600 px-1 text-[9px] font-bold text-white">
+                  {activeFilters}
+                </span>
+              )}
+            </button>
+          </aside>
+        )}
+        {railOpen && (
         <aside className="flex w-[248px] shrink-0 flex-col overflow-y-auto border-r border-gray-200 bg-white">
           <div className="flex items-center gap-2 px-4 pb-1 pt-3.5">
             <Ic d={I.filter} s={13} />
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Filters</span>
+            <span className="flex-1 text-[11px] font-bold uppercase tracking-wider text-gray-400">Filters</span>
+            <button
+              onClick={toggleRail}
+              title="Collapse filters"
+              className="grid h-6 w-6 place-items-center rounded-md text-gray-400 transition-colors hover:bg-gray-50 hover:text-gray-700"
+            >
+              <Ic d={I.chevL} s={13} />
+            </button>
           </div>
           <Section title="Follow-up" defaultOpen active={qy.buckets.length} onClear={() => patch({ buckets: [] })}>
             <FacetList
@@ -571,6 +599,7 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
           <div className="flex-1" />
           <div className="border-t border-gray-100 px-4 py-3 text-[10.5px] text-gray-400">Synced live from Podio</div>
         </aside>
+        )}
 
         {/* ----------------------------------------------------------- table */}
         <div className="flex min-w-0 flex-1 flex-col">

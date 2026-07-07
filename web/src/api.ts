@@ -587,8 +587,74 @@ export async function fetchReminders(): Promise<{ count: number; has_more: boole
   return r.ok ? r.json() : { count: 0, has_more: false, reminders: [] };
 }
 
+/* ------------------- assigned call tasks + notifications ------------------- */
+export interface CrmTask {
+  id: number;
+  name: string;
+  strategy_id: number | null;
+  assignee: string;
+  created_by: string;
+  lead_ids: number[];
+  worked_ids: number[];
+  lead_count: number;
+  worked_count: number;
+  status: "open" | "completed";
+  created_at: string;
+  completed_at: string | null;
+  leads?: Lead[]; // GET /api/tasks/{id} only
+  strategy?: Strategy | null; // GET /api/tasks/{id} only
+}
+export interface CrmNotification {
+  id: number;
+  user_name: string;
+  kind: "task_assigned" | "task_completed" | string;
+  payload: {
+    task_id?: number;
+    task_name?: string;
+    lead_count?: number;
+    from?: string;
+    by?: string;
+    strategy_name?: string | null;
+  };
+  read_at: string | null;
+  created_at: string;
+}
+export interface TeamMember {
+  name: string;
+  email: string | null;
+}
+
+export async function fetchTeamMembers(): Promise<TeamMember[]> {
+  const r = await fetch(API_BASE + "/api/team/members");
+  return r.ok ? (await r.json()).members : [];
+}
+export async function createTask(body: {
+  name: string;
+  strategy_id: number | null;
+  assignee: string;
+  lead_ids: number[];
+}): Promise<CrmTask | null> {
+  const r = await fetch(API_BASE + "/api/tasks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return r.ok ? r.json() : null;
+}
+export async function fetchTask(id: number): Promise<CrmTask | null> {
+  const r = await fetch(API_BASE + `/api/tasks/${id}`);
+  return r.ok ? r.json() : null;
+}
+export async function fetchNotifications(): Promise<{ notifications: CrmNotification[]; unread: number }> {
+  const r = await fetch(API_BASE + "/api/notifications");
+  return r.ok ? r.json() : { notifications: [], unread: 0 };
+}
+export function markNotificationsRead(ids: number[]) {
+  return postJSON("/api/notifications/read", { ids });
+}
+
 export interface StreamEvent {
-  event: string; // "item.create" | "item.update" | "delete" | "passoff" | "ping"
+  event: string; // "item.create" | "item.update" | "delete" | "passoff" | "notification" | "ping"
   app_id?: number;
   item_id?: number;
   title?: string;
@@ -597,6 +663,8 @@ export interface StreamEvent {
   prev_assignee?: string;
   phone?: string;
   status?: string;
+  user?: string; // "notification": recipient name
+  notification?: CrmNotification;
 }
 
 /** Live agenda with SSE refresh + graceful mock fallback. `onEvent` fires for every

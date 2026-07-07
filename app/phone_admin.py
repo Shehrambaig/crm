@@ -269,13 +269,17 @@ async def release_number(sid: str, confirm: str = "", user: dict = Depends(requi
 @admin_router.get("/api/admin/users")
 async def list_users(user: dict = Depends(require_admin)) -> dict:
     async with pool().acquire() as conn:
+        # FULL JOIN: Podio-roster members plus prefs-only users (added via the PUT
+        # below without a Podio Team Members item) — the latter ring on inbound too.
         rows = await conn.fetch(
             """
-            SELECT tm.name, tm.email, p.caller_id, COALESCE(p.inbound_ring, true) AS inbound_ring
+            SELECT COALESCE(tm.name, p.email)  AS name,
+                   COALESCE(tm.email, p.email) AS email,
+                   p.caller_id, COALESCE(p.inbound_ring, true) AS inbound_ring
               FROM crm.team_members tm
-              LEFT JOIN crm.agent_phone_prefs p ON lower(p.email) = lower(tm.email)
-             WHERE tm.email IS NOT NULL AND tm.email <> ''
-             ORDER BY tm.name
+              FULL OUTER JOIN crm.agent_phone_prefs p ON lower(p.email) = lower(tm.email)
+             WHERE COALESCE(tm.email, p.email) IS NOT NULL AND COALESCE(tm.email, p.email) <> ''
+             ORDER BY 1
             """
         )
     admins = admin_emails()
