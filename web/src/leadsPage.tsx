@@ -312,7 +312,7 @@ function Row(props: {
       )}
       onClick={props.onOpen}
     >
-      <td className="w-10 px-0 text-center" onClick={(e) => { e.stopPropagation(); props.onCheck((e as unknown as MouseEvent).shiftKey); }}>
+      <td className="w-12 px-0 text-center" onClick={(e) => { e.stopPropagation(); props.onCheck((e as unknown as MouseEvent).shiftKey); }}>
         <span
           className={cx(
             "mx-auto grid h-[15px] w-[15px] place-items-center rounded-[5px] border transition-colors",
@@ -538,20 +538,21 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
       <div className="flex min-h-0 flex-1 gap-2.5">
         {/* ------------------------------------------------------ filter rail */}
         {!railOpen && (
-          <aside className={cx(CARD, "flex w-12 shrink-0 flex-col items-center pt-2.5")}>
+          /* collapsed = just one floating circle, not a full-height column */
+          <div className="w-11 shrink-0 pt-0.5">
             <button
               onClick={toggleRail}
               title="Show filters"
-              className="relative grid h-9 w-9 place-items-center rounded-full border border-white bg-white/70 text-gray-500 shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition-all hover:bg-white hover:text-gray-900"
+              className="relative grid h-11 w-11 place-items-center rounded-full border border-white bg-white/70 text-gray-500 shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition-all hover:bg-white hover:text-gray-900"
             >
-              <Ic d={I.filter} s={14} />
+              <Ic d={I.filter} s={15} />
               {activeFilters > 0 && (
                 <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-gray-900 px-1 text-[9px] font-bold text-white">
                   {activeFilters}
                 </span>
               )}
             </button>
-          </aside>
+          </div>
         )}
         {railOpen && (
         <aside className={cx(CARD, "scroll flex w-[248px] shrink-0 flex-col overflow-y-auto")}>
@@ -658,7 +659,8 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
               <table className="w-full border-separate border-spacing-0">
                 <thead className="sticky top-0 z-10">
                   <tr className="bg-white/95 backdrop-blur">
-                    <th className="w-10 border-b border-gray-100 px-0 py-0 text-center">
+                    {/* w-12: keeps the checkbox clear of the card's 28px corner arc */}
+                    <th className="w-12 border-b border-gray-100 px-0 py-0 text-center">
                       <span
                         role="checkbox"
                         aria-checked={pageAllChecked}
