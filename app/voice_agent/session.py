@@ -101,6 +101,14 @@ RESUME_AFTER = 0.70            # voice stopped this long ago and no words arrive
 PAUSE_MAX = 4.0                # never hold a line longer than this without words
 # End of turn: Smart Turn listens to HOW the seller stopped. On calls 1/3/4/5 it called 91% of 108
 # real turn ends "finished" and 67% of 36 mid-sentence pauses "not finished".
+# Early finalise. Scribe's running text trails the voice: replaying call 6 on the server, the final words
+# were available a median 0.91 s after the voice stopped, and the text on hand at 0.25 s ended on a
+# different last word in half the pauses ("That is a curious" / "accurate."). Committing 0.25 s after the
+# voice stops returned the final words at a median 0.42 s. So: flush once per pause, and never end a
+# turn while that answer is still on its way.
+FLUSH_ON = os.environ.get("VOICE_AGENT_EARLY_FINALISE", "1") != "0"
+FLUSH_AT = 0.25                # voice quiet this long -> ask Scribe for the final words so far
+FLUSH_WAIT = 0.60              # wait at most this long for them before deciding without
 ST_RUN_AT = 0.20               # run it once the voice has been quiet this long
 ST_DONE = float(os.environ.get("VOICE_AGENT_ST_DONE", "0.85"))   # this sure they finished ->
 ST_FAST = float(os.environ.get("VOICE_AGENT_ST_FAST", "0.60")) * _E  # ...answer after this much silence
@@ -224,6 +232,8 @@ class CallSession:
         self._after_sam_at = 0.0                       # when words heard under Sam were carried into a new turn
         self._pause_onset = 0.0
         self._under_sam_voice = 0.0                    # longest voice run heard during Sam's current line
+        self._flush_key = 0.0                          # vad_last of the pause already flushed
+        self._flush_wait_until = 0.0                   # a flush is out: its final words are due by then
         self._st_key = 0.0                             # vad_last the Smart Turn result belongs to
         self._st_p: float | None = None
         self._st_task: asyncio.Task | None = None
@@ -413,6 +423,9 @@ class CallSession:
             self._expect_commits -= 1  # Scribe's echo of our end-of-turn commit
             self._fix_last_turn(text)
             return
+        if self._flush_wait_until:
+            self._ev("flushed", ms=round((time.monotonic() - self._flush_wait_until + FLUSH_WAIT) * 1000), text=text.strip())
+            self._flush_wait_until = 0.0
         if text.strip():
             self.seg_committed.append(text.strip())
             self.text_changed_at = time.monotonic()
@@ -424,6 +437,8 @@ class CallSession:
         if not self.stt:
             return
         had_partial, sent_partial, sent_turn = bool(self.partial.strip()), self.partial.strip(), self._turn_text()
+        if self.svad and FLUSH_ON and self._flush_key == self.vad_last and not had_partial:
+            return  # this pause was already finalised and nobody has spoken since: committing silence invites phantom words
         if await self.stt.commit() is False:
             return  # too little new audio to commit (Scribe would close the session): no echo is coming
         if had_partial:
@@ -511,6 +526,7 @@ class CallSession:
             return
         if self.phase != "talk":
             return
+        await self._early_finalise(now)
 
         if sam_busy:
             if not self._was_busy:
@@ -616,8 +632,20 @@ class CallSession:
             need = max(need, COMMIT_MID[1])
         if filler_only:
             need, stalled = HARD_CAP, False  # a bare "uh…" is someone about to speak, not an answer
+        if self._flush_wait_until and now < self._flush_wait_until:
+            return  # the final words for this pause are on their way: decide on those
         if silence >= min(need, HARD_CAP) or stalled:
             await self._end_turn(text)
+
+    async def _early_finalise(self, now: float) -> None:
+        """Once per pause, 0.25 s after the voice stops, ask the transcriber for the final words so far."""
+        if not (self.svad and FLUSH_ON and self.stt and self.vad_last) or self._flush_key == self.vad_last:
+            return
+        if self._voice_now(now) or now - self.vad_last < FLUSH_AT or self._echo_pending():
+            return
+        self._flush_key = self.vad_last
+        if await self.stt.commit() is not False:   # False: too little new audio, Scribe would drop the session
+            self._flush_wait_until = now + FLUSH_WAIT
 
     def _smart_turn(self, now: float) -> float | None:
         """P(the seller has finished), judged from the sound of the last 8 s. Runs once per pause,

@@ -1152,3 +1152,49 @@ def test_late_word_correction_restarts_a_reply_nobody_has_heard(monkeypatch):
         assert sess.reply_task is cur
         cur.cancel()
     asyncio.run(run())
+
+
+class FakeSTT:
+    def __init__(self, ok=True):
+        self.commits, self.ok = 0, ok
+
+    async def commit(self):
+        self.commits += 1
+        return self.ok
+
+
+def test_early_finalise_flushes_once_per_pause_and_the_turn_waits_for_it(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad, sess.stt = object(), FakeSTT()
+        now = time.monotonic()
+        sess.vad_last = sess.last_speech = now - 0.1
+        sess.partial, sess.p_turn = "That is a curious", 0.95
+        await sess._step()
+        assert sess.stt.commits == 0                        # voice stopped only 0.1 s ago
+        sess.vad_last = sess.last_speech = time.monotonic() - 0.3
+        await sess._step()
+        assert sess.stt.commits == 1 and ended == []        # asked for the final words; the turn waits
+        await sess._step()
+        assert sess.stt.commits == 1                        # once per pause
+        sess._on_commit("That is accurate.")                # the final words arrive
+        assert sess._turn_text() == "That is accurate." and not sess._flush_wait_until
+        sess.last_speech = time.monotonic() - 0.9
+        await sess._step()
+        assert ended == [("That is accurate.", False)]
+    asyncio.run(run())
+
+
+def test_turn_does_not_wait_forever_for_a_flush_and_silence_is_not_committed_again(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad, sess.stt = object(), FakeSTT()
+        sess.vad_last = sess.last_speech = time.monotonic() - 1.5
+        sess.seg_committed, sess.p_turn = ["It's about three bedrooms."], 0.95
+        sess._flush_key = sess.vad_last
+        sess._flush_wait_until = time.monotonic() - 0.1     # the answer never came: decide without it
+        await sess._step()
+        assert ended == [("It's about three bedrooms.", False)]
+        await S.CallSession._commit_turn(sess)              # the real end-of-turn commit
+        assert sess.stt.commits == 0                        # nothing new was said: no commit of silence
+    asyncio.run(run())
