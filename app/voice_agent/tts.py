@@ -116,7 +116,8 @@ class TTSPool:
         ws = await websockets.connect(url, max_size=2**22, open_timeout=8, ping_interval=10)
         init = {"voices": [self.voice], "xi_api_key": os.environ["ELEVENLABS_API_KEY"]}
         if self.stability is not None:
-            init["voice_settings"] = {"stability": self.stability}
+            # same as the hosted Sam: stability 0.4, similarity 0.8 (speed 1 is the default)
+            init["voice_settings"] = {"stability": self.stability, "similarity": 0.8}
         await ws.send(json.dumps(init))
         self._ka[id(ws)] = asyncio.create_task(self._keepalive(ws))
         return ws
@@ -136,7 +137,8 @@ class TTSPool:
 
     def note_error(self, reply: "TTSReply") -> None:
         """A reply came back with an error frame: if it blames voice_settings, drop them."""
-        if reply.error and self.stability is not None and "voice_settings" in json.dumps(reply.error).lower():
+        if reply.error and self.stability is not None and any(
+                k in json.dumps(reply.error).lower() for k in ("voice_settings", "similarity", "stability")):
             log.warning("tts rejected voice_settings; continuing without them")
             self.stability = None
 

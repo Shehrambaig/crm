@@ -21,10 +21,13 @@ log = logging.getLogger("voice_agent.stt")
 
 URL = "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
 
+# The hosted Sam's keyword list, plus ours.
 KEYTERMS = [
-    "360 Homes", "foreclosure", "sheriff sale", "auction", "HELOC", "lien", "probate",
-    "executor", "bankruptcy", "mortgage", "escrow", "tenant", "month to month",
-    "square feet", "PropStream", "Zillow", "payoff", "past due",
+    "360 Homes", "probate", "executor", "HELOC", "foreclosure", "lien", "bankruptcy",
+    "square feet", "Zillow", "Redfin", "payoff statement", "past due", "arrears",
+    "months behind", "auction", "mortgage", "principal", "reverse mortgage", "tenant",
+    "Section 8", "appraisal", "listed", "realtor", "title", "deed", "inherited", "septic",
+    "foundation", "roof", "sheriff sale", "escrow", "month to month", "PropStream", "payoff",
 ]
 
 
@@ -49,6 +52,8 @@ class ScribeStream:
     async def connect(self) -> None:
         q = [("model_id", "scribe_v3_live"), ("audio_format", "ulaw_8000"),
              ("commit_strategy", "manual"), ("language_code", "en")]
+        if os.environ.get("VOICE_AGENT_FILTER_BACKGROUND", "1") != "0":
+            q.append(("filter_background_audio", "true"))  # hosted Sam: background voice detection on
         q += [("keyterms", k) for k in self.keyterms]
         url = f"{URL}?{urlencode(q)}"
         self._ws = await websockets.connect(

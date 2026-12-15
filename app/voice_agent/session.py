@@ -16,7 +16,8 @@ Where this beats the hosted ElevenAgents Sam (each item is a problem we saw on c
    during grief/foreclosure), Sam cuts in at the next micro-pause, which the hosted
    platform can't do at all. Hard ceiling at 60 s.
 5. Every procedure lives in the cached prompt: no mid-call procedure loads.
-6. A short filler plays only if Sam's first audio is >0.9 s late, and only neutral ones.
+6. One neutral "Mm…" plays only if Sam's first audio is more than 2.5 s late (the
+   hosted Sam's setting).
 7. Opener, "Hello?" and fillers are pre-rendered while the phone rings, so the first
    words after "hello?" start instantly.
 """
@@ -42,14 +43,18 @@ log = logging.getLogger("voice_agent.session")
 # --- tuning (from the research; tune against recorded calls) -------------------------
 SPEC_START_SILENCE = 0.20      # start a speculative draft after this much silence...
 SPEC_START_P = 0.5             # ...if turn_probability is at least this
-COMMIT_HIGH = (0.85, 0.25)     # p >= .85 -> end turn after 250 ms of silence
-COMMIT_MID = (0.60, 0.60)      # p >= .60 -> 600 ms
-COMMIT_LOW = 1.20              # otherwise 1.2 s
-CONTINUATION_HOLD = 1.50       # trailing "and/so/um" or a comma
-HARD_CAP = 2.50                # never wait longer than this once speech stops
+# Turn eagerness, like the hosted agent's setting (it runs on "normal"):
+#   eager = jump in sooner, patient = give the seller more room.
+EAGERNESS = os.environ.get("VOICE_AGENT_TURN_EAGERNESS", "normal").strip().lower()
+_E = {"eager": 0.7, "normal": 1.0, "patient": 1.6}.get(EAGERNESS, 1.0)
+COMMIT_HIGH = (0.85, 0.25 * _E)  # p >= .85 -> end turn after 250 ms of silence (normal)
+COMMIT_MID = (0.60, 0.60 * _E)   # p >= .60 -> 600 ms
+COMMIT_LOW = 1.20 * _E           # otherwise 1.2 s
+CONTINUATION_HOLD = 1.50 * _E    # trailing "and/so/um" or a comma
+HARD_CAP = 2.50 * _E             # never wait longer than this once speech stops
 BARGE_IGNORE_START = 0.30      # ignore the first 300 ms of each Sam reply (echo/clicks)
 BARGE_LONG_WORD_MS = 600       # 1 non-backchannel word counts if speech ran this long
-FILLER_AFTER = 0.90            # play a filler if no audio this long after the turn ended
+FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "2.5"))  # hosted Sam: "Mm..." after 2.5 s
 HELLO_AFTER = 3.0              # "Hello?" into silence after pickup
 NO_ANSWER_GIVEUP = 20.0        # hang up if nobody ever speaks
 RANT_CHECK_SECS = float(os.environ.get("VOICE_AGENT_RANT_CHECK_SECS", "60"))  # first check
@@ -57,8 +62,8 @@ RANT_RECHECK_SECS = 20.0       # if the check said "let them talk", look again t
 MONO_WAIT_PAUSE = 6.0          # once a cut-in is decided, wait this long for a micro-pause
 MICRO_PAUSE = 0.18
 FLOOR_PAUSE_RESET = 2.0        # a pause this long ends the "continuous floor"
-MAX_CALL_SECS = float(os.environ.get("VOICE_AGENT_MAX_CALL_SECS", "600"))  # test build: 10 min
-SILENCE_NUDGE = 6.0            # seller silent this long after Sam finished: "you still with me?"
+MAX_CALL_SECS = float(os.environ.get("VOICE_AGENT_MAX_CALL_SECS", "1800"))  # 30 min, as on the hosted agent
+SILENCE_NUDGE = 10.0           # hosted Sam's turn timeout: silent this long -> "you still with me?"
 STALL_END = HARD_CAP + 0.5     # transcript unchanged this long = turn over, even if the line is noisy
 COMMIT_ECHO_WAIT = 1.5         # Scribe echoes our commit as committed_transcript within this
 RECOVER_TEXT = "Sorry, you cut out on me for a second… say that again?"
@@ -98,7 +103,7 @@ def _asked_yes_no(sam_text: str) -> bool:
         w.pop(0)
     return bool(w) and w[0] in _AUX
 
-FILLERS = ["Mm-hmm…", "Mm…"]  # neutral only: never "Okay…" (it lands badly after bad news)
+FILLERS = ["Mm…"]  # the hosted Sam's single neutral filler, at most one per reply
 
 
 def _words(t: str) -> list[str]:

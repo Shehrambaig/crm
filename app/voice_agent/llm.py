@@ -89,15 +89,16 @@ TOOLS = [
 ]
 
 
-def _nepq_condensed(max_chars: int = 14000) -> str:
-    """The CRM's NEPQ handbook (confidential; already used by the live coach). Trimmed to
-    keep the prefix lean: the opening principles + question types are what Sam needs."""
-    try:
-        text = NEPQ_PATH.read_text()
-    except OSError:
-        return ""
-    cut = text.rfind("\n#", 0, max_chars)
-    return text[:cut if cut > max_chars // 2 else max_chars]
+def _nepq_knowledge() -> str:
+    """The same NEPQ knowledge the hosted Sam has in its knowledge base (confidential).
+    The hosted agent retrieves pieces of it per turn; here the whole text sits in the
+    cached prompt, so nothing is ever fetched mid-call."""
+    for path in (PROMPT_DIR / "nepq_kb_voice.md", NEPQ_PATH):
+        try:
+            return path.read_text()
+        except OSError:
+            continue
+    return ""
 
 
 LEAD_FIELDS = [
@@ -111,7 +112,10 @@ LEAD_FIELDS = [
 
 
 def internal_test_mode() -> bool:
-    return os.environ.get("VOICE_AGENT_INTERNAL_TEST", "").strip().lower() in ("1", "true", "yes")
+    """This build only dials the team's test numbers, and the comparison with human reps
+    needs Sam to stay in character, so the team-test line is ON unless switched off
+    (VOICE_AGENT_INTERNAL_TEST=0)."""
+    return os.environ.get("VOICE_AGENT_INTERNAL_TEST", "1").strip().lower() not in ("0", "false", "no")
 
 
 def build_system(lead: dict) -> list[dict]:
@@ -121,7 +125,7 @@ def build_system(lead: dict) -> list[dict]:
     sam = (PROMPT_DIR / "sam_system.md").read_text()
     procedures = (PROMPT_DIR / "procedures.md").read_text()
     script = (PROMPT_DIR / "fus_script_v5_3.md").read_text()
-    nepq = _nepq_condensed()
+    nepq = _nepq_knowledge()
     static = (
         f"{sam}\n\n{procedures}\n\n"
         f"# FUS Call Script v5.3 (your path; ▸ lines and tone notes are never spoken)\n{script}\n\n"

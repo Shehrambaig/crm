@@ -263,8 +263,12 @@ async def media(ws: WebSocket) -> None:
 
 
 def _prune_recordings() -> None:
-    """Delete recordings older than VOICE_AGENT_RETENTION_DAYS (default 14)."""
-    days = float(os.environ.get("VOICE_AGENT_RETENTION_DAYS", "14"))
+    """Recordings are kept forever (they are compared against human calls). Nothing is
+    deleted unless VOICE_AGENT_RETENTION_DAYS is set on purpose."""
+    raw = os.environ.get("VOICE_AGENT_RETENTION_DAYS", "").strip()
+    if not raw:
+        return
+    days = float(raw)
     cutoff = time.time() - days * 86400
     for f in REC_DIR.glob("*.wav"):
         try:

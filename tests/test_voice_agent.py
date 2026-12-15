@@ -610,10 +610,10 @@ def test_silent_seller_gets_a_nudge_then_the_call_ends(monkeypatch):
 
         sess._reply, sess._shutdown = fake_reply, fake_shutdown
         for _ in range(4):
-            sess.idle_since = time.monotonic() - 7
+            sess.idle_since = time.monotonic() - 11
             await sess._step()
             await asyncio.sleep(0)
-        assert len(nudged) == 3 and "silence for 6 seconds" in nudged[0]
+        assert len(nudged) == 3 and "silence for 10 seconds" in nudged[0]
         assert shut == ["no_response"]
     asyncio.run(run())
 
@@ -688,12 +688,12 @@ def test_no_room_and_declined_money_block_the_passoff():
 def test_system_prompt_is_static_and_test_line_is_gated(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     from app.voice_agent import llm
-    monkeypatch.delenv("VOICE_AGENT_INTERNAL_TEST", raising=False)
+    monkeypatch.setenv("VOICE_AGENT_INTERNAL_TEST", "0")
     a = llm.build_system({"seller_first_name": "Linda"})
     b = llm.build_system({"seller_first_name": "Oscar"})
     assert a[0]["text"] == b[0]["text"] and "{{" not in a[0]["text"]     # shared cache prefix
     assert "Linda" in a[1]["text"] and "INTERNAL TEST MODE" not in a[0]["text"] + a[1]["text"]
-    monkeypatch.setenv("VOICE_AGENT_INTERNAL_TEST", "1")
+    monkeypatch.delenv("VOICE_AGENT_INTERNAL_TEST", raising=False)   # default in this test build: on
     assert "INTERNAL TEST MODE" in llm.build_system({})[1]["text"]
 
 
@@ -715,3 +715,14 @@ def test_bogus_media_timestamp_does_not_allocate(monkeypatch):
     p = Playout(send)
     p.add_inbound(base64.b64encode(b"\xff" * 160).decode(), 10**12)
     assert len(p.rec_in) == 0
+
+
+def test_recordings_are_never_deleted_by_default(monkeypatch, tmp_path):
+    from app.voice_agent import routes as R
+    old = tmp_path / "old.wav"
+    old.write_bytes(b"x")
+    os.utime(old, (1, 1))                      # decades old
+    monkeypatch.setattr(R, "REC_DIR", tmp_path)
+    monkeypatch.delenv("VOICE_AGENT_RETENTION_DAYS", raising=False)
+    R._prune_recordings()
+    assert old.exists()
