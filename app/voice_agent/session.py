@@ -63,7 +63,11 @@ BARGE_IGNORE_START = 0.30      # ignore the first 300 ms of each Sam reply (echo
 BARGE_LONG_WORD_MS = 600       # 1 non-backchannel word counts if speech ran this long
 FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "2.5"))  # hosted Sam: "Mm..." after 2.5 s
 HELLO_AFTER = 3.0              # "Hello?" into silence after pickup
-NO_ANSWER_GIVEUP = 20.0        # hang up if nobody ever speaks
+NO_ANSWER_GIVEUP = float(os.environ.get("VOICE_AGENT_NO_ANSWER_SECS", "40"))  # hang up if nobody ever speaks
+# (a forwarded line counts as answered while it is still ringing: 20 s was too short)
+BARGE_ECHO_DB = 10.0           # a burst this far below the caller's usual level is echo/noise, not a barge-in
+CUTIN_HOLD = 5.0               # a rant cut-in keeps the floor this long even if the seller talks on
+FILLER_ONLY = {"uh", "um", "er", "erm", "hmm", "mm", "ah", "eh"}
 RANT_CHECK_SECS = float(os.environ.get("VOICE_AGENT_RANT_CHECK_SECS", "60"))  # first check
 RANT_RECHECK_SECS = 20.0       # if the check said "let them talk", look again this often
 MONO_WAIT_PAUSE = 6.0          # once a cut-in is decided, wait this long for a micro-pause
@@ -172,6 +176,8 @@ class CallSession:
         self.cutins = 0
         self.badline_uses = 0
         self.barge_hold_until = 0.0
+        self.burst_db = -90.0        # loudest frame of the current speech burst
+        self.caller_db = None        # running level of the caller's speech (while Sam is silent)
         self._mono_armed_at = 0.0
         self._mono_next_check = 0.0
         self._tick_task: asyncio.Task | None = None
@@ -285,6 +291,10 @@ class CallSession:
         if speech:
             if not self.vad_speech:
                 self.speech_onset = now
+                self.burst_db = db
+            self.burst_db = max(self.burst_db, db)
+            if not (self.playout and self.playout.speaking):  # the caller's own level, learned while Sam is quiet
+                self.caller_db = db if self.caller_db is None else 0.97 * self.caller_db + 0.03 * db
                 if not self.floor_start or now - self.last_speech > FLOOR_PAUSE_RESET:
                     self.floor_start = now
             self.last_speech = now
@@ -323,11 +333,13 @@ class CallSession:
         later, repeating text we already took: expect it and drop it."""
         if not self.stt:
             return
-        if self.partial.strip():
+        had_partial, sent_partial, sent_turn = bool(self.partial.strip()), self.partial.strip(), self._turn_text()
+        if await self.stt.commit() is False:
+            return  # too little new audio to commit (Scribe would close the session): no echo is coming
+        if had_partial:
             self._expect_commits += 1
             self._expect_until = time.monotonic() + COMMIT_ECHO_WAIT
-            self._sent_partial, self._sent_turn = self.partial.strip(), self._turn_text()
-        await self.stt.commit()
+            self._sent_partial, self._sent_turn = sent_partial, sent_turn
 
     def _fix_last_turn(self, final: str) -> None:
         """The turn can end before Scribe's last partial arrives. Its commit echo carries the
@@ -422,6 +434,9 @@ class CallSession:
         if _is_backchannel(text) and not _asked_yes_no(self.last_sam_text):
             need = max(need, COMMIT_LOW)  # a bare "yeah." after a statement: they may go on
         stalled = bool(self.text_changed_at) and now - self.text_changed_at >= STALL_END
+        ws = _words(text)
+        if ws and all(w.strip("-.…,") in FILLER_ONLY for w in ws):
+            need, stalled = HARD_CAP, False  # a bare "uh…" is someone about to speak, not an answer
         if silence >= min(need, HARD_CAP) or stalled:
             await self._end_turn(text)
 
@@ -521,6 +536,8 @@ class CallSession:
         sam_words = " ".join(_words(self.reply_text))
         if len(words) >= 3 and " ".join(words) in sam_words:
             return  # our own voice echoing back
+        if self.caller_db is not None and self.burst_db < self.caller_db - BARGE_ECHO_DB:
+            return  # far quieter than this caller talks: Sam's echo or room noise that Scribe turned into words
         real = [w for w in words if w not in BACKCHANNEL]
         long_burst = self.vad_speech and (now - self.speech_onset) * 1000 >= BARGE_LONG_WORD_MS
         if len(real) >= 2 or (len(real) >= 1 and long_burst):
@@ -528,6 +545,7 @@ class CallSession:
 
     async def _barge_in(self, text: str) -> None:
         self._ev("barge_in", text=text, sam_partial=self.reply_text)
+        self.barge_hold_until = time.monotonic() + 0.4  # the cancelled reply is "busy" for a tick: no double fire
         self._drop_spec()
         if self.reply_task and not self.reply_task.done():
             self.reply_task.cancel()
@@ -602,7 +620,7 @@ class CallSession:
             if name and "name" in self.pre and self.playout:
                 self.playout.enqueue(self.pre["name"])  # instant attention-getter while Sonnet writes the line
                 self._ev("sam", text=f"{name}…", fixed="name")
-            self.barge_hold_until = time.monotonic() + (0.8 if self.cutins == 1 else 1.5)
+            self.barge_hold_until = time.monotonic() + CUTIN_HOLD  # finish the short line: yielding at once sounded like a glitch
             self._drop_spec()
             self.rant_gist = ""
         self._ev("seller", text=text, cutin=cutin)

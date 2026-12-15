@@ -752,3 +752,62 @@ def test_commit_echo_corrects_a_turn_that_ended_early(monkeypatch):
     sess._expect_commits, sess._expect_until = 1, time.monotonic() + 1
     sess._on_commit("We owe about ninety thousand.")
     assert sess.brain.messages[-1]["content"] == "We owe about ninety thousand."
+
+
+# ---- fixes from the first real call (2026-12-15) ----
+
+def test_commit_is_skipped_without_enough_new_audio():
+    """Scribe closes the session on a commit with under 0.3 s of uncommitted audio."""
+    from app.voice_agent import stt as STT
+
+    class WS:
+        def __init__(self): self.sent = []
+        async def send(self, m): self.sent.append(m)
+
+    async def run():
+        st = STT.ScribeStream(lambda *a: None, lambda *a: None)
+        st._ws = WS()
+        assert await st.commit() is False and st._ws.sent == []
+        await st.send_audio(b"\xff" * STT.MIN_COMMIT_BYTES)
+        assert await st.commit() is True
+        assert await st.commit() is False  # a second commit straight after: skipped, not sent
+        assert len(st._ws.sent) == 2
+    asyncio.run(run())
+
+
+def test_bare_filler_is_not_an_answer(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.partial, sess.p_turn = "Uh-", 0.9
+        sess.last_speech = time.monotonic() - 1.8   # past the continuation hold
+        sess.text_changed_at = time.monotonic() - 5
+        await sess._step()
+        assert ended == []
+        sess.last_speech = time.monotonic() - (S.HARD_CAP + 0.1)
+        await sess._step()
+        assert ended == [("Uh-", False)]
+    asyncio.run(run())
+
+
+def test_quiet_burst_does_not_stop_sam(monkeypatch):
+    """Sam's echo or room noise that Scribe turns into words is far below the caller's level."""
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        hits = []
+
+        async def fake_barge(text): hits.append(text)
+        sess._barge_in = fake_barge
+        sess.playout = object()
+        sess.reply_started = time.monotonic() - 2
+        sess.reply_text = "No rush, take your time."
+        sess.caller_db, sess.burst_db = -20.0, -33.0
+        await sess._check_barge_in(time.monotonic(), "Same here.")
+        assert hits == []
+        sess.burst_db = -22.0
+        await sess._check_barge_in(time.monotonic(), "Hold on a second.")
+        assert hits == ["Hold on a second."]
+    asyncio.run(run())
+
+
+def test_cutin_holds_the_floor():
+    assert S.CUTIN_HOLD >= 4.0 and S.NO_ANSWER_GIVEUP >= 30

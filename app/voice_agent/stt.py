@@ -31,6 +31,9 @@ KEYTERMS = [
 ]
 
 
+MIN_COMMIT_BYTES = 3200  # 0.4 s of 8 kHz mu-law; Scribe's floor is 0.3 s
+
+
 class ScribeStream:
     """One per call. on_partial(text, turn_probability) and on_commit(text) are sync callbacks."""
 
@@ -45,6 +48,7 @@ class ScribeStream:
         self._started = asyncio.Event()
         self._ws = None
         self._reader: asyncio.Task | None = None
+        self._uncommitted = 0
         self._first = True
         self.connected = asyncio.Event()
         self.last_partial_at = 0.0
@@ -106,19 +110,26 @@ class ScribeStream:
         if self._first and self.previous_text:
             msg["previous_text"] = self.previous_text
         self._first = False
+        self._uncommitted += len(ulaw)
         try:
             await self._ws.send(json.dumps(msg))
         except websockets.ConnectionClosed:
             pass
 
-    async def commit(self) -> None:
+    async def commit(self) -> bool:
+        """Scribe CLOSES the session if a commit arrives with under 0.3 s of uncommitted audio
+        (seen live: two commits 40 ms apart dropped the socket mid-call). Skip those."""
+        if self._uncommitted < MIN_COMMIT_BYTES:
+            return False
         if self._ws:
+            self._uncommitted = 0
             try:
                 # The form the API reference and the SDK use: an empty audio chunk with commit=true.
                 await self._ws.send(json.dumps({"message_type": "input_audio_chunk", "audio_base_64": "",
                                                 "commit": True, "sample_rate": 8000}))
             except websockets.ConnectionClosed:
                 pass
+        return True
 
     async def close(self) -> None:
         self._closing = True
