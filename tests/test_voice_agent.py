@@ -1173,7 +1173,7 @@ def test_early_finalise_flushes_once_per_pause_and_the_turn_waits_for_it(monkeyp
         sess.partial, sess.p_turn = "That is a curious", 0.95
         await sess._step()
         assert sess.stt.commits == 0                        # voice stopped only 0.1 s ago
-        sess.vad_last = sess.last_speech = time.monotonic() - 0.3
+        sess.vad_last = sess.last_speech = time.monotonic() - 0.5
         await sess._step()
         assert sess.stt.commits == 1 and ended == []        # asked for the final words; the turn waits
         await sess._step()
@@ -1214,7 +1214,7 @@ def test_shadow_judge_is_logged_and_never_changes_the_turn(monkeypatch):
         monkeypatch.setattr(judge, "ask", fake_ask)
         monkeypatch.setattr(judge, "enabled", lambda: True)
         sess.svad, sess.stt = object(), FakeSTT()
-        sess.vad_last = sess.last_speech = time.monotonic() - 0.3
+        sess.vad_last = sess.last_speech = time.monotonic() - 0.5
         sess.partial, sess.p_turn = "That is a curious", 0.95
         await sess._step()                                   # early finalise sent
         sess._on_commit("That is accurate.")
@@ -1235,3 +1235,102 @@ def test_shadow_judge_off_without_a_key(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     monkeypatch.setenv("VOICE_AGENT_JUDGE_SHADOW", "0")
     assert not judge.enabled()
+
+
+def test_words_before_sam_makes_a_sound_stay_in_the_turn(monkeypatch):
+    """Call 7: "That's why." arrived while Sam's reply was still being written. It was dropped and
+    nobody had the turn for 11 s."""
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.playout = FakePlayout()
+        sess.playout.speaking = False                        # Sam has not made a sound yet
+
+        async def never():
+            await asyncio.sleep(30)
+
+        sess.reply_task = asyncio.create_task(never())      # reply in flight, no audio yet
+        sess._reply_has_audio = False
+        sess.reply_started = time.monotonic() - 1.0
+        sess._was_busy = True
+        sess.partial = "That"
+        await sess._check_barge_in(time.monotonic(), "That")
+        ev = [e for e in sess.events if e["kind"] == "barge_in"][0]
+        assert ev["pre_audio"] is True and sess._was_busy is False and sess._unanswered_at
+        sess.partial, sess.p_turn = "That's why.", 0.95
+        sess.last_speech = time.monotonic() - 0.9
+        await asyncio.sleep(0)
+        await sess._step()
+        assert ended == [("That's why.", False)]             # kept as the seller's turn, not dropped
+        assert not [e for e in sess.events if e["kind"] == "under_sam_dropped"]
+    asyncio.run(run())
+
+
+def test_reply_cancelled_by_a_sound_that_came_to_nothing_is_answered_anyway(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        replies = []
+
+        async def fake_reply(spec, note):
+            replies.append(spec)
+
+        sess._reply = fake_reply
+        sess._unanswered_at = time.monotonic() - 2.0
+        sess.last_speech = time.monotonic() - 2.0
+        await sess._step()
+        await asyncio.sleep(0)
+        assert replies == [None] and not sess._unanswered_at
+    asyncio.run(run())
+
+
+def test_lone_word_under_sam_is_dropped_when_the_judge_says_it_is_no_interruption(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad = object()
+        sess._was_busy, sess._under_sam_voice = True, 0.4   # a real sound was heard under Sam
+        sess._interrupt_p[S._norm("Ugh.")] = 0.07
+        sess.partial = "Ugh."
+        sess.last_speech = time.monotonic() - 0.1
+        await sess._step()
+        ev = [e for e in sess.events if e["kind"] == "under_sam_dropped"]
+        assert ev and ev[0]["why"] == "judge" and ended == []
+        # the same sound with a judge verdict of "real interruption" is kept
+        sess._was_busy, sess._under_sam_voice = True, 0.4
+        sess._interrupt_p[S._norm("Wait.")] = 0.95
+        sess.partial = "Wait."
+        await sess._step()
+        assert len([e for e in sess.events if e["kind"] == "under_sam_dropped"]) == 1
+    asyncio.run(run())
+
+
+def test_sam_follows_up_three_seconds_after_a_bare_listening_noise(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        replies = []
+
+        async def fake_reply(spec, note):
+            replies.append(spec)
+
+        sess._reply = fake_reply
+        sess._ack_only = True
+        sess.idle_since = time.monotonic() - 3.2
+        sess.last_speech = time.monotonic() - 3.2
+        await sess._step()
+        await asyncio.sleep(0)
+        assert replies == [None] and not sess._ack_only
+        assert "listening noise" in sess.brain.messages[-1]["content"]
+    asyncio.run(run())
+
+
+def test_early_finalise_waits_when_the_pause_looks_mid_sentence(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad, sess.stt, sess.smart_turn = object(), FakeSTT(), None
+        sess.speech_onset = time.monotonic() - 2.0
+        sess.vad_last = sess.last_speech = time.monotonic() - 0.5
+        sess.partial, sess.p_turn = "There is termites and", 0.3
+        await sess._step()
+        assert sess.stt.commits == 0                          # "…and": more is coming, don't freeze the fragment
+        sess.vad_last = sess.last_speech = time.monotonic() - 1.0
+        await sess._step()
+        assert sess.stt.commits == 1                          # still flushed before the turn can end
+    asyncio.run(run())

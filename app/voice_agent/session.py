@@ -108,6 +108,11 @@ PAUSE_MAX = 4.0                # never hold a line longer than this without word
 # turn while that answer is still on its way.
 FLUSH_ON = os.environ.get("VOICE_AGENT_EARLY_FINALISE", "1") != "0"
 FLUSH_AT = 0.25                # voice quiet this long -> ask Scribe for the final words so far
+FLUSH_ST_WAIT = 0.42           # give the sound judge this long to answer before flushing without it
+FLUSH_OPEN_AT = 0.90           # a pause that looks mid-sentence ("there is termites", "uh", "…so") is flushed this late:
+                               # finalising a fragment freezes it before the rest of the sentence can correct it
+ACK_FOLLOWUP = 3.0             # Sam only said "Mm-hm" and the seller stayed quiet this long -> he picks it back up
+JUDGE_INTERRUPT_MIN = float(os.environ.get("VOICE_AGENT_JUDGE_INTERRUPT_MIN", "0.5"))
 FLUSH_WAIT = 0.60              # wait at most this long for them before deciding without
 ST_RUN_AT = 0.20               # run it once the voice has been quiet this long
 ST_DONE = float(os.environ.get("VOICE_AGENT_ST_DONE", "0.85"))   # this sure they finished ->
@@ -233,6 +238,9 @@ class CallSession:
         self._pause_onset = 0.0
         self._under_sam_voice = 0.0                    # longest voice run heard during Sam's current line
         self._shadow_tasks: set = set()
+        self._interrupt_p: dict = {}                   # OpenAI judge: P(real interruption) per words heard under Sam
+        self._unanswered_at = 0.0                      # a seller turn whose reply was cancelled before any sound
+        self._ack_only = False                         # Sam's last line was only a listening noise
         self._flush_key = 0.0                          # vad_last of the pause already flushed
         self._flush_wait_until = 0.0                   # a flush is out: its final words are due by then
         self._st_key = 0.0                             # vad_last the Smart Turn result belongs to
@@ -262,6 +270,8 @@ class CallSession:
 
         async def run():
             res = await judge.ask(sam, seller_text, questions)
+            if about == "interrupt" and res.get("interrupt") is not None:
+                self._interrupt_p[_norm(seller_text)] = res["interrupt"]
             self._ev("judge", about=about, asked_at=t_asked, text=seller_text[-100:], **res)
 
         try:
@@ -568,6 +578,8 @@ class CallSession:
             self._paused_at = 0.0
             if self.playout:
                 self.playout.resume()
+        if self._was_busy and self._unanswered_at:
+            self._was_busy = False  # he never made a sound: these words are the seller still talking
         if self._was_busy:  # Sam has just finished speaking
             self._was_busy = False
             if self._cutin_hold:
@@ -592,14 +604,19 @@ class CallSession:
                 await self._commit_turn()
                 self._reset_turn()
                 return
+            jp = self._interrupt_p.get(_norm(text))
+            heard = bool(self.svad and self._under_sam_voice >= 0.15)
             if (len(ws0) == 1 and not re.search(r"[\d-]", text.strip(" -.…"))
-                    and not (self.svad and self._under_sam_voice >= 0.15)):
+                    and (not heard or (jp is not None and jp < JUDGE_INTERRUPT_MIN))):
                 # ONE word picked up while Sam was still talking. On calls 3-5 these were his own voice
                 # echoing back ("Hi.", "Nothing.", "No.") and he answered them, once saving a declined
                 # price the seller never gave. With the voice detector running, a lone word is kept only
                 # if a voice was really heard under Sam (a quick "No." over his last word); without it,
                 # a lone word under Sam is never a turn. A real answer given after he stops is unaffected.
-                self._ev("under_sam_dropped", text=text)
+                # Call 7: a stray "Ugh." WAS a real sound, so it was kept and Sam answered it ("Sounds like
+                # that's a headache"). The OpenAI judge had scored it 0.07 as an interruption: when its
+                # verdict is in, a lone word is kept only if it is a real one.
+                self._ev("under_sam_dropped", text=text, why="judge" if heard else "no_voice", p=jp)
                 await self._commit_turn()
                 self._reset_turn()
                 return
@@ -612,6 +629,23 @@ class CallSession:
                 self._after_sam_at = now
                 silence = 0.0
         if not text:
+            if self._unanswered_at and now - self._unanswered_at >= 1.5 and not self._voice_now(now):
+                # the seller's sound that stopped Sam's reply came to nothing: answer the turn still waiting
+                self._unanswered_at = 0.0
+                self._ev("reply_resumed")
+                self.reply_task = asyncio.create_task(self._reply(None, ""))
+                return
+            if (self._ack_only and self.idle_since and now - self.idle_since >= ACK_FOLLOWUP
+                    and silence >= ACK_FOLLOWUP and not self._voice_now(now)):
+                # Call 7: Sam answered "…on the property, so" with "Mm-hm." and both sides waited 7 s.
+                self._ack_only = False
+                self.idle_since = 0.0
+                self._ev("ack_followup")
+                self.brain.add_user("[SYSTEM: you only made a listening noise and the seller has stayed quiet for "
+                                    "3 seconds: they are waiting for you. Pick it back up now. In a few words reflect "
+                                    "what they last said, then ask the next script question.]")
+                self.reply_task = asyncio.create_task(self._reply(None, ""))
+                return
             if (self.idle_since and now - self.idle_since >= SILENCE_NUDGE and silence >= SILENCE_NUDGE
                     and not self._echo_pending()):
                 await self._nudge()
@@ -670,9 +704,21 @@ class CallSession:
         """Once per pause, 0.25 s after the voice stops, ask the transcriber for the final words so far."""
         if not (self.svad and FLUSH_ON and self.stt and self.vad_last) or self._flush_key == self.vad_last:
             return
-        if self._voice_now(now) or now - self.vad_last < FLUSH_AT or self._echo_pending():
+        quiet = now - self.vad_last
+        if self._voice_now(now) or quiet < FLUSH_AT or self._echo_pending():
+            return
+        text = self._turn_text()
+        ws = _words(text)
+        st = self._smart_turn(now)
+        if st is None and self.smart_turn and quiet < FLUSH_ST_WAIT:
+            return  # the sound judge answers in ~0.15 s: let it have a say
+        open_ = bool(ws) and ((ws[-1] in CONT_WORDS) or text.rstrip().endswith((",", "-", "…"))
+                              or all(w.strip("-.…,") in FILLER_ONLY for w in ws))
+        if (open_ or (st is not None and st <= ST_OPEN)) and quiet < FLUSH_OPEN_AT:
             return
         self._flush_key = self.vad_last
+        if not self.partial.strip() and self.vad_last - self.speech_onset < 0.4:
+            return  # a short sound with no words: finalising it only invites a phantom word
         if await self.stt.commit() is not False:   # False: too little new audio, Scribe would drop the session
             self._flush_wait_until = now + FLUSH_WAIT
 
@@ -832,11 +878,22 @@ class CallSession:
                       and (now - self.speech_onset) * 1000 >= BARGE_LONG_WORD_MS)
         if self._paused_at:
             long_burst = True   # already held on 0.4 s of real voice: one real word settles it
-        if len(real) >= 2 or (len(real) >= 1 and long_burst):
+        pre_audio = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio
+                         and not self._cutin_hold)
+        if len(real) >= 2 or (len(real) >= 1 and (long_burst or pre_audio)):
             await self._barge_in(text)
 
     async def _barge_in(self, text: str) -> None:
-        self._ev("barge_in", text=text, sam_partial=self.reply_text, held=bool(self._paused_at))
+        # Call 7: "That's why." / "Foundation." came just as Sam was about to answer. His reply was
+        # cancelled, the words were then thrown away as noise under his voice (he had not made a sound),
+        # and nobody had the turn for 11 s. Before any audio, new words are the seller still talking:
+        # keep them, and the turn already sent stays in the history for the next reply to answer.
+        pre_audio = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio
+                         and not self._cutin_hold)
+        self._ev("barge_in", text=text, sam_partial=self.reply_text, held=bool(self._paused_at), pre_audio=pre_audio)
+        if pre_audio:
+            self._was_busy = False
+            self._unanswered_at = time.monotonic()
         self._paused_at = 0.0
         self.barge_hold_until = time.monotonic() + 0.4  # the cancelled reply is "busy" for a tick: no double fire
         self._drop_spec()
@@ -897,6 +954,8 @@ class CallSession:
         self._reset_turn()
         self.floor_start = 0.0
         self.nudges = 0
+        self._unanswered_at = 0.0
+        self._ack_only = False
         self.checklist.turn_done()
         user = text
         note_extra = ""
@@ -1095,6 +1154,8 @@ class CallSession:
         self._ev("sam", text=self.reply_text, first_token_ms=res.first_token_ms,
                  cache_read=res.cache_read, tools=tool_names, filler=filler_played)
         self.brain.add_assistant(self.reply_text, res.tools)
+        said = re.sub(r"\[[^\]]*\]", "", self.reply_text)
+        self._ack_only = bool(said.strip()) and "?" not in said and len(_words(said)) <= 3 and not ending
         self.last_sam_text = self.reply_text or self.last_sam_text
         if re.search(r"cut out on me", self.reply_text, re.I):
             self.badline_uses += 1
