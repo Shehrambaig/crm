@@ -936,3 +936,173 @@ def test_lone_word_under_sam_is_never_a_turn(monkeypatch):
             await sess._step()
             assert (sess._turn_text() == "") is dropped, word
     asyncio.run(run())
+
+
+# --- local listening models: transcriber gate, pause-and-resume, Smart Turn -----------------
+
+class FakePlayout:
+    def __init__(self):
+        self.speaking, self.paused, self.cleared = True, False, False
+        self.last_voice_frame_at = 0.0
+
+    def pause(self):
+        self.paused = True
+
+    def resume(self):
+        self.paused = False
+
+    async def clear(self):
+        self.cleared, self.paused = True, False
+        return []
+
+
+def test_playout_pause_holds_the_line_and_resume_continues():
+    async def run():
+        sent = []
+
+        async def send(o):
+            sent.append(o)
+
+        p = Playout(send, record=False)
+        p.start("MZ1")
+        p.enqueue(bytes([0x7F]) * 8000, mark="a")  # 1 s
+        await asyncio.sleep(0.1)
+        p.pause()
+        left = len(p.voice)
+        n = len([o for o in sent if o["event"] == "media"])
+        await asyncio.sleep(0.2)
+        assert len(p.voice) == left and p.speaking          # nothing consumed, still "talking"
+        assert len([o for o in sent if o["event"] == "media"]) > n   # the line stays alive
+        assert not [o for o in sent if o["event"] == "mark"]         # the mark is not fired early
+        p.resume()
+        await asyncio.sleep(0.15)
+        assert len(p.voice) < left
+        await p.stop()
+    asyncio.run(run())
+
+
+def test_ears_models_load_and_silence_is_not_speech():
+    from app.voice_agent import ears
+    vad_cls, st = ears.load()
+    if vad_cls is None:
+        pytest.skip("onnxruntime not installed")
+    v = vad_cls()
+    probs = []
+    for _ in range(50):
+        probs += v.feed(bytes([0xFF]) * 160)
+    assert probs and max(probs) < S.VAD_ON   # (Silero is not near 0 on pure digital silence; it stays under the bar)
+    assert ears.whisper_features(ears.upsample_8k_to_16k(ears.ulaw_to_float(bytes([0xFF]) * 8000))).shape == (1, 80, 800)
+    assert st is None or 0.0 <= st.complete_prob(bytes([0xFF]) * 16000) <= 1.0
+
+
+def test_transcriber_gets_silence_under_sam_until_a_voice_is_heard(monkeypatch):
+    sess, _ = make_session(monkeypatch)
+    sess.svad = object()            # "the detector is running"; state is set by hand below
+    sess.playout = FakePlayout()
+    noise = bytes([0x55]) * 160
+    out = [sess._gate(noise) for _ in range(5)]
+    assert all(o == bytes([0xFF]) * 160 for o in out)       # faint sound under Sam never reaches Scribe
+    sess.vad_speech = True                                   # a real voice
+    first = sess._gate(noise)
+    assert first == noise * 6                                # the held-back onset, then the live frame
+    assert sess._gate(noise) == noise
+    sess.vad_speech = False
+    sess.playout.speaking = False                            # Sam is not talking: everything passes
+    assert sess._gate(noise) == noise
+
+
+def test_voice_under_sam_pauses_him_and_no_words_resumes(monkeypatch):
+    sess, _ = make_session(monkeypatch)
+    sess.svad = object()
+    sess.playout = FakePlayout()
+    now = time.monotonic()
+    sess.reply_started = now - 2.0
+    sess.vad_speech, sess.speech_onset, sess.vad_last = True, now - 0.2, now
+    sess._check_pause(now, "")
+    assert not sess.playout.paused                            # 0.2 s of sound is not enough
+    sess.speech_onset = now - 0.45
+    sess._check_pause(now, "")
+    assert sess.playout.paused and sess.events[-1]["kind"] == "paused"
+    sess.vad_speech, sess.vad_last = False, now - 0.3
+    sess._check_pause(now, "")
+    assert sess.playout.paused                                # still waiting to see if words arrive
+    sess.vad_last = now - 0.8
+    sess._check_pause(now, "")
+    assert not sess.playout.paused and sess.events[-1]["why"] == "no_words"
+    sess.vad_speech, sess.vad_last = True, now                # the same burst of voice carries on
+    sess._check_pause(now, "")
+    assert not sess.playout.paused                            # one hold per burst: no flicker
+    sess.speech_onset = now - 0.41                            # a new burst
+    sess._check_pause(now, "")
+    assert sess.playout.paused
+
+
+def test_backchannel_while_held_resumes_and_real_word_stops_him(monkeypatch):
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        sess.svad = object()
+        sess.playout = FakePlayout()
+        now = time.monotonic()
+        sess.reply_started = now - 2.0
+        sess.playout.pause()
+        sess._paused_at, sess.vad_last = now - 0.5, now - 0.35
+        sess._check_pause(now, "Mm-hmm.")
+        assert not sess.playout.paused and sess.events[-1]["why"] == "backchannel"
+        sess.playout.pause()
+        sess._paused_at = now - 0.5
+        sess.reply_text = "So how long have you owned the place?"
+        await sess._check_barge_in(now, "Wait.")
+        assert sess.playout.cleared and sess.events[-1]["kind"] == "barge_in" and not sess._paused_at
+    asyncio.run(run())
+
+
+def test_cut_in_line_is_never_paused(monkeypatch):
+    sess, _ = make_session(monkeypatch)
+    sess.svad = object()
+    sess.playout = FakePlayout()
+    now = time.monotonic()
+    sess.reply_started = now - 2.0
+    sess.barge_hold_until = now + 5.0                         # the rant cut-in keeps the floor
+    sess.vad_speech, sess.speech_onset, sess.vad_last = True, now - 1.0, now
+    sess._check_pause(now, "")
+    assert not sess.playout.paused
+
+
+def test_smart_turn_shortens_a_finished_turn_and_holds_an_unfinished_one(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.smart_turn = object()
+        now = time.monotonic()
+        sess.vad_last = sess._st_key = now - 0.65
+        sess._st_p = 0.95                                     # the voice says "finished"
+        sess.partial, sess.p_turn = "It's about three bedrooms.", 0.1   # Scribe alone would wait 1.2 s
+        sess.last_speech = now - 0.65
+        await sess._step()
+        assert ended == [("It's about three bedrooms.", False)]
+
+        sess, ended = make_session(monkeypatch)
+        sess.smart_turn = object()
+        now = time.monotonic()
+        sess.vad_last = sess._st_key = now - 0.5
+        sess._st_p = 0.05                                     # the voice says "more coming"
+        sess.partial, sess.p_turn = "It's like around two hundred.", 0.95   # Scribe alone would end at 0.2 s
+        sess.last_speech = now - 0.5
+        await sess._step()
+        assert ended == []
+        sess.last_speech = time.monotonic() - (S.ST_HOLD + 0.1)
+        await sess._step()
+        assert ended
+    asyncio.run(run())
+
+
+def test_lone_word_under_sam_is_kept_when_a_voice_was_really_heard(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad = object()
+        sess._was_busy = True
+        sess._under_sam_voice = 0.3                           # the detector heard a real "No." over Sam
+        sess.partial, sess.p_turn = "No.", 0.9
+        sess.last_speech = time.monotonic() - 1.0
+        await sess._step()
+        assert sess._turn_text() == "No."                     # kept, with a fresh pause
+    asyncio.run(run())

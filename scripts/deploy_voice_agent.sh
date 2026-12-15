@@ -44,6 +44,20 @@ $SSH "$HOST" '
   ./.venv/bin/python -c "import websockets, dotenv; assert int(websockets.__version__.split(\".\")[0]) >= 13" 2>/dev/null \
     || ./.venv/bin/pip install -q "websockets>=13" "python-dotenv>=1.0"
   ./.venv/bin/python -c "import websockets; print(\"  websockets\", websockets.__version__)"
+  # local listening models (voice detector + end-of-turn judge): optional, the agent runs without them
+  ./.venv/bin/python -c "import onnxruntime, numpy" 2>/dev/null || ./.venv/bin/pip install -q onnxruntime numpy || echo "  WARNING: onnxruntime/numpy not installed - listening models off"
+  ./.venv/bin/python - <<"PY" || echo "  WARNING: listening models failed to load - the agent falls back to its old rules"
+import time
+from app.voice_agent import ears
+vad_cls, st = ears.load()
+assert vad_cls and st, "models missing"
+v = vad_cls(); t = time.perf_counter()
+for _ in range(250): v.feed(bytes([255]) * 160)
+vad_ms = (time.perf_counter() - t) / 250 * 1000
+st.complete_prob(bytes([255]) * 64000); t = time.perf_counter()
+for _ in range(3): st.complete_prob(bytes([255]) * 64000)
+print("  listening models OK: voice detector %.2f ms per 20 ms frame, end-of-turn %.0f ms" % (vad_ms, (time.perf_counter() - t) / 3 * 1000))
+PY
   BK="app/main.py.bak.voice.$(date +%s)"
   cp app/main.py "$BK"
   ./.venv/bin/python - <<"PY"

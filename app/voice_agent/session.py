@@ -31,7 +31,9 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import g711
+from collections import deque
+
+from . import ears, g711
 from .checklist import Checklist
 from .llm import Brain, TurnResult, expressive_mode, judge_monologue
 from .playout import AudioConverter, Playout
@@ -81,6 +83,29 @@ SILENCE_NUDGE = 10.0           # hosted Sam's turn timeout: silent this long -> 
 STALL_END = HARD_CAP + 0.5     # transcript unchanged this long = turn over, even if the line is noisy
 COMMIT_ECHO_WAIT = 1.5         # Scribe echoes our commit as committed_transcript within this
 RECOVER_TEXT = "Sorry, you cut out on me for a second… say that again?"
+# --- local listening models (ears.py); every rule below is skipped when they are unavailable ---
+VAD_ON, VAD_OFF = 0.50, 0.35   # Silero speech probability: enter / leave "speaking"
+# Transcriber gate. On calls 3-5 every phantom word ("Nothing.", "No.", "Hello?", "Hi.", "Ugh.") was
+# transcribed from caller audio in which Silero saw NO speech (max p 0.00-0.44) while Sam was talking.
+# "sam" = while Sam speaks, the transcriber gets digital silence unless Silero hears a voice (with
+# 400 ms of pre-roll, so no onset is clipped). "always" gates all the time; "off" disables.
+STT_GATE = os.environ.get("VOICE_AGENT_STT_GATE", "sam").strip().lower()
+SAM_TAIL = 0.50                # Sam's last word is still arriving at the far end this long after we sent it
+GATE_HANG = 0.60               # keep passing audio this long after the voice stops
+GATE_PREROLL_FRAMES = 20       # 400 ms
+# Interruption = pause, then decide (LiveKit's method). 0.4 s of voice while Sam talks pauses him at
+# once; real words make it a barge-in, a backchannel or nothing resumes him where he stopped.
+PAUSE_ON = os.environ.get("VOICE_AGENT_PAUSE_RESUME", "1") != "0"
+PAUSE_AFTER = float(os.environ.get("VOICE_AGENT_PAUSE_AFTER", "0.40"))
+RESUME_AFTER = 0.70            # voice stopped this long ago and no words arrived: carry on
+PAUSE_MAX = 4.0                # never hold a line longer than this without words
+# End of turn: Smart Turn listens to HOW the seller stopped. On calls 1/3/4/5 it called 91% of 108
+# real turn ends "finished" and 67% of 36 mid-sentence pauses "not finished".
+ST_RUN_AT = 0.20               # run it once the voice has been quiet this long
+ST_DONE = float(os.environ.get("VOICE_AGENT_ST_DONE", "0.85"))   # this sure they finished ->
+ST_FAST = float(os.environ.get("VOICE_AGENT_ST_FAST", "0.60")) * _E  # ...answer after this much silence
+ST_OPEN = 0.15                 # this sure they did NOT finish (3+ words said) ->
+ST_HOLD = 1.60 * _E            # ...give them at least this long
 CHARS_PER_SEC = 15.0           # speech rate used to estimate what the seller heard before a barge-in
 
 CONT_WORDS = {"and", "so", "but", "because", "um", "uh", "like", "or", "which", "that", "cause", "then",
@@ -183,6 +208,23 @@ class CallSession:
         self._was_busy = False
         self._cutin_hold = False
         self._last_seller_words: list[str] = []
+        # local listening models
+        vad_cls, self.smart_turn = ears.load()
+        self.svad = vad_cls() if vad_cls else None
+        self._vad_hist: deque = deque(maxlen=5)       # last 5 windows (160 ms) of speech probability
+        self._vad_run = 0                              # consecutive windows at/above VAD_ON
+        self.vad_last = 0.0                            # last time the VAD (not the transcript) heard a voice
+        self._tail = bytearray()                       # last 8 s of caller audio for Smart Turn
+        self._gate_until = 0.0
+        self._gate_open = True
+        self._preroll: deque = deque(maxlen=GATE_PREROLL_FRAMES)
+        self.gated_frames = 0
+        self._paused_at = 0.0
+        self._pause_onset = 0.0
+        self._under_sam_voice = 0.0                    # longest voice run heard during Sam's current line
+        self._st_key = 0.0                             # vad_last the Smart Turn result belongs to
+        self._st_p: float | None = None
+        self._st_task: asyncio.Task | None = None
         self._mono_armed_at = 0.0
         self._mono_next_check = 0.0
         self._tick_task: asyncio.Task | None = None
@@ -275,7 +317,7 @@ class CallSession:
             return
         data = self.playout.add_inbound(payload, ts)
         self._vad(data)
-        await self.stt.send_audio(data)
+        await self.stt.send_audio(self._gate(data))
 
     def on_mark(self, label: str) -> None:
         if self.playout:
@@ -285,9 +327,54 @@ class CallSession:
         await self._shutdown("stream_stopped")
 
     # ------------------------------------------------------------------- VAD
-    def _vad(self, frame: bytes) -> None:
-        db = g711.rms_dbfs(frame)
+    def _sam_speaking(self) -> bool:
+        """Sam's voice is on the line, or was within the last half second (it reaches the far end late)."""
+        p = self.playout
+        return bool(p and (p.speaking or time.monotonic() < p.last_voice_frame_at + SAM_TAIL))
+
+    def _gate(self, frame: bytes) -> bytes:
+        """What the transcriber gets for this frame: the audio, or digital silence."""
+        if not self.svad or STT_GATE == "off" or (STT_GATE != "always" and not self._sam_speaking()):
+            self._gate_open = True
+            self._preroll.clear()
+            return frame
         now = time.monotonic()
+        if self.vad_speech or sum(1 for p in self._vad_hist if p >= VAD_ON) >= 3:
+            self._gate_until = now + GATE_HANG
+        if now < self._gate_until:
+            if self._gate_open:
+                return frame
+            self._gate_open = True
+            out = b"".join(self._preroll) + frame   # the voice's onset, held back while we waited to be sure
+            self._preroll.clear()
+            return out
+        self._gate_open = False
+        self._preroll.append(frame)
+        self.gated_frames += 1
+        return bytes([g711.MULAW_SILENCE]) * len(frame)
+
+    def _vad(self, frame: bytes) -> None:
+        now = time.monotonic()
+        self._tail += frame
+        if len(self._tail) > 64000:
+            del self._tail[: len(self._tail) - 64000]
+        if self.svad:
+            for p in self.svad.feed(frame):
+                self._vad_hist.append(p)
+                self._vad_run = self._vad_run + 1 if p >= VAD_ON else 0
+                # entering needs two windows in a row (64 ms): one loud click is not a voice
+                speech = p >= VAD_OFF if self.vad_speech else self._vad_run >= 2
+                if speech:
+                    if not self.vad_speech:
+                        self.speech_onset = now - 0.032
+                        if not self.floor_start or now - self.last_speech > FLOOR_PAUSE_RESET:
+                            self.floor_start = now
+                    self.last_speech = self.vad_last = now
+                    if self._sam_speaking():
+                        self._under_sam_voice = max(self._under_sam_voice, now - self.speech_onset)
+                self.vad_speech = speech
+            return
+        db = g711.rms_dbfs(frame)
         if db < self.noise_floor + 3:
             self.noise_floor = 0.9 * self.noise_floor + 0.1 * db  # track the floor down fast
         else:
@@ -413,9 +500,16 @@ class CallSession:
             return
 
         if sam_busy:
+            if not self._was_busy:
+                self._under_sam_voice = 0.0
             self._was_busy = True
+            self._check_pause(now, text)
             await self._check_barge_in(now, text)
             return
+        if self._paused_at:  # the line ended while held (nothing left to resume)
+            self._paused_at = 0.0
+            if self.playout:
+                self.playout.resume()
         if self._was_busy:  # Sam has just finished speaking
             self._was_busy = False
             if self._cutin_hold:
@@ -440,12 +534,13 @@ class CallSession:
                 await self._commit_turn()
                 self._reset_turn()
                 return
-            if len(ws0) == 1 and not re.search(r"[\d-]", text.strip(" -.…")):
+            if (len(ws0) == 1 and not re.search(r"[\d-]", text.strip(" -.…"))
+                    and not (self.svad and self._under_sam_voice >= 0.15)):
                 # ONE word picked up while Sam was still talking. On calls 3-5 these were his own voice
                 # echoing back ("Hi.", "Nothing.", "No.") and he answered them, once saving a declined
-                # price the seller never gave. Loudness and envelope correlation could not tell echo
-                # from speech on the recordings, so a lone word under Sam is never a turn. A real answer
-                # given after he stops arrives after this point and is unaffected.
+                # price the seller never gave. With the voice detector running, a lone word is kept only
+                # if a voice was really heard under Sam (a quick "No." over his last word); without it,
+                # a lone word under Sam is never a turn. A real answer given after he stops is unaffected.
                 self._ev("under_sam_dropped", text=text)
                 await self._commit_turn()
                 self._reset_turn()
@@ -494,10 +589,71 @@ class CallSession:
             need = max(need, COMMIT_LOW)  # a bare "yeah." after a statement: they may go on
         stalled = bool(self.text_changed_at) and now - self.text_changed_at >= STALL_END
         ws = _words(text)
-        if ws and all(w.strip("-.…,") in FILLER_ONLY for w in ws):
+        filler_only = bool(ws) and all(w.strip("-.…,") in FILLER_ONLY for w in ws)
+        st = self._smart_turn(now)
+        if st is not None and not trailing and not filler_only:
+            if st >= ST_DONE:
+                need = min(need, ST_FAST)   # the voice says "finished": don't sit through the full wait
+            elif st <= ST_OPEN and len(ws) >= 3:
+                need = max(need, ST_HOLD)   # the voice says "more coming"
+        if filler_only:
             need, stalled = HARD_CAP, False  # a bare "uh…" is someone about to speak, not an answer
         if silence >= min(need, HARD_CAP) or stalled:
             await self._end_turn(text)
+
+    def _smart_turn(self, now: float) -> float | None:
+        """P(the seller has finished), judged from the sound of the last 8 s. Runs once per pause,
+        off the event loop; returns None until the answer for THIS pause is in."""
+        if not self.smart_turn or not self.vad_last:
+            return None
+        if self._st_key == self.vad_last:
+            return self._st_p
+        if now - self.vad_last >= ST_RUN_AT and not (self._st_task and not self._st_task.done()):
+            key, audio, t0 = self.vad_last, bytes(self._tail), now
+
+            async def run():
+                try:
+                    p = await asyncio.to_thread(self.smart_turn.complete_prob, audio)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("smart turn failed: %s", e)
+                    return
+                self._st_key, self._st_p = key, p
+                self._ev("smart_turn", p=round(p, 2), ms=round((time.monotonic() - t0) * 1000))
+
+            self._st_task = asyncio.create_task(run())
+        return None
+
+    def _voice_now(self, now: float) -> bool:
+        """The detector hears a voice right now (and its answer is fresh, not left over from a stalled stream)."""
+        return self.vad_speech and now - self.vad_last < 0.15
+
+    def _check_pause(self, now: float, text: str) -> None:
+        """Seller's voice while Sam talks: hold his line at once, then find out what it was."""
+        if not self.svad or not PAUSE_ON or not self.playout:
+            return
+        protected = now - self.reply_started < BARGE_IGNORE_START or now < self.barge_hold_until
+        if not self._paused_at:
+            if (not protected and self._voice_now(now) and now - self.speech_onset >= PAUSE_AFTER
+                    and self.speech_onset != self._pause_onset and self.playout.speaking):
+                self.playout.pause()
+                self._paused_at = now
+                self._pause_onset = self.speech_onset   # one hold per burst of voice: no pause/resume flicker
+                self._ev("paused", voice_ms=round((now - self.speech_onset) * 1000))
+            return
+        quiet = now - self.vad_last
+        why = None
+        if protected:
+            why = "protected"
+        elif _is_backchannel(text) and quiet >= 0.3:
+            why = "backchannel"           # "mm-hmm", "yeah": they are listening, not interrupting
+        elif not self._voice_now(now) and quiet >= RESUME_AFTER:
+            why = "no_words"              # a cough, a noise, a word too short to matter
+        elif now - self._paused_at >= PAUSE_MAX:
+            why = "timeout"
+        if why:
+            self.playout.resume()
+            self._ev("resumed", why=why, held_ms=round((now - self._paused_at) * 1000), text=text)
+            self._paused_at = 0.0
 
     async def _nudge(self) -> None:
         """The seller has said nothing since Sam's last line."""
@@ -596,12 +752,16 @@ class CallSession:
         if len(words) >= 3 and " ".join(words) in sam_words:
             return  # our own voice echoing back
         real = [w for w in words if w not in BACKCHANNEL and len(w) > 1]  # a lone letter is noise
-        long_burst = self.vad_speech and (now - self.speech_onset) * 1000 >= BARGE_LONG_WORD_MS
+        long_burst = ((self._voice_now(now) if self.svad else self.vad_speech)
+                      and (now - self.speech_onset) * 1000 >= BARGE_LONG_WORD_MS)
+        if self._paused_at:
+            long_burst = True   # already held on 0.4 s of real voice: one real word settles it
         if len(real) >= 2 or (len(real) >= 1 and long_burst):
             await self._barge_in(text)
 
     async def _barge_in(self, text: str) -> None:
-        self._ev("barge_in", text=text, sam_partial=self.reply_text)
+        self._ev("barge_in", text=text, sam_partial=self.reply_text, held=bool(self._paused_at))
+        self._paused_at = 0.0
         self.barge_hold_until = time.monotonic() + 0.4  # the cancelled reply is "busy" for a tick: no double fire
         self._drop_spec()
         if self.reply_task and not self.reply_task.done():
@@ -901,8 +1061,10 @@ class CallSession:
         if self.ended.is_set():
             return
         self.ended.set()
-        self._ev("end", why=why)
+        self._ev("end", why=why, gated_ms=self.gated_frames * 20)
         self._drop_spec()
+        if self._st_task and not self._st_task.done():
+            self._st_task.cancel()
         cur = asyncio.current_task()
         if (self.reply_task and not self.reply_task.done() and why not in ("end_call",)
                 and cur is not self.reply_task):  # (the voicemail tool shuts down from inside the reply)

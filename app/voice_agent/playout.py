@@ -139,6 +139,7 @@ class Playout:
         self.t0: float | None = None
         self.last_voice_frame_at = 0.0  # monotonic time the last voice frame will finish PLAYING
         self.voice_started_at = 0.0
+        self.paused = False         # held mid-line while we find out whether the seller is really interrupting
         self._task: asyncio.Task | None = None
         self.record = record
         self.rec_out = bytearray()  # mu-law, Sam side incl. ambience, aligned to the clock
@@ -166,6 +167,7 @@ class Playout:
     async def clear(self) -> list[str]:
         """Barge-in: drop everything not yet played. Returns labels that were cut."""
         cut = [label for _, label in self.marks]
+        self.paused = False
         self.voice.clear()
         self.marks.clear()
         self.last_voice_frame_at = 0.0
@@ -177,6 +179,13 @@ class Playout:
         if self.stream_sid:
             await self.send_json({"event": "clear", "streamSid": self.stream_sid})
         return cut
+
+    def pause(self) -> None:
+        """Stop feeding voice (the ~80 ms already at Twilio plays out). Nothing is dropped."""
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
 
     def handle_mark(self, label: str) -> None:
         self._in_flight.discard(label)
@@ -211,7 +220,7 @@ class Playout:
                 now = time.monotonic()
                 due = int((now - self.t0) / 0.02) + LEAD_FRAMES
                 while self.frames_sent < due:
-                    if self.voice:
+                    if self.voice and not self.paused:
                         v = bytes(self.voice[:fb])
                         del self.voice[:fb]
                         if len(v) < fb:
@@ -223,8 +232,11 @@ class Playout:
                         self.marks = [(off - fb, label) for off, label in self.marks if off - fb > 0]
                     else:
                         frame = self.bed[self.bed_pos]
-                        fire = [label for _, label in self.marks]  # marks at the very end
-                        self.marks = []
+                        if self.voice:      # paused mid-line: the marks belong to audio not played yet
+                            fire = []
+                        else:
+                            fire = [label for _, label in self.marks]  # marks at the very end
+                            self.marks = []
                     self.bed_pos = (self.bed_pos + 1) % len(self.bed)
                     await self.send_json({"event": "media", "streamSid": self.stream_sid,
                                           "media": {"payload": base64.b64encode(frame).decode()}})
