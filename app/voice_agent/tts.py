@@ -27,7 +27,9 @@ import websockets
 log = logging.getLogger("voice_agent.tts")
 
 VOICE_NICK = "xKhbyU7E3bC6T89Kn26c"
-MODEL = "eleven_v4_turbo"
+# v4 Turbo is the real-time model on the raw API and takes audio tags ([warm], [serious]…).
+# The hosted expressive Sam's "eleven_v3_conversational" is an Agents-platform model.
+MODEL = os.environ.get("VOICE_AGENT_TTS_MODEL", "eleven_v4_turbo")
 URL = "wss://api.elevenlabs.io/v1/text-to-dialogue/stream-input"
 
 

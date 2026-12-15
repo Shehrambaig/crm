@@ -726,3 +726,12 @@ def test_recordings_are_never_deleted_by_default(monkeypatch, tmp_path):
     monkeypatch.delenv("VOICE_AGENT_RETENTION_DAYS", raising=False)
     R._prune_recordings()
     assert old.exists()
+
+
+def test_expressive_mode_adds_audio_tag_rules(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    from app.voice_agent import llm
+    monkeypatch.delenv("VOICE_AGENT_EXPRESSIVE", raising=False)
+    assert "[concerned]" in llm.build_system({})[0]["text"]          # on by default
+    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "0")
+    assert "expressive mode" not in llm.build_system({})[0]["text"]

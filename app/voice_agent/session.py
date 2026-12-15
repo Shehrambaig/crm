@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 
 from . import g711
 from .checklist import Checklist
-from .llm import Brain, TurnResult, judge_monologue
+from .llm import Brain, TurnResult, expressive_mode, judge_monologue
 from .playout import AudioConverter, Playout
 from .stt import ScribeStream
 from .tts import TTSPool
@@ -193,6 +193,8 @@ class CallSession:
         opener += (f"I noticed you reached out about possibly selling the place on {street}, right..?"
                    if street else "I noticed you reached out about possibly selling your place, right..?")
         self.opener_text = opener
+        if expressive_mode():  # the tag shapes the pre-rendered audio; history keeps the plain words
+            opener = "[warm] " + opener
         lines = {"opener": opener, "hello": "Hello?", "recover": RECOVER_TEXT, "screening": "Hi, it's Sam with 360 Homes, calling "
                  f"{'for ' + name + ' ' if name else ''}about the house{' on ' + street if street else ''}."}
         for i, f in enumerate(FILLERS):
@@ -522,7 +524,7 @@ class CallSession:
         # The model writes faster than the voice speaks, so text length at "audio arrived"
         # overstates what was heard. Estimate from the seconds of audio actually played.
         heard_chars = min(len(self.reply_text), int(heard_bytes / 8000 * CHARS_PER_SEC))
-        h = self.reply_text[:heard_chars]
+        h = re.sub(r"\[[^\]]*$", "", self.reply_text[:heard_chars])  # never leave half an audio tag
         return h.rsplit(" ", 1)[0] if heard_chars < len(self.reply_text) and " " in h else h
 
     # ------------------------------------------------------------- speculation

@@ -118,6 +118,11 @@ def internal_test_mode() -> bool:
     return os.environ.get("VOICE_AGENT_INTERNAL_TEST", "1").strip().lower() not in ("0", "false", "no")
 
 
+def expressive_mode() -> bool:
+    """Audio-tag tone shifts, like the hosted "expressive" Sam. On unless VOICE_AGENT_EXPRESSIVE=0."""
+    return os.environ.get("VOICE_AGENT_EXPRESSIVE", "1").strip().lower() not in ("0", "false", "no")
+
+
 def build_system(lead: dict) -> list[dict]:
     """Two blocks. (1) Static: rules + procedures + script + NEPQ, identical for every
     call, with the cache breakpoint, so calls close together share one cache entry.
@@ -126,6 +131,8 @@ def build_system(lead: dict) -> list[dict]:
     procedures = (PROMPT_DIR / "procedures.md").read_text()
     script = (PROMPT_DIR / "fus_script_v5_3.md").read_text()
     nepq = _nepq_knowledge()
+    if expressive_mode():
+        sam += "\n\n" + (PROMPT_DIR / "expressive.md").read_text()
     static = (
         f"{sam}\n\n{procedures}\n\n"
         f"# FUS Call Script v5.3 (your path; ▸ lines and tone notes are never spoken)\n{script}\n\n"
