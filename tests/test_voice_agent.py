@@ -735,3 +735,20 @@ def test_expressive_mode_adds_audio_tag_rules(monkeypatch):
     assert "[concerned]" in llm.build_system({})[0]["text"]          # on by default
     monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "0")
     assert "expressive mode" not in llm.build_system({})[0]["text"]
+
+
+def test_late_partial_does_not_restart_the_silence_timer(monkeypatch):
+    """Scribe's last partial lands ~0.7 s after the seller's last word: it must not count as speech 'now'."""
+    sess, _ = make_session(monkeypatch)
+    sess.last_speech = time.monotonic() - 0.9
+    sess._on_partial("We owe about ninety.", 0.9)
+    assert time.monotonic() - sess.last_speech >= S.PARTIAL_LAG - 0.05
+
+
+def test_commit_echo_corrects_a_turn_that_ended_early(monkeypatch):
+    sess, _ = make_session(monkeypatch)
+    sess.brain.messages = [{"role": "user", "content": "We owe about ninety"}]
+    sess._sent_partial = sess._sent_turn = "We owe about ninety"
+    sess._expect_commits, sess._expect_until = 1, time.monotonic() + 1
+    sess._on_commit("We owe about ninety thousand.")
+    assert sess.brain.messages[-1]["content"] == "We owe about ninety thousand."

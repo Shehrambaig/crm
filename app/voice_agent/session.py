@@ -41,14 +41,21 @@ from .tts import TTSPool
 log = logging.getLogger("voice_agent.session")
 
 # --- tuning (from the research; tune against recorded calls) -------------------------
-SPEC_START_SILENCE = 0.20      # start a speculative draft after this much silence...
-SPEC_START_P = 0.5             # ...if turn_probability is at least this
+# Measured on 3 recorded calls (2026-12-15, 112 turn ends, 131 mid-turn pauses): Scribe's
+# turn_probability stays near 0 for ~0.6 s after the seller stops, and its last partial
+# lands ~0.7 s after the last word. So the draft must not wait for the probability.
+SPEC_START_SILENCE = 0.35      # start a speculative draft after this much silence...
+SPEC_START_P = float(os.environ.get("VOICE_AGENT_SPEC_MIN_P", "0"))  # ...whatever the probability (raise to draft less)
+PARTIAL_LAG = 0.60             # a changed partial proves speech this long ago, not "now"
 # Turn eagerness, like the hosted agent's setting (it runs on "normal"):
 #   eager = jump in sooner, patient = give the seller more room.
 EAGERNESS = os.environ.get("VOICE_AGENT_TURN_EAGERNESS", "normal").strip().lower()
 _E = {"eager": 0.7, "normal": 1.0, "patient": 1.6}.get(EAGERNESS, 1.0)
-COMMIT_HIGH = (0.85, 0.25 * _E)  # p >= .85 -> end turn after 250 ms of silence (normal)
-COMMIT_MID = (0.60, 0.60 * _E)   # p >= .60 -> 600 ms
+# Thresholds tuned on those calls: median 0.98 s from the seller stopping to the decision
+# (was 1.30 s), 5 premature cut-ins in 131 mid-turn pauses (was 2). The hosted agent's own
+# turn model decides in 0.54 s with none; Scribe's signal cannot match that.
+COMMIT_HIGH = (0.80, 0.20 * _E)  # p >= .80 -> end turn after 200 ms of silence (normal)
+COMMIT_MID = (0.40, 0.80 * _E)   # p >= .40 -> 800 ms
 COMMIT_LOW = 1.20 * _E           # otherwise 1.2 s
 CONTINUATION_HOLD = 1.50 * _E    # trailing "and/so/um" or a comma
 HARD_CAP = 2.50 * _E             # never wait longer than this once speech stops
@@ -294,14 +301,17 @@ class CallSession:
             return  # still the turn we just ended
         now = time.monotonic()
         if text and text != self.partial:
-            self.last_speech = max(self.last_speech, now)
+            # Transcripts trail the audio: a new word means speech PARTIAL_LAG ago. Counting it
+            # as speech "now" restarted the silence timer after the seller had already stopped.
+            self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
             self.text_changed_at = now
         self.partial = text
         self.p_turn = p
 
     def _on_commit(self, text: str) -> None:
         if self._echo_pending():
-            self._expect_commits -= 1  # Scribe's echo of our end-of-turn commit: already handled
+            self._expect_commits -= 1  # Scribe's echo of our end-of-turn commit
+            self._fix_last_turn(text)
             return
         if text.strip():
             self.seg_committed.append(text.strip())
@@ -316,7 +326,23 @@ class CallSession:
         if self.partial.strip():
             self._expect_commits += 1
             self._expect_until = time.monotonic() + COMMIT_ECHO_WAIT
+            self._sent_partial, self._sent_turn = self.partial.strip(), self._turn_text()
         await self.stt.commit()
+
+    def _fix_last_turn(self, final: str) -> None:
+        """The turn can end before Scribe's last partial arrives. Its commit echo carries the
+        final wording: if that differs, correct the stored seller turn so later replies and
+        the transcript have what was really said (the reply already in flight keeps its text)."""
+        final, sent = final.strip(), getattr(self, "_sent_partial", "")
+        if not final or not sent or _norm(final) == _norm(sent):
+            return
+        self._ev("turn_text_corrected", was=sent, now=final)
+        fixed = (self._sent_turn[: len(self._sent_turn) - len(sent)] + final).strip()
+        for m in reversed(self.brain.messages):
+            if m.get("role") == "user" and m.get("content") == self._sent_turn:
+                m["content"] = fixed
+                break
+        self._sent_partial = ""
 
     def _note(self) -> str:
         n = self.checklist.note()
@@ -385,12 +411,13 @@ class CallSession:
             p = 0.7 if text.rstrip().endswith((".", "?", "!")) else 0.4
         if self.spec and self.spec["key"] != _norm(text):
             self._drop_spec()
-        if silence >= SPEC_START_SILENCE and p >= SPEC_START_P and not self.spec:
+        last = (_words(text) or [""])[-1]
+        trailing = last in CONT_WORDS or text.rstrip().endswith((",", "-", "…"))
+        if silence >= SPEC_START_SILENCE and p >= SPEC_START_P and not trailing and not self.spec:
             self._start_spec(text)
         # End-of-turn decision.
         need = COMMIT_HIGH[1] if p >= COMMIT_HIGH[0] else COMMIT_MID[1] if p >= COMMIT_MID[0] else COMMIT_LOW
-        last = (_words(text) or [""])[-1]
-        if last in CONT_WORDS or text.rstrip().endswith((",", "-", "…")):
+        if trailing:
             need = max(need, CONTINUATION_HOLD)
         if _is_backchannel(text) and not _asked_yes_no(self.last_sam_text):
             need = max(need, COMMIT_LOW)  # a bare "yeah." after a statement: they may go on
