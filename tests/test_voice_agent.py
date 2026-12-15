@@ -141,7 +141,7 @@ def test_trailing_and_holds_the_turn(monkeypatch):
         sess.last_speech = time.monotonic() - 1.0
         await sess._step()
         assert ended == []
-        sess.last_speech = time.monotonic() - 1.6
+        sess.last_speech = time.monotonic() - (S.CONTINUATION_HOLD + 0.1)
         await sess._step()
         assert ended
     asyncio.run(run())
@@ -811,3 +811,29 @@ def test_quiet_burst_does_not_stop_sam(monkeypatch):
 
 def test_cutin_holds_the_floor():
     assert S.CUTIN_HOLD >= 4.0 and S.NO_ANSWER_GIVEUP >= 30
+
+
+def test_words_heard_under_sam_get_a_fresh_pause(monkeypatch):
+    """'I had-' said while Sam was talking must not end the turn the instant he stops."""
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess._was_busy = True                       # Sam was speaking until this tick
+        sess.partial, sess.p_turn = "Yeah, I had him.", 0.95
+        sess.last_speech = time.monotonic() - 3.0   # heard mid-way through Sam's line
+        await sess._step()
+        assert ended == []
+        sess.last_speech = time.monotonic() - 0.4
+        await sess._step()
+        assert ended == [("Yeah, I had him.", False)]
+    asyncio.run(run())
+
+
+def test_unfinished_sentence_is_held(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.partial, sess.p_turn = "Yeah. I had him for like", 0.9
+        sess.last_speech = time.monotonic() - 1.7
+        sess.text_changed_at = time.monotonic() - 1.7
+        await sess._step()
+        assert ended == []
+    asyncio.run(run())

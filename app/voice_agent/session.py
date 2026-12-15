@@ -57,7 +57,7 @@ _E = {"eager": 0.7, "normal": 1.0, "patient": 1.6}.get(EAGERNESS, 1.0)
 COMMIT_HIGH = (0.80, 0.20 * _E)  # p >= .80 -> end turn after 200 ms of silence (normal)
 COMMIT_MID = (0.40, 0.80 * _E)   # p >= .40 -> 800 ms
 COMMIT_LOW = 1.20 * _E           # otherwise 1.2 s
-CONTINUATION_HOLD = 1.50 * _E    # trailing "and/so/um" or a comma
+CONTINUATION_HOLD = 2.20 * _E    # trailing "and/so/like/I" or a comma: a sentence that is not finished
 HARD_CAP = 2.50 * _E             # never wait longer than this once speech stops
 BARGE_IGNORE_START = 0.30      # ignore the first 300 ms of each Sam reply (echo/clicks)
 BARGE_LONG_WORD_MS = 600       # 1 non-backchannel word counts if speech ran this long
@@ -66,7 +66,7 @@ HELLO_AFTER = 3.0              # "Hello?" into silence after pickup
 NO_ANSWER_GIVEUP = float(os.environ.get("VOICE_AGENT_NO_ANSWER_SECS", "40"))  # hang up if nobody ever speaks
 # (a forwarded line counts as answered while it is still ringing: 20 s was too short)
 BARGE_ECHO_DB = 10.0           # a burst this far below the caller's usual level is echo/noise, not a barge-in
-CUTIN_HOLD = 5.0               # a rant cut-in keeps the floor this long even if the seller talks on
+CUTIN_HOLD = 10.0              # ceiling: a rant cut-in keeps the floor until its line is spoken, at most this long
 FILLER_ONLY = {"uh", "um", "er", "erm", "hmm", "mm", "ah", "eh"}
 RANT_CHECK_SECS = float(os.environ.get("VOICE_AGENT_RANT_CHECK_SECS", "60"))  # first check
 RANT_RECHECK_SECS = 20.0       # if the check said "let them talk", look again this often
@@ -80,7 +80,8 @@ COMMIT_ECHO_WAIT = 1.5         # Scribe echoes our commit as committed_transcrip
 RECOVER_TEXT = "Sorry, you cut out on me for a second… say that again?"
 CHARS_PER_SEC = 15.0           # speech rate used to estimate what the seller heard before a barge-in
 
-CONT_WORDS = {"and", "so", "but", "because", "um", "uh", "like", "or", "which", "that", "cause", "then"}
+CONT_WORDS = {"and", "so", "but", "because", "um", "uh", "like", "or", "which", "that", "cause", "then",
+              "i", "the", "a", "an", "my", "for", "of"}
 BACKCHANNEL = {
     "yeah", "yep", "yes", "yup", "ya", "mm", "mhm", "mmhmm", "mm-hmm", "uh-huh", "uhhuh", "okay", "ok",
     "right", "sure", "gotcha", "got", "it", "i", "see", "true", "alright", "cool", "hmm", "huh",
@@ -176,6 +177,8 @@ class CallSession:
         self.cutins = 0
         self.badline_uses = 0
         self.barge_hold_until = 0.0
+        self._was_busy = False
+        self._cutin_hold = False
         self.burst_db = -90.0        # loudest frame of the current speech burst
         self.caller_db = None        # running level of the caller's speech (while Sam is silent)
         self._mono_armed_at = 0.0
@@ -400,8 +403,25 @@ class CallSession:
             return
 
         if sam_busy:
+            self._was_busy = True
             await self._check_barge_in(now, text)
             return
+        if self._was_busy:  # Sam has just finished speaking
+            self._was_busy = False
+            if self._cutin_hold:
+                # What the seller said under the cut-in line was the rant carrying on: drop it,
+                # so their answer to Sam's question starts clean.
+                self._cutin_hold = False
+                self.barge_hold_until = 0
+                await self._commit_turn()
+                self._reset_turn()
+                return
+            if text:
+                # Words heard while Sam was talking ("uh", "I had-") are usually the start of
+                # an answer. Give the full pause from NOW; ending the turn the instant Sam
+                # stopped made him answer half a sentence and talk over the rest.
+                self.last_speech = max(self.last_speech, now)
+                silence = 0.0
         if not text:
             if (self.idle_since and now - self.idle_since >= SILENCE_NUDGE and silence >= SILENCE_NUDGE
                     and not self._echo_pending()):
@@ -620,7 +640,8 @@ class CallSession:
             if name and "name" in self.pre and self.playout:
                 self.playout.enqueue(self.pre["name"])  # instant attention-getter while Sonnet writes the line
                 self._ev("sam", text=f"{name}…", fixed="name")
-            self.barge_hold_until = time.monotonic() + CUTIN_HOLD  # finish the short line: yielding at once sounded like a glitch
+            self.barge_hold_until = time.monotonic() + CUTIN_HOLD  # deliver the whole cut-in line: yielding at once sounded like a glitch
+            self._cutin_hold = True
             self._drop_spec()
             self.rant_gist = ""
         self._ev("seller", text=text, cutin=cutin)
