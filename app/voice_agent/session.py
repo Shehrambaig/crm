@@ -220,6 +220,8 @@ class CallSession:
         self._preroll: deque = deque(maxlen=GATE_PREROLL_FRAMES)
         self.gated_frames = 0
         self._paused_at = 0.0
+        self._reply_has_audio = False
+        self._after_sam_at = 0.0                       # when words heard under Sam were carried into a new turn
         self._pause_onset = 0.0
         self._under_sam_voice = 0.0                    # longest voice run heard during Sam's current line
         self._st_key = 0.0                             # vad_last the Smart Turn result belongs to
@@ -455,6 +457,17 @@ class CallSession:
                 m["content"] = fixed
                 break
         self._sent_partial = ""
+        # Call 6: "That is a curious" ended the turn; the last word arrived 0.26 s later as "accurate."
+        # Sam was already answering the cut-off version (and said his own note about it aloud). If the
+        # words really changed and none of his reply has been heard, answer the corrected turn instead.
+        skip = FILLER_ONLY | BACKCHANNEL
+        if ([w for w in _words(final) if w not in skip] != [w for w in _words(sent) if w not in skip]
+                and self.reply_task and not self.reply_task.done() and not self._reply_has_audio
+                and self.phase == "talk" and not self._cutin_hold):
+            self._ev("reply_restarted", text=fixed)
+            self._drop_spec()
+            self.reply_task.cancel()
+            self.reply_task = asyncio.create_task(self._reply(None, ""))
 
     def _note(self) -> str:
         n = self.checklist.note()
@@ -551,6 +564,7 @@ class CallSession:
                 # stopped made him answer half a sentence and talk over the rest.
                 self.last_speech = max(self.last_speech, now)
                 self.text_changed_at = now  # or the "no new words for a while" rule ends the turn at once
+                self._after_sam_at = now
                 silence = 0.0
         if not text:
             if (self.idle_since and now - self.idle_since >= SILENCE_NUDGE and silence >= SILENCE_NUDGE
@@ -596,6 +610,10 @@ class CallSession:
                 need = min(need, ST_FAST)   # the voice says "finished": don't sit through the full wait
             elif st <= ST_OPEN and len(ws) >= 3:
                 need = max(need, ST_HOLD)   # the voice says "more coming"
+        if self._after_sam_at and now - self._after_sam_at < 1.0:
+            # Call 6: "Gross." (the first word of an answer, misheard under Sam's last words) ended the
+            # turn 0.2 s after he stopped. Words caught under Sam are a start, not a finished answer.
+            need = max(need, COMMIT_MID[1])
         if filler_only:
             need, stalled = HARD_CAP, False  # a bare "uh…" is someone about to speak, not an answer
         if silence >= min(need, HARD_CAP) or stalled:
@@ -899,6 +917,7 @@ class CallSession:
         turn = self.reply_turn
         self.reply_text = ""
         self.reply_marks = []
+        self._reply_has_audio = False
         res = spec["res"] if spec else TurnResult()
         tts = await self.tts.take()
         conv = AudioConverter(self.conv_fmt)
@@ -916,6 +935,7 @@ class CallSession:
                 total += len(ul)
                 if not first_audio.is_set():
                     first_audio.set()
+                    self._reply_has_audio = True
                     self.reply_started = time.monotonic()
                     self._ev("first_audio", ms=round((self.reply_started - t_turn) * 1000))
                 label = f"r{turn}:{n}"
@@ -1099,13 +1119,14 @@ _ABBR = re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Ave|Rd|Jr|Sr|vs|etc)\.$")
 # The model sometimes opens with a note to itself ("The email sounds incomplete, so the script says…",
 # '"About an hour" is a strange answer, so I'll check…'). Thinking is off, so it lands in the spoken text.
 META_START_RX = re.compile(
-    r"^\s*(\[[^\]]*\]\s*)?(?:[\"“]|(?:The|This|That) (?:email|seller|caller|answer|reply|script|number|name)\b|"
+    r"^\s*(\[[^\]]*\]\s*)?(?:[\"“]|(?:The|This|That) (?:last |first )?(?:email|seller|caller|answer|reply|script|number|name|words?|sentence)\b|(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist)\s*:|"
     r"(?:He|She|They) (?:said|seems?|sounds?)\b|Note:|Per the script)|"
     r"\b(?:the script|the seller|so I'll|sounds (?:incomplete|unclear))\b", re.I)
 META_RX = re.compile(
     r"\b(?:the script|the seller|the caller|so I'll|I should (?:ask|check|confirm|re-?ask)|I need to (?:ask|check|confirm)|"
-    r"before I move on|strange answer|sounds (?:incomplete|unclear)|I'll (?:check|ask|re-?ask|confirm) )|"
-    r"^\W*[\"“][^\"”]+[\"”],? (?:is|was|sounds|seems)\b", re.I)
+    r"before I move on|strange answer|sounds (?:incomplete|unclear)|unfinished sentence|give (?:them|him|her) a beat|looks? like an? (?:unfinished|incomplete)|I'll (?:check|ask|re-?ask|confirm) )|"
+    r"^\W*[\"“][^\"”]+[\"”],? (?:is|was|sounds|seems)\b|"
+    r"^\W*(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist)\s*:", re.I)
 
 
 def _is_meta(sentence: str) -> bool:

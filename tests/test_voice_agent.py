@@ -804,6 +804,9 @@ def test_words_heard_under_sam_get_a_fresh_pause(monkeypatch):
         assert ended == []
         sess.last_speech = time.monotonic() - 0.4
         await sess._step()
+        assert ended == []                          # never on the fastest timer: it may be half an answer
+        sess.last_speech = time.monotonic() - 0.9
+        await sess._step()
         assert ended == [("Yeah, I had him.", False)]
     asyncio.run(run())
 
@@ -1105,4 +1108,47 @@ def test_lone_word_under_sam_is_kept_when_a_voice_was_really_heard(monkeypatch):
         sess.last_speech = time.monotonic() - 1.0
         await sess._step()
         assert sess._turn_text() == "No."                     # kept, with a fresh pause
+    asyncio.run(run())
+
+
+def test_call6_notes_to_self_are_caught():
+    for line in ("The last words look like an unfinished sentence, so I'll give them a beat.",
+                 "Qualified: foreclosure sale set, owner on title, real reason, and room between what's owed and the price."):
+        assert S.META_START_RX.search(line) and S._is_meta(line), line
+    for line in ("Qualified buyers usually close in two weeks.", "That number works, thanks.", "Mm-hm."):
+        assert not S._is_meta(line), line
+
+
+def test_late_word_correction_restarts_a_reply_nobody_has_heard(monkeypatch):
+    """Call 6: the turn ended on 'That is a curious'; the last word arrived as 'accurate.'"""
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        started = []
+
+        async def fake_reply(spec, note_extra):
+            started.append(sess.brain.messages[-1]["content"])
+            await asyncio.sleep(5)
+
+        sess._reply = fake_reply
+        sess.brain.add_user("That is a curious")
+        sess._sent_partial = sess._sent_turn = "That is a curious"
+        sess.reply_task = first = asyncio.create_task(sess._reply(None, ""))
+        await asyncio.sleep(0)
+        sess._fix_last_turn("That is accurate.")
+        await asyncio.sleep(0.01)
+        assert first.cancelled() and started == ["That is a curious", "That is accurate."]
+        assert sess.events[-1]["kind"] == "reply_restarted"
+
+        # a filler-only difference, or a reply already being heard, is left alone
+        sess._sent_partial = sess._sent_turn = "Right. This is a ten."
+        sess.brain.add_user("Right. This is a ten.")
+        cur = sess.reply_task
+        sess._fix_last_turn("Uh, this is a ten.")
+        assert sess.reply_task is cur
+        sess._reply_has_audio = True
+        sess._sent_partial = sess._sent_turn = "It's 100, 10"
+        sess.brain.add_user("It's 100, 10")
+        sess._fix_last_turn("It's 100, 100K.")
+        assert sess.reply_task is cur
+        cur.cancel()
     asyncio.run(run())
