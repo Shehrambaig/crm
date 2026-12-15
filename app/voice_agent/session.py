@@ -440,6 +440,16 @@ class CallSession:
                 await self._commit_turn()
                 self._reset_turn()
                 return
+            if len(ws0) == 1 and not re.search(r"[\d-]", text.strip(" -.…")):
+                # ONE word picked up while Sam was still talking. On calls 3-5 these were his own voice
+                # echoing back ("Hi.", "Nothing.", "No.") and he answered them, once saving a declined
+                # price the seller never gave. Loudness and envelope correlation could not tell echo
+                # from speech on the recordings, so a lone word under Sam is never a turn. A real answer
+                # given after he stops arrives after this point and is unaffected.
+                self._ev("under_sam_dropped", text=text)
+                await self._commit_turn()
+                self._reset_turn()
+                return
             if text:
                 # Words heard while Sam was talking ("uh", "I had-") are usually the start of
                 # an answer. Give the full pause from NOW; ending the turn the instant Sam

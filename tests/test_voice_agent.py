@@ -921,3 +921,18 @@ def test_fresh_pause_is_not_cut_short_by_the_stall_rule(monkeypatch):
         await sess._step()
         assert ended == []
     asyncio.run(run())
+
+
+def test_lone_word_under_sam_is_never_a_turn(monkeypatch):
+    async def run():
+        for word, dropped in (("No.", True), ("Hello?", True), ("S-H-E-H", False), ("237", False)):
+            sess, ended = make_session(monkeypatch)
+
+            async def no_commit(): pass
+            sess._commit_turn = no_commit
+            sess._was_busy = True
+            sess.partial, sess.p_turn = word, 0.9
+            sess.last_speech = time.monotonic() - 3.0
+            await sess._step()
+            assert (sess._turn_text() == "") is dropped, word
+    asyncio.run(run())
