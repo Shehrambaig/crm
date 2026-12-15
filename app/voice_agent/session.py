@@ -84,7 +84,7 @@ RECOVER_TEXT = "Sorry, you cut out on me for a second… say that again?"
 CHARS_PER_SEC = 15.0           # speech rate used to estimate what the seller heard before a barge-in
 
 CONT_WORDS = {"and", "so", "but", "because", "um", "uh", "like", "or", "which", "that", "cause", "then",
-              "i", "the", "a", "an", "my", "for", "of"}
+              "i", "the", "a", "an", "my", "for", "of", "also", "plus"}
 BACKCHANNEL = {
     "yeah", "yep", "yes", "yup", "ya", "mm", "mhm", "mmhmm", "mm-hmm", "uh-huh", "uhhuh", "okay", "ok",
     "right", "sure", "gotcha", "got", "it", "i", "see", "true", "alright", "cool", "hmm", "huh",
@@ -348,6 +348,17 @@ class CallSession:
         final, sent = final.strip(), getattr(self, "_sent_partial", "")
         if not final or not sent or _norm(final) == _norm(sent):
             return
+        # The seller kept talking and Scribe folded the new words into this commit ("…and also" ->
+        # "…and also I've got a newborn."). Those words are a NEW turn nobody has answered: without
+        # this they only patched the history and Sam sat silent until the seller repeated them.
+        fw, sw = final.split(), sent.split()
+        if len(fw) >= len(sw) + 2 and len(sw) >= 2 and [_norm(w) for w in fw[1:len(sw) - 1]] == [_norm(w) for w in sw[1:-1]]:
+            extra, final = " ".join(fw[len(sw):]), " ".join(fw[:len(sw)])
+            self.seg_committed.append(extra)
+            now = time.monotonic()
+            self.text_changed_at = now
+            self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
+            self._ev("carried_over", text=extra)
         self._ev("turn_text_corrected", was=sent, now=final)
         fixed = (self._sent_turn[: len(self._sent_turn) - len(sent)] + final).strip()
         for m in reversed(self.brain.messages):

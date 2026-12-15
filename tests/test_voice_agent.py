@@ -848,3 +848,14 @@ def test_alt_phone_is_optional():
     from app.voice_agent.checklist import Checklist
     c = Checklist({})
     assert "alt_phone" not in c.missing()
+
+
+def test_words_folded_into_the_commit_become_a_new_turn(monkeypatch):
+    """Call 3: '…and also' ended the turn; 'I've got a newborn' arrived inside its commit echo and
+    was only patched into history, so Sam went silent for ten seconds."""
+    sess, _ = make_session(monkeypatch)
+    sess._sent_partial = sess._sent_turn = "Uh, couple of years. And also"
+    sess.brain.messages.append({"role": "user", "content": sess._sent_turn})
+    sess._fix_last_turn("Ah, couple of years, and also I've got a newborn.")
+    assert sess._turn_text() == "I've got a newborn."
+    assert sess.brain.messages[-1]["content"] == "Ah, couple of years, and also"
