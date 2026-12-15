@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 
 from collections import deque
 
-from . import ears, g711
+from . import ears, g711, judge
 from .checklist import Checklist
 from .llm import Brain, TurnResult, expressive_mode, judge_monologue
 from .playout import AudioConverter, Playout
@@ -232,6 +232,7 @@ class CallSession:
         self._after_sam_at = 0.0                       # when words heard under Sam were carried into a new turn
         self._pause_onset = 0.0
         self._under_sam_voice = 0.0                    # longest voice run heard during Sam's current line
+        self._shadow_tasks: set = set()
         self._flush_key = 0.0                          # vad_last of the pause already flushed
         self._flush_wait_until = 0.0                   # a flush is out: its final words are due by then
         self._st_key = 0.0                             # vad_last the Smart Turn result belongs to
@@ -252,6 +253,23 @@ class CallSession:
     # ------------------------------------------------------------------ logging
     def _ev(self, kind: str, **kw) -> None:
         self.events.append({"t": round(time.monotonic() - self.t_start, 3), "kind": kind, **kw})
+
+    def _shadow(self, about: str, questions: dict, seller_text: str) -> None:
+        """Second opinion from the OpenAI Decisions API, logged only: it never changes what Sam does."""
+        if not judge.enabled() or not seller_text.strip() or self.ended.is_set():
+            return
+        sam, t_asked = self.last_sam_text, round(time.monotonic() - self.t_start, 3)
+
+        async def run():
+            res = await judge.ask(sam, seller_text, questions)
+            self._ev("judge", about=about, asked_at=t_asked, text=seller_text[-100:], **res)
+
+        try:
+            t = asyncio.create_task(run())
+        except RuntimeError:   # no running loop (unit tests calling sync paths)
+            return
+        self._shadow_tasks.add(t)
+        t.add_done_callback(self._shadow_tasks.discard)
 
     # ------------------------------------------------------------- before pickup
     def prepare(self) -> None:
@@ -282,7 +300,11 @@ class CallSession:
             except Exception as e:  # noqa: BLE001
                 log.warning("pre-render %s failed: %s", k, e)
 
-        await asyncio.gather(self.brain.prewarm(), *(one(k, t) for k, t in lines.items()))
+        async def warm_judge():   # open the connection while the phone rings (the first request is the slow one)
+            if judge.enabled():
+                await judge.ask("", "Hello?", {"finished": judge.Q_FINISHED})
+
+        await asyncio.gather(self.brain.prewarm(), warm_judge(), *(one(k, t) for k, t in lines.items()))
 
     # ------------------------------------------------------------- media socket
     async def on_start(self, stream_sid: str, call_sid: str, send_json) -> None:
@@ -426,10 +448,17 @@ class CallSession:
         if self._flush_wait_until:
             self._ev("flushed", ms=round((time.monotonic() - self._flush_wait_until + FLUSH_WAIT) * 1000), text=text.strip())
             self._flush_wait_until = 0.0
+        flushed = bool(self._flush_key) and not self._flush_wait_until
         if text.strip():
             self.seg_committed.append(text.strip())
             self.text_changed_at = time.monotonic()
         self.partial = ""
+        if flushed and text.strip() and self.phase == "talk":
+            sam_busy = (self.reply_task and not self.reply_task.done()) or (self.playout and self.playout.speaking)
+            if sam_busy:
+                self._shadow("interrupt", {"interrupt": judge.Q_INTERRUPT}, self._turn_text())
+            else:
+                self._shadow("turn", {"finished": judge.Q_FINISHED}, self._turn_text())
 
     async def _commit_turn(self) -> None:
         """Commit at the end of a turn. Scribe answers with committed_transcript ~150 ms
@@ -779,6 +808,7 @@ class CallSession:
             await self.stt.commit()
 
     async def _judge(self, text: str, floor: float) -> None:
+        self._shadow("rant", {"offtopic": judge.Q_OFFTOPIC, "sensitive": judge.Q_SENSITIVE}, text)
         v = await judge_monologue(self.brain.client, self.judge_model, self.last_sam_text, text)
         self._ev("rant_check", floor=round(floor, 1), verdict=v)
         if v and v.get("interrupt") and not v.get("sensitive") and self.phase == "talk" and self._turn_text():

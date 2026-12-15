@@ -112,6 +112,7 @@ class FakeBrain:
 
 def make_session(monkeypatch):
     monkeypatch.setattr(S, "Brain", FakeBrain)
+    monkeypatch.setattr(S.judge, "enabled", lambda: False)   # tests never call the OpenAI shadow judge
     sess = S.CallSession(S.Lead(to="+1", vars={"seller_first_name": "Linda", "street": "Maple"}))
     sess.phase = "talk"
     ended = []
@@ -1198,3 +1199,39 @@ def test_turn_does_not_wait_forever_for_a_flush_and_silence_is_not_committed_aga
         await S.CallSession._commit_turn(sess)              # the real end-of-turn commit
         assert sess.stt.commits == 0                        # nothing new was said: no commit of silence
     asyncio.run(run())
+
+
+def test_shadow_judge_is_logged_and_never_changes_the_turn(monkeypatch):
+    async def run():
+        from app.voice_agent import judge
+        sess, ended = make_session(monkeypatch)
+        asked = []
+
+        async def fake_ask(sam, seller, questions, extra=""):
+            asked.append((seller, list(questions)))
+            return {"finished": 0.03, "ms": 180}            # the judge disagrees with Sam's own rules
+
+        monkeypatch.setattr(judge, "ask", fake_ask)
+        monkeypatch.setattr(judge, "enabled", lambda: True)
+        sess.svad, sess.stt = object(), FakeSTT()
+        sess.vad_last = sess.last_speech = time.monotonic() - 0.3
+        sess.partial, sess.p_turn = "That is a curious", 0.95
+        await sess._step()                                   # early finalise sent
+        sess._on_commit("That is accurate.")
+        await asyncio.sleep(0.01)
+        assert asked == [("That is accurate.", ["finished"])]
+        ev = [e for e in sess.events if e["kind"] == "judge"][0]
+        assert ev["about"] == "turn" and ev["finished"] == 0.03
+        sess.last_speech = time.monotonic() - 0.9
+        await sess._step()
+        assert ended == [("That is accurate.", False)]       # Sam's decision is untouched
+    asyncio.run(run())
+
+
+def test_shadow_judge_off_without_a_key(monkeypatch):
+    from app.voice_agent import judge
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert not judge.enabled()
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    monkeypatch.setenv("VOICE_AGENT_JUDGE_SHADOW", "0")
+    assert not judge.enabled()
