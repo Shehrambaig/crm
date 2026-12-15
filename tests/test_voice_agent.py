@@ -822,6 +822,7 @@ def test_unfinished_sentence_is_held(monkeypatch):
 def test_spelled_out_email_is_still_going(monkeypatch):
     async def run():
         sess, ended = make_session(monkeypatch)
+        sess.last_sam_text = "Real quick, what's a good email for you?"
         sess.partial, sess.p_turn = "Yeah. S-H-E-H-R-A-M.B-A-I-G.", 0.95
         sess.last_speech = time.monotonic() - 1.0
         sess.text_changed_at = time.monotonic() - 1.0
@@ -859,3 +860,28 @@ def test_words_folded_into_the_commit_become_a_new_turn(monkeypatch):
     sess._fix_last_turn("Ah, couple of years, and also I've got a newborn.")
     assert sess._turn_text() == "I've got a newborn."
     assert sess.brain.messages[-1]["content"] == "Ah, couple of years, and also"
+
+
+def test_notes_to_self_are_recognised():
+    assert S.META_START_RX.search("The email sounds incomplete,")
+    assert S._is_meta("The email sounds incomplete, with no domain given, so the script says to ask once more, lightly.")
+    assert S.META_START_RX.search('"About an hour" is a strange answer,')
+    assert S._is_meta('"About an hour" is a strange answer, so I\'ll check I heard it right before I move on.')
+    assert S._is_meta('"Mm-hmm" was a bit unclear, so let me ask it simply.')
+    for ok in ("Gotcha, and what comes after that, like gmail dot com or something else?",
+               "[concerned] I'm so sorry, Linda… losing your dog on top of all that.",
+               "Sure, it's S-H-E-H-R-A-M, then a dot, then B-A-I-G, at yahoo dot com."):
+        assert not S.META_START_RX.search(ok) and not S._is_meta(ok)
+    assert S._sentence_end("One thing. Two") == 10
+
+
+def test_spelling_hold_only_for_an_email_being_given(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.last_sam_text = "So shehram dot beig at yahoo dot com, right?"
+        sess.partial, sess.p_turn = "No, it's B-E-I-G.", 0.95
+        sess.last_speech = time.monotonic() - 0.4
+        sess.text_changed_at = time.monotonic() - 0.4
+        await sess._step()
+        assert ended == [("No, it's B-E-I-G.", False)]
+    asyncio.run(run())

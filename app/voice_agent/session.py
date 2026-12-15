@@ -459,7 +459,11 @@ class CallSession:
         if self.spec and self.spec["key"] != _norm(text):
             self._drop_spec()
         last = (_words(text) or [""])[-1]
-        trailing = last in CONT_WORDS or text.rstrip().endswith((",", "-", "…")) or bool(SPELLING_RX.search(text))
+        # Still spelling an email: letters given, no "@" / "at" yet, and Sam had asked for the email.
+        # (Applied to every spelled word it added ~2 s to each name correction on call 4.)
+        spelling = ("email" in self.last_sam_text.lower() and "@" not in text
+                    and not re.search(r"\bat\b", text, re.I) and bool(SPELLING_RX.search(text)))
+        trailing = last in CONT_WORDS or text.rstrip().endswith((",", "-", "…")) or spelling
         if silence >= SPEC_START_SILENCE and p >= SPEC_START_P and not trailing and not self.spec:
             self._start_spec(text)
         # End-of-turn decision.
@@ -762,14 +766,39 @@ class CallSession:
                 deltas = self.brain.stream_reply(None, note.strip() or None, res)
             buf = ""
             sent_any = False
+            screening, held = True, False   # leading "notes to self" must never reach the voice
             async for d in deltas:
                 buf += d
                 self.reply_text += d
-                cut = _chunk_point(buf, first=not sent_any)
-                if cut:
-                    await tts.feed(buf[:cut], flush=True)
-                    buf = buf[cut:]
-                    sent_any = True
+                while True:
+                    if screening and not sent_any:
+                        probe = _chunk_point(buf, first=True)
+                        if not probe:
+                            break
+                        if not held and not META_START_RX.search(buf[:probe]):
+                            screening = False
+                            continue
+                        held = True                       # looks like a note: wait for the whole sentence
+                        end = _sentence_end(buf)
+                        if not end:
+                            break
+                        if _is_meta(buf[:end]):
+                            self._ev("meta_dropped", text=buf[:end].strip())
+                            self.reply_text = self.reply_text.replace(buf[:end], "", 1).lstrip()
+                            buf, held = buf[end:].lstrip(), False
+                            continue
+                        screening = False
+                        continue
+                    cut = _chunk_point(buf, first=not sent_any)
+                    if cut:
+                        await tts.feed(buf[:cut], flush=True)
+                        buf = buf[cut:]
+                        sent_any = True
+                    break
+            if buf.strip() and screening and not sent_any and _is_meta(buf):
+                self._ev("meta_dropped", text=buf.strip())
+                self.reply_text = self.reply_text.replace(buf, "", 1)
+                buf = ""
             if buf.strip():
                 await tts.feed(buf, flush=True)
             # The model is done: its tool calls are known before the audio finishes playing.
@@ -882,6 +911,31 @@ async def _drain_queue(q: asyncio.Queue):
 
 
 _ABBR = re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Ave|Rd|Jr|Sr|vs|etc)\.$")
+
+
+# The model sometimes opens with a note to itself ("The email sounds incomplete, so the script says…",
+# '"About an hour" is a strange answer, so I'll check…'). Thinking is off, so it lands in the spoken text.
+META_START_RX = re.compile(
+    r"^\s*(\[[^\]]*\]\s*)?(?:[\"“]|(?:The|This|That) (?:email|seller|caller|answer|reply|script|number|name)\b|"
+    r"(?:He|She|They) (?:said|seems?|sounds?)\b|Note:|Per the script)|"
+    r"\b(?:the script|the seller|so I'll|sounds (?:incomplete|unclear))\b", re.I)
+META_RX = re.compile(
+    r"\b(?:the script|the seller|the caller|so I'll|I should (?:ask|check|confirm|re-?ask)|I need to (?:ask|check|confirm)|"
+    r"before I move on|strange answer|sounds (?:incomplete|unclear)|I'll (?:check|ask|re-?ask|confirm) )|"
+    r"^\W*[\"“][^\"”]+[\"”],? (?:is|was|sounds|seems)\b", re.I)
+
+
+def _is_meta(sentence: str) -> bool:
+    return bool(META_RX.search(sentence.strip()))
+
+
+def _sentence_end(buf: str) -> int:
+    """End of the first whole sentence in buf (terminator followed by whitespace), else 0."""
+    for m in re.finditer(r"[.?!…][\"”']?(?=\s)", buf):
+        if m.group(0)[0] == "." and _ABBR.search(buf[:m.end()]):
+            continue
+        return m.end()
+    return 0
 
 
 def _chunk_point(buf: str, *, first: bool) -> int:
