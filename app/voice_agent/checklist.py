@@ -12,6 +12,7 @@ import re
 # Script order (FUS v5.3). description = what to store.
 SLOT_DESCRIPTIONS: dict[str, str] = {
     "email": "Email address as they said it.",
+    "alt_phone": "A second phone number, only if the seller gives one (never in the email field).",
     "reached_out_why": "What made them reach out / what's going on with the house, in their words.",
     "property_details": "Beds / baths / square feet as confirmed or given by the seller.",
     "listing": "If listed with an agent: how it's going, when the listing ends (only if listed).",
@@ -140,6 +141,8 @@ class Checklist:
         return str(self.lead.get("listed") or "").strip().lower() in ("yes", "y", "true", "listed")
 
     def applies(self, slot: str) -> bool:
+        if slot == "alt_phone":
+            return False  # optional: never counts as missing
         if slot == "last_inside":
             return not self._lives_there()
         if slot == "listing":

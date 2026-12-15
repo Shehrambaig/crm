@@ -65,7 +65,10 @@ FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "2.5"))  # hoste
 HELLO_AFTER = 3.0              # "Hello?" into silence after pickup
 NO_ANSWER_GIVEUP = float(os.environ.get("VOICE_AGENT_NO_ANSWER_SECS", "40"))  # hang up if nobody ever speaks
 # (a forwarded line counts as answered while it is still ringing: 20 s was too short)
-BARGE_ECHO_DB = 10.0           # a burst this far below the caller's usual level is echo/noise, not a barge-in
+# Echo note (calls 1-3, browser softphone on speakers): Sam's voice came back ~440 ms late at about the
+# caller's own loudness, so a loudness gate cannot tell echo from a real interruption (replayed offline:
+# it ignored a real one and passed the echo). Envelope correlation at the echo delay does separate them.
+SPELLING_RX = re.compile(r"(?:\b[A-Za-z]-){2,}[A-Za-z]\b[.,]?\s*$")  # "S-H-E-H-R-A-M.B-A-I-G.": still spelling
 CUTIN_HOLD = 10.0              # ceiling: a rant cut-in keeps the floor until its line is spoken, at most this long
 FILLER_ONLY = {"uh", "um", "er", "erm", "hmm", "mm", "ah", "eh"}
 RANT_CHECK_SECS = float(os.environ.get("VOICE_AGENT_RANT_CHECK_SECS", "60"))  # first check
@@ -179,8 +182,6 @@ class CallSession:
         self.barge_hold_until = 0.0
         self._was_busy = False
         self._cutin_hold = False
-        self.burst_db = -90.0        # loudest frame of the current speech burst
-        self.caller_db = None        # running level of the caller's speech (while Sam is silent)
         self._mono_armed_at = 0.0
         self._mono_next_check = 0.0
         self._tick_task: asyncio.Task | None = None
@@ -294,10 +295,6 @@ class CallSession:
         if speech:
             if not self.vad_speech:
                 self.speech_onset = now
-                self.burst_db = db
-            self.burst_db = max(self.burst_db, db)
-            if not (self.playout and self.playout.speaking):  # the caller's own level, learned while Sam is quiet
-                self.caller_db = db if self.caller_db is None else 0.97 * self.caller_db + 0.03 * db
                 if not self.floor_start or now - self.last_speech > FLOOR_PAUSE_RESET:
                     self.floor_start = now
             self.last_speech = now
@@ -416,6 +413,13 @@ class CallSession:
                 await self._commit_turn()
                 self._reset_turn()
                 return
+            ws0 = _words(text)
+            if ws0 and len(ws0) <= 2 and all(len(w) == 1 for w in ws0):
+                # a stray letter heard under Sam's own voice ("S"): noise, not a turn.
+                self._ev("echo_dropped", text=text)
+                await self._commit_turn()
+                self._reset_turn()
+                return
             if text:
                 # Words heard while Sam was talking ("uh", "I had-") are usually the start of
                 # an answer. Give the full pause from NOW; ending the turn the instant Sam
@@ -444,7 +448,7 @@ class CallSession:
         if self.spec and self.spec["key"] != _norm(text):
             self._drop_spec()
         last = (_words(text) or [""])[-1]
-        trailing = last in CONT_WORDS or text.rstrip().endswith((",", "-", "…"))
+        trailing = last in CONT_WORDS or text.rstrip().endswith((",", "-", "…")) or bool(SPELLING_RX.search(text))
         if silence >= SPEC_START_SILENCE and p >= SPEC_START_P and not trailing and not self.spec:
             self._start_spec(text)
         # End-of-turn decision.
@@ -556,9 +560,7 @@ class CallSession:
         sam_words = " ".join(_words(self.reply_text))
         if len(words) >= 3 and " ".join(words) in sam_words:
             return  # our own voice echoing back
-        if self.caller_db is not None and self.burst_db < self.caller_db - BARGE_ECHO_DB:
-            return  # far quieter than this caller talks: Sam's echo or room noise that Scribe turned into words
-        real = [w for w in words if w not in BACKCHANNEL]
+        real = [w for w in words if w not in BACKCHANNEL and len(w) > 1]  # a lone letter is noise
         long_burst = self.vad_speech and (now - self.speech_onset) * 1000 >= BARGE_LONG_WORD_MS
         if len(real) >= 2 or (len(real) >= 1 and long_burst):
             await self._barge_in(text)
