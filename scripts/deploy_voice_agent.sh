@@ -13,7 +13,9 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 KEY="$DIR/ssh/shehram.pem"
 HOST="ubuntu@100.50.124.237"
-SSH="ssh -i $KEY -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new"
+# VOICE_DEPLOY_SSH_OPTS: extra ssh options (no spaces inside a value), e.g. a ProxyCommand
+# script when the box is not reachable directly from this network.
+SSH="ssh -i $KEY -o ConnectTimeout=${VOICE_DEPLOY_TIMEOUT:-15} -o StrictHostKeyChecking=accept-new ${VOICE_DEPLOY_SSH_OPTS:-}"
 chmod 600 "$KEY" 2>/dev/null || true
 
 echo "==> shipping app/voice_agent only"
@@ -94,9 +96,9 @@ print(\"  box import + helper check OK\")"; then
 
 echo "==> external checks"
 for i in 1 2 3 4 5 6; do
-  if curl -sf https://crm.360homeoffers.com/health >/dev/null; then echo "  health OK"; break; fi
+  if curl -sf -m 6 https://crm.360homeoffers.com/health >/dev/null; then echo "  health OK"; break; fi
   [ "$i" = 6 ] && { echo "STILL UNHEALTHY after 30s"; exit 1; }
   sleep 5
 done
-echo "  /api/voice-agent/test-call without login -> $(curl -s -o /dev/null -w '%{http_code}' -X POST https://crm.360homeoffers.com/api/voice-agent/test-call) (expect 401)"
+echo "  /api/voice-agent/test-call without login -> $(curl -s -m 6 -o /dev/null -w '%{http_code}' -X POST https://crm.360homeoffers.com/api/voice-agent/test-call) (expect 401)"
 echo "==> DONE"
