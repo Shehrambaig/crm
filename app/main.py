@@ -26,6 +26,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.voice_agent import routes as voice_agent_routes
 from app import ai, auth, coach, compliance, crm_store, mirror, phone_admin, phone_settings, podio_comms, presence, reconcile, reports, slack, strategy, tasks, team, telephony, transcribe, twilio_routes, twilio_telephony, webhooks
 from app import calendar as gcal
 
@@ -213,12 +214,14 @@ app.include_router(twilio_routes.router)
 app.include_router(phone_admin.admin_router)   # /api/admin/* — CRM_ADMIN_EMAILS only
 app.include_router(phone_admin.agent_router)   # /api/inbox/* + /api/monitor/* — any signed-in agent
 app.include_router(team.router)                # /api/team/* + /api/chat/* — presence, metrics, chat
+app.include_router(voice_agent_routes.router)  # /api/voice-agent/* — our own Sam (raw ElevenLabs APIs), test-only
 
 # --- Session gate: every /api/* route needs a valid login EXCEPT the auth handshake
 # and the inbound webhooks (Podio/smrtPhone call those with no cookie). Without this,
 # the lead data would be readable by anyone once the dashboard is publicly served.
 _OPEN_EXACT = {
     "/api/auth/login", "/api/auth/me", "/api/auth/logout", "/api/auth/dev-login",
+    "/api/voice-agent/status",  # Twilio status callback — verifies X-Twilio-Signature instead
 }
 _OPEN_PREFIX = (
     "/api/twilio/hooks/",  # Twilio hooks verify X-Twilio-Signature instead of the cookie

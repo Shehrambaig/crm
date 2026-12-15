@@ -21,3 +21,7 @@ langfuse>=2.0
 google-api-python-client>=2.0
 google-auth>=2.0
 pysher>=1.0            # Pusher WebSocket client — live smrtPhone call-status events
+
+# --- Own voice agent (app/voice_agent): raw ElevenLabs Scribe/TTS WebSockets ---
+websockets>=13
+python-dotenv>=1.0

@@ -1,0 +1,264 @@
+"""Real-time 20 ms playout clock for the Twilio media socket.
+
+Why our own clock: Twilio drops audio if you overfill its buffer and gets choppy if you
+send in bursts, barge-in is only instant if little audio is queued at Twilio, and the
+office ambience must keep flowing during silence. So we send exactly one 160-byte frame
+per 20 ms, staying LEAD frames ahead of real time, and mix voice over the ambience bed.
+
+Each spoken text chunk ends with a Twilio `mark`. Twilio echoes a mark when the audio
+before it has played, so we know which words the seller actually HEARD; on barge-in we
+`clear` Twilio's buffer and the history keeps only the heard words.
+"""
+from __future__ import annotations
+
+import array
+import asyncio
+import base64
+import logging
+import math
+import os
+import random
+import time
+import wave
+from pathlib import Path
+
+from . import g711
+from .tts import pcm16k_to_8k
+
+log = logging.getLogger("voice_agent.playout")
+
+LEAD_FRAMES = 4  # ~80 ms queued at Twilio: small enough for instant barge-in, big enough for jitter
+AMBIENCE_DBFS = float(os.environ.get("VOICE_AGENT_AMBIENCE_DBFS", "-36"))
+
+
+def _load_ambience() -> list[bytes]:
+    """mu-law frames of the background bed. VOICE_AGENT_AMBIENCE = a mono WAV (8/16 kHz,
+    16-bit) of office room tone. Without one, a soft synthetic room tone keeps the line
+    from sounding dead between words."""
+    path = os.environ.get("VOICE_AGENT_AMBIENCE") or str(Path(__file__).parent / "assets" / "office_ambience.wav")
+    pcm: array.array | None = None
+    if os.path.exists(path):
+        try:
+            with wave.open(path) as w:
+                raw = w.readframes(w.getnframes())
+                rate, ch = w.getframerate(), w.getnchannels()
+            s = array.array("h")
+            s.frombytes(raw)
+            if ch == 2:
+                s = array.array("h", ((s[i] + s[i + 1]) >> 1 for i in range(0, len(s), 2)))
+            if rate == 16000:
+                s = pcm16k_to_8k(s.tobytes(), [])
+            elif rate != 8000:
+                step = rate / 8000
+                s = array.array("h", (s[int(i * step)] for i in range(int(len(s) / step))))
+            pcm = s
+        except Exception:  # noqa: BLE001
+            log.exception("bad ambience file %s; using room tone", path)
+    if pcm is None:
+        rnd = random.Random(7)
+        b = [0.0] * 7
+        vals = []
+        for _ in range(8000 * 12):  # 12 s of pink-ish noise (Voss-McCartney approx)
+            w = rnd.uniform(-1, 1)
+            b[0] = 0.99886 * b[0] + w * 0.0555179
+            b[1] = 0.99332 * b[1] + w * 0.0750759
+            b[2] = 0.96900 * b[2] + w * 0.1538520
+            b[3] = 0.86650 * b[3] + w * 0.3104856
+            b[4] = 0.55000 * b[4] + w * 0.5329522
+            b[5] = -0.7616 * b[5] - w * 0.0168980
+            vals.append(sum(b[:6]) + b[6] + w * 0.5362)
+            b[6] = w * 0.115926
+        pcm = array.array("h", (int(v * 3000) for v in vals))
+    # Crossfade the loop seam (200 ms) so the bed never clicks.
+    n, xf = len(pcm), 1600
+    if n > 2 * xf:
+        for i in range(xf):
+            a = i / xf
+            pcm[i] = int(pcm[i] * a + pcm[n - xf + i] * (1 - a))
+        pcm = pcm[: n - xf]
+    # Normalize to the target loudness.
+    rms = math.sqrt(sum(v * v for v in pcm) / max(1, len(pcm))) or 1
+    gain = (32768 * 10 ** (AMBIENCE_DBFS / 20)) / rms
+    pcm = array.array("h", (max(-32768, min(32767, int(v * gain))) for v in pcm))
+    ul = g711.pcm_to_ulaw(pcm)
+    return [ul[i:i + g711.FRAME_BYTES] for i in range(0, len(ul) - g711.FRAME_BYTES + 1, g711.FRAME_BYTES)]
+
+
+_AMBIENCE: list[bytes] | None = None
+
+
+def ambience() -> list[bytes]:
+    """Background bed. OFF by default (user decision 2026-12-15): set
+    VOICE_AGENT_AMBIENCE_ON=1 to mix office room tone / VOICE_AGENT_AMBIENCE under Sam."""
+    global _AMBIENCE
+    if _AMBIENCE is None:
+        if os.environ.get("VOICE_AGENT_AMBIENCE_ON", "0").lower() in ("1", "true", "yes"):
+            _AMBIENCE = _load_ambience()
+        else:
+            _AMBIENCE = [bytes([g711.MULAW_SILENCE]) * g711.FRAME_BYTES]
+    return _AMBIENCE
+
+
+class AudioConverter:
+    """TTS output chunks (pcm_16000 / pcm_8000 / ulaw_8000) -> mu-law bytes."""
+
+    def __init__(self, fmt: str):
+        self.fmt = fmt
+        self.carry: list = []
+
+    def convert(self, chunk: bytes) -> bytes:
+        if self.fmt.startswith("ulaw"):
+            return chunk
+        if self.fmt == "pcm_16000":
+            return g711.pcm_to_ulaw(pcm16k_to_8k(chunk, self.carry))
+        s = array.array("h")
+        data = (self.carry.pop() if self.carry else b"") + chunk
+        if len(data) % 2:
+            self.carry.append(data[-1:])
+            data = data[:-1]
+        s.frombytes(data)
+        return g711.pcm_to_ulaw(s)
+
+
+class Playout:
+    def __init__(self, send_json, *, record: bool = True):
+        self.send_json = send_json
+        self.stream_sid: str | None = None
+        self.voice = bytearray()
+        self.marks: list[tuple[int, str]] = []  # (byte offset in self.voice, label)
+        self.heard: set[str] = set()
+        self._ignore_marks: set[str] = set()
+        self._in_flight: set[str] = set()  # marks sent to Twilio, echo not back yet
+        self.on_mark = None  # callback(label)
+        self.bed = ambience()
+        self.bed_pos = 0
+        self.frames_sent = 0
+        self.t0: float | None = None
+        self.last_voice_frame_at = 0.0  # monotonic time the last voice frame will finish PLAYING
+        self.voice_started_at = 0.0
+        self._task: asyncio.Task | None = None
+        self.record = record
+        self.rec_out = bytearray()  # mu-law, Sam side incl. ambience, aligned to the clock
+        self.rec_in = bytearray()   # mu-law, caller side, placed by Twilio timestamp
+
+    # -- state ---------------------------------------------------------------
+    @property
+    def speaking(self) -> bool:
+        return bool(self.voice) or time.monotonic() < self.last_voice_frame_at
+
+    def queued_ms(self) -> float:
+        return len(self.voice) / 8
+
+    # -- producer side -------------------------------------------------------
+    def enqueue(self, ulaw: bytes, mark: str | None = None) -> None:
+        if not self.voice and not self.speaking:
+            self.voice_started_at = time.monotonic()
+        self.voice += ulaw
+        if mark:
+            self.marks.append((len(self.voice), mark))
+
+    def add_mark(self, label: str) -> None:
+        self.marks.append((len(self.voice), label))
+
+    async def clear(self) -> list[str]:
+        """Barge-in: drop everything not yet played. Returns labels that were cut."""
+        cut = [label for _, label in self.marks]
+        self.voice.clear()
+        self.marks.clear()
+        self.last_voice_frame_at = 0.0
+        # Marks already handed to Twilio but not played come back echoed after `clear`:
+        # those were NOT heard.
+        self._ignore_marks.update(self._in_flight)
+        cut += list(self._in_flight)
+        self._in_flight.clear()
+        if self.stream_sid:
+            await self.send_json({"event": "clear", "streamSid": self.stream_sid})
+        return cut
+
+    def handle_mark(self, label: str) -> None:
+        self._in_flight.discard(label)
+        if label in self._ignore_marks:
+            self._ignore_marks.discard(label)
+            return
+        self.heard.add(label)
+        if self.on_mark:
+            self.on_mark(label)
+
+    def add_inbound(self, payload_b64: str, ts_ms: int | None) -> bytes:
+        data = base64.b64decode(payload_b64)
+        if self.record:
+            pos = int((ts_ms or 0) * 8) if ts_ms is not None else len(self.rec_in)
+            if pos > len(self.rec_in):
+                self.rec_in += bytes([g711.MULAW_SILENCE]) * (pos - len(self.rec_in))
+            self.rec_in[pos:pos + len(data)] = data
+        return data
+
+    # -- the clock -----------------------------------------------------------
+    def start(self, stream_sid: str) -> None:
+        self.stream_sid = stream_sid
+        self._task = asyncio.create_task(self._run())
+
+    async def _run(self) -> None:
+        self.t0 = time.monotonic()
+        fb = g711.FRAME_BYTES
+        try:
+            while True:
+                now = time.monotonic()
+                due = int((now - self.t0) / 0.02) + LEAD_FRAMES
+                while self.frames_sent < due:
+                    if self.voice:
+                        v = bytes(self.voice[:fb])
+                        del self.voice[:fb]
+                        if len(v) < fb:
+                            v += bytes([g711.MULAW_SILENCE]) * (fb - len(v))
+                        frame = g711.mix_ulaw(v, self.bed[self.bed_pos])
+                        self.last_voice_frame_at = self.t0 + (self.frames_sent + 1) * 0.02
+                        # shift mark offsets
+                        fire = [label for off, label in self.marks if off - fb <= 0]
+                        self.marks = [(off - fb, label) for off, label in self.marks if off - fb > 0]
+                    else:
+                        frame = self.bed[self.bed_pos]
+                        fire = [label for _, label in self.marks]  # marks at the very end
+                        self.marks = []
+                    self.bed_pos = (self.bed_pos + 1) % len(self.bed)
+                    await self.send_json({"event": "media", "streamSid": self.stream_sid,
+                                          "media": {"payload": base64.b64encode(frame).decode()}})
+                    for label in fire:
+                        self._in_flight.add(label)
+                        await self.send_json({"event": "mark", "streamSid": self.stream_sid,
+                                              "mark": {"name": label}})
+                    if self.record:
+                        self.rec_out += frame
+                    self.frames_sent += 1
+                nxt = self.t0 + (self.frames_sent - LEAD_FRAMES + 1) * 0.02
+                await asyncio.sleep(max(0.0, nxt - time.monotonic()))
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001 - socket gone
+            log.info("playout stopped")
+
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except BaseException:  # noqa: BLE001
+                pass
+
+    def write_recording(self, path: str) -> str | None:
+        """Stereo 8 kHz WAV: left = seller, right = Sam (+ambience)."""
+        if not self.record or not (self.rec_in or self.rec_out):
+            return None
+        n = max(len(self.rec_in), len(self.rec_out))
+        a = g711.ulaw_to_pcm(bytes(self.rec_in).ljust(n, b"\xff"))
+        b = g711.ulaw_to_pcm(bytes(self.rec_out).ljust(n, b"\xff"))
+        inter = array.array("h", [0]) * (2 * n)
+        inter[0::2] = a
+        inter[1::2] = b
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(path, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes(inter.tobytes())
+        return path

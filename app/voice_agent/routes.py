@@ -1,0 +1,262 @@
+"""HTTP + WebSocket surface for our own voice agent.
+
+POST /api/voice-agent/test-call      admin only; dials ONLY numbers in VOICE_AGENT_TEST_NUMBERS
+WS   /api/voice-agent/media           Twilio <Connect><Stream> media socket
+POST /api/voice-agent/status          Twilio call status callback (signature-checked)
+GET  /api/voice-agent/calls[/{id}]    admin: transcript, turn timings, outcome
+GET  /api/voice-agent/calls/{id}/recording   admin: stereo WAV (left seller, right Sam)
+
+Nothing here is wired to real sellers: the allowlist is the only way in, and the hosted
+ElevenAgents Sam is untouched (side-by-side rollout).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
+
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from app import db
+from app import twilio_telephony as tw
+from app.config import get_settings
+from app.phone_admin import require_admin
+
+from .session import CallSession, Lead
+
+log = logging.getLogger("voice_agent.routes")
+router = APIRouter()
+
+SESSIONS: dict[str, CallSession] = {}
+REC_DIR = Path(os.environ.get("VOICE_AGENT_RECORDINGS_DIR") or (Path.home() / "crm-voice-recordings"))
+
+DDL = """
+CREATE SCHEMA IF NOT EXISTS crm;
+CREATE TABLE IF NOT EXISTS crm.voice_agent_calls (
+    id            text PRIMARY KEY,
+    call_sid      text,
+    to_number     text,
+    started_at    timestamptz NOT NULL DEFAULT now(),
+    ended_at      timestamptz,
+    outcome       jsonb,
+    events        jsonb,
+    metrics       jsonb,
+    recording     text,
+    created_by    text
+);
+"""
+_ddl_done = False
+
+
+async def _ensure_table() -> None:
+    global _ddl_done
+    if not _ddl_done:
+        async with db.pool().acquire() as c:
+            await c.execute(DDL)
+        _ddl_done = True
+
+
+def _allowlist() -> set[str]:
+    raw = os.environ.get("VOICE_AGENT_TEST_NUMBERS", "")
+    return {tw.normalize_e164(x.strip()) for x in raw.split(",") if x.strip()}
+
+
+class TestCallIn(BaseModel):
+    to: str
+    seller_first_name: str = "Linda"
+    street: str = "Maple Street"
+    lead_type: str = ""
+    lead_channel: str = "got our letter"
+    beds: str = "3"
+    baths: str = "2"
+    sqft: str = "1,400"
+    listed: str = "No"
+    marketing_offer: str = ""
+    propstream_owed: str = ""
+    hbs_name: str = "Mike"
+
+
+@router.post("/api/voice-agent/test-call")
+async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> dict:
+    to = tw.normalize_e164(body.to)
+    if to not in _allowlist():
+        raise HTTPException(403, "number is not in VOICE_AGENT_TEST_NUMBERS (test-only build)")
+    if not os.environ.get("ELEVENLABS_API_KEY"):
+        raise HTTPException(503, "ELEVENLABS_API_KEY not set")
+    s = get_settings()
+    from_ = os.environ.get("VOICE_AGENT_FROM") or s.twilio_from
+    if not from_:
+        raise HTTPException(503, "VOICE_AGENT_FROM / TWILIO_FROM not set")
+    await _ensure_table()
+    vars_ = body.model_dump(exclude={"to"})
+    sess = CallSession(Lead(to=to, vars=vars_))
+    sess.created_by = user.get("email")
+    SESSIONS[sess.id] = sess
+    sess.prepare()  # cache warm + pre-rendered lines while it rings
+
+    path = f"/api/voice-agent/media/{sess.id}"
+    signed = tw.sign_path(path, ttl_secs=600)
+    exp = signed.split("exp=")[1].split("&")[0]
+    sig = signed.split("sig=")[1]
+    wss = tw.public_url("/api/voice-agent/media").replace("https://", "wss://").replace("http://", "ws://")
+    twiml = (
+        "<Response><Connect>"
+        f"<Stream url={quoteattr(wss)}>"
+        f"<Parameter name=\"sid\" value={quoteattr(sess.id)}/>"
+        f"<Parameter name=\"exp\" value={quoteattr(exp)}/>"
+        f"<Parameter name=\"sig\" value={quoteattr(sig)}/>"
+        "</Stream></Connect></Response>"
+    )
+    call = await tw._rest("POST", "/Calls.json", {
+        "To": to, "From": from_, "Twiml": twiml,
+        "StatusCallback": tw.public_url("/api/voice-agent/status"),
+        "StatusCallbackEvent": ["completed"],
+        "Timeout": 30,
+    })
+    sess.call_sid = call.get("sid")
+    async with db.pool().acquire() as c:
+        await c.execute(
+            "INSERT INTO crm.voice_agent_calls (id, call_sid, to_number, created_by) VALUES ($1,$2,$3,$4)",
+            sess.id, sess.call_sid, to, sess.created_by)
+    return {"id": sess.id, "call_sid": sess.call_sid, "to": to, "from": from_}
+
+
+@router.post("/api/voice-agent/status")
+async def status_cb(request: Request) -> dict:
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    if not tw.validate_signature("/api/voice-agent/status", form, request.headers.get("x-twilio-signature")):
+        raise HTTPException(403, "bad signature")
+    sid = form.get("CallSid")
+    for sess in list(SESSIONS.values()):
+        if sess.call_sid == sid and not sess.ended.is_set():
+            if not sess.playout:  # never answered / never streamed
+                sess.outcome = {"outcome": form.get("CallStatus", "completed"), "reason": "no media"}
+            await sess._shutdown(f"twilio_{form.get('CallStatus')}")
+            asyncio.create_task(_finalize(sess))
+    return {"ok": True}
+
+
+@router.websocket("/api/voice-agent/media")
+async def media(ws: WebSocket) -> None:
+    await ws.accept()
+    lock = asyncio.Lock()
+    sess: CallSession | None = None
+
+    async def send_json(obj: dict) -> None:
+        async with lock:
+            await ws.send_text(json.dumps(obj))
+
+    async def watch_end():
+        await sess.ended.wait()
+        await asyncio.sleep(0.5)
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    watcher = None
+    try:
+        while True:
+            msg = json.loads(await ws.receive_text())
+            ev = msg.get("event")
+            if ev == "media" and sess:
+                m = msg["media"]
+                ts = m.get("timestamp")
+                await sess.on_media(m["payload"], int(ts) if ts is not None else None)
+            elif ev == "mark" and sess:
+                sess.on_mark(msg.get("mark", {}).get("name", ""))
+            elif ev == "start":
+                st = msg["start"]
+                p = st.get("customParameters") or {}
+                sid = p.get("sid", "")
+                if not tw.verify_signed_path(f"/api/voice-agent/media/{sid}", p.get("exp"), p.get("sig")) \
+                        or sid not in SESSIONS:
+                    log.warning("rejected media stream for %s", sid)
+                    await ws.close(code=4403)
+                    return
+                sess = SESSIONS[sid]
+                await sess.on_start(st["streamSid"], st.get("callSid", ""), send_json)
+                watcher = asyncio.create_task(watch_end())
+            elif ev == "stop":
+                break
+    except WebSocketDisconnect:
+        pass
+    except Exception:  # noqa: BLE001
+        log.exception("media socket error")
+    finally:
+        if watcher:
+            watcher.cancel()
+        if sess:
+            await sess.on_stop()
+            if sess.call_sid:
+                try:
+                    await tw.hangup_call(sess.call_sid)
+                except Exception:  # noqa: BLE001 - already gone
+                    pass
+            await _finalize(sess)
+
+
+async def _finalize(sess: CallSession) -> None:
+    if getattr(sess, "_finalized", False):
+        return
+    sess._finalized = True
+    rec = None
+    if sess.playout:
+        try:
+            rec = sess.playout.write_recording(str(REC_DIR / f"{sess.id}.wav"))
+        except Exception:  # noqa: BLE001
+            log.exception("recording write failed")
+    sam = [e for e in sess.events if e["kind"] == "sam" and e.get("first_token_ms")]
+    fa = [e["ms"] for e in sess.events if e["kind"] == "first_audio"]
+    metrics = {
+        "turns": sum(1 for e in sess.events if e["kind"] == "seller"),
+        "barge_ins": sum(1 for e in sess.events if e["kind"] == "barge_in"),
+        "cutins": sess.cutins,
+        "fillers": sum(1 for e in sess.events if e["kind"] == "filler"),
+        "first_audio_ms_p50": sorted(fa)[len(fa) // 2] if fa else None,
+        "first_audio_ms_max": max(fa) if fa else None,
+        "llm_first_token_ms_p50": sorted(e["first_token_ms"] for e in sam)[len(sam) // 2] if sam else None,
+        "cache_hit_turns": sum(1 for e in sam if e.get("cache_read")),
+        "duration_s": round(time.monotonic() - sess.t_start, 1),
+    }
+    try:
+        async with db.pool().acquire() as c:
+            await c.execute(
+                "UPDATE crm.voice_agent_calls SET ended_at=now(), outcome=$2, events=$3, metrics=$4, recording=$5 WHERE id=$1",
+                sess.id, sess.outcome or {}, sess.events, metrics, rec)
+    except Exception:  # noqa: BLE001
+        log.exception("persist failed for %s", sess.id)
+    SESSIONS.pop(sess.id, None)
+
+
+@router.get("/api/voice-agent/calls")
+async def list_calls(user: dict = Depends(require_admin)) -> dict:
+    await _ensure_table()
+    async with db.pool().acquire() as c:
+        rows = await c.fetch("SELECT id, call_sid, to_number, started_at, ended_at, outcome, metrics "
+                             "FROM crm.voice_agent_calls ORDER BY started_at DESC LIMIT 50")
+    return {"calls": [dict(r) for r in rows]}
+
+
+@router.get("/api/voice-agent/calls/{cid}")
+async def get_call(cid: str, user: dict = Depends(require_admin)) -> dict:
+    await _ensure_table()
+    async with db.pool().acquire() as c:
+        r = await c.fetchrow("SELECT * FROM crm.voice_agent_calls WHERE id=$1", cid)
+    if not r:
+        raise HTTPException(404)
+    return dict(r)
+
+
+@router.get("/api/voice-agent/calls/{cid}/recording")
+async def get_recording(cid: str, user: dict = Depends(require_admin)):
+    p = REC_DIR / f"{cid}.wav"
+    if not cid.isalnum() or not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="audio/wav")
