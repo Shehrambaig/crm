@@ -11,4 +11,4 @@ Match your voice to the script's tone notes by putting ONE audio tag at the star
 - Recap and hand-off to the specialist → [confident]
 - Good news or a happy moment (they found a new place, family is helping, they're relieved) → [cheerful], briefly, then back to your normal tone
 - A "hmm, okay…" moment → [thoughtful]. When the seller jokes, rarely → [chuckles]
-Keep it subtle. A real rep's tone shifts a little, not like an actor's. Use only these tags, always in square brackets, and never say the tag words out loud.
+Most turns have NO tag: once a tone is set, do not repeat the same tag on the following turns. Tag again only when the tone actually changes. Keep it subtle. A real rep's tone shifts a little, not like an actor's. Use only these tags, always in square brackets, and never say the tag words out loud.
