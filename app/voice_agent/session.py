@@ -57,7 +57,12 @@ RANT_RECHECK_SECS = 20.0       # if the check said "let them talk", look again t
 MONO_WAIT_PAUSE = 6.0          # once a cut-in is decided, wait this long for a micro-pause
 MICRO_PAUSE = 0.18
 FLOOR_PAUSE_RESET = 2.0        # a pause this long ends the "continuous floor"
-MAX_CALL_SECS = 30 * 60
+MAX_CALL_SECS = float(os.environ.get("VOICE_AGENT_MAX_CALL_SECS", "600"))  # test build: 10 min
+SILENCE_NUDGE = 6.0            # seller silent this long after Sam finished: "you still with me?"
+STALL_END = HARD_CAP + 0.5     # transcript unchanged this long = turn over, even if the line is noisy
+COMMIT_ECHO_WAIT = 1.5         # Scribe echoes our commit as committed_transcript within this
+RECOVER_TEXT = "Sorry, you cut out on me for a second… say that again?"
+CHARS_PER_SEC = 15.0           # speech rate used to estimate what the seller heard before a barge-in
 
 CONT_WORDS = {"and", "so", "but", "because", "um", "uh", "like", "or", "which", "that", "cause", "then"}
 BACKCHANNEL = {
@@ -68,7 +73,10 @@ BACKCHANNEL = {
 VOICEMAIL_RX = re.compile(
     r"(leave (a|your) (message|name)|after the (tone|beep)|not available|can'?t (take|come to) "
     r"(your|the) (call|phone)|voice ?mail|mailbox|record your message|is not available|"
-    r"please stay on the line|the (person|number) you (are calling|have dialed))", re.I)
+    r"please stay on the line|the (person|number) you (are calling|have dialed)|"
+    r"you('ve| have) reached|forwarded to an? (automat|voice)|voice messag(e|ing) system|"
+    r"can'?t (get|come) to the phone|at the (tone|beep)|unable to (take|answer)|press \d|"
+    r"(is|are) (unavailable|away from)|leave (me |us )?a (brief |short |detailed )?message)", re.I)
 SCREENING_RX = re.compile(
     r"(who('?s| is) calling|state your name|say your name|reason for (your )?call|"
     r"screening|google assistant|this call is being screened|what are you calling about)", re.I)
@@ -90,7 +98,7 @@ def _asked_yes_no(sam_text: str) -> bool:
         w.pop(0)
     return bool(w) and w[0] in _AUX
 
-FILLERS = ["Mm-hmm…", "Mm…", "Gotcha…", "Okay…"]
+FILLERS = ["Mm-hmm…", "Mm…"]  # neutral only: never "Okay…" (it lands badly after bad news)
 
 
 def _words(t: str) -> list[str]:
@@ -155,6 +163,14 @@ class CallSession:
         self._mono_armed_at = 0.0
         self._mono_next_check = 0.0
         self._tick_task: asyncio.Task | None = None
+        self._expect_commits = 0     # commit echoes still to come (they repeat the turn that just ended)
+        self._expect_until = 0.0
+        self.text_changed_at = 0.0   # last time the transcript changed
+        self.idle_since = 0.0        # when Sam last finished a reply
+        self.nudges = 0
+        self.recoveries = 0
+        self._stt_retries = 0
+        self.opener_text = ""
 
     # ------------------------------------------------------------------ logging
     def _ev(self, kind: str, **kw) -> None:
@@ -172,7 +188,7 @@ class CallSession:
         opener += (f"I noticed you reached out about possibly selling the place on {street}, right..?"
                    if street else "I noticed you reached out about possibly selling your place, right..?")
         self.opener_text = opener
-        lines = {"opener": opener, "hello": "Hello?", "screening": "Hi, it's Sam with 360 Homes, calling "
+        lines = {"opener": opener, "hello": "Hello?", "recover": RECOVER_TEXT, "screening": "Hi, it's Sam with 360 Homes, calling "
                  f"{'for ' + name + ' ' if name else ''}about the house{' on ' + street if street else ''}."}
         for i, f in enumerate(FILLERS):
             lines[f"filler{i}"] = f
@@ -191,15 +207,43 @@ class CallSession:
 
     # ------------------------------------------------------------- media socket
     async def on_start(self, stream_sid: str, call_sid: str, send_json) -> None:
-        self.call_sid = call_sid
+        self.call_sid = self.call_sid or call_sid  # the SID we dialled wins over the socket's claim
         self.playout = Playout(send_json)
         self.playout.start(stream_sid)
-        self.stt = ScribeStream(self._on_partial, self._on_commit)
+        self.stt = self._new_stt()
         await self.stt.connect()
         self.phase = "waiting_hello"
         self.connected_at = time.monotonic()
         self._ev("connected", call_sid=call_sid)
         self._tick_task = asyncio.create_task(self._tick())
+
+    def _new_stt(self, previous_text: str = "") -> ScribeStream:
+        v = self.lead.vars
+        return ScribeStream(self._on_partial, self._on_commit, on_closed=self._stt_closed,
+                            previous_text=previous_text,
+                            extra_keyterms=[v.get("seller_first_name"), v.get("street"), v.get("hbs_name")])
+
+    def _stt_closed(self) -> None:
+        if not self.ended.is_set():
+            asyncio.create_task(self._stt_reconnect())
+
+    async def _stt_reconnect(self) -> None:
+        """Scribe dropped mid-call: without this Sam is deaf until the call times out."""
+        while not self.ended.is_set():
+            self._stt_retries += 1
+            if self._stt_retries > 3:
+                await self._shutdown("stt_lost")
+                return
+            self._ev("stt_reconnect", attempt=self._stt_retries)
+            try:
+                st = self._new_stt(previous_text=self.last_sam_text)
+                await st.connect()
+                self.stt = st
+                self._expect_commits = 0
+                return
+            except Exception as e:  # noqa: BLE001
+                log.warning("scribe reconnect failed: %s", e)
+                await asyncio.sleep(0.5)
 
     async def on_media(self, payload: str, ts: int | None) -> None:
         if not self.playout or not self.stt:
@@ -233,16 +277,45 @@ class CallSession:
         self.vad_speech = speech
 
     # ------------------------------------------------------------------ STT cb
+    def _echo_pending(self) -> bool:
+        if self._expect_commits and time.monotonic() >= self._expect_until:
+            self._expect_commits = 0
+        return self._expect_commits > 0
+
     def _on_partial(self, text: str, p: float | None) -> None:
+        if self._echo_pending():
+            return  # still the turn we just ended
+        now = time.monotonic()
         if text and text != self.partial:
-            self.last_speech = max(self.last_speech, time.monotonic())
+            self.last_speech = max(self.last_speech, now)
+            self.text_changed_at = now
         self.partial = text
         self.p_turn = p
 
     def _on_commit(self, text: str) -> None:
+        if self._echo_pending():
+            self._expect_commits -= 1  # Scribe's echo of our end-of-turn commit: already handled
+            return
         if text.strip():
             self.seg_committed.append(text.strip())
+            self.text_changed_at = time.monotonic()
         self.partial = ""
+
+    async def _commit_turn(self) -> None:
+        """Commit at the end of a turn. Scribe answers with committed_transcript ~150 ms
+        later, repeating text we already took: expect it and drop it."""
+        if not self.stt:
+            return
+        if self.partial.strip():
+            self._expect_commits += 1
+            self._expect_until = time.monotonic() + COMMIT_ECHO_WAIT
+        await self.stt.commit()
+
+    def _note(self) -> str:
+        n = self.checklist.note()
+        if self.badline_uses:
+            n += f"\nBad-line moves used: {self.badline_uses} of 3." + (" Do not use it again." if self.badline_uses >= 3 else "")
+        return n
 
     def _turn_text(self) -> str:
         return " ".join([*self.seg_committed, self.partial]).strip()
@@ -285,6 +358,9 @@ class CallSession:
             await self._check_barge_in(now, text)
             return
         if not text:
+            if (self.idle_since and now - self.idle_since >= SILENCE_NUDGE and silence >= SILENCE_NUDGE
+                    and not self._echo_pending()):
+                await self._nudge()
             return
 
         # Seller holds the floor: monologue watch.
@@ -297,7 +373,9 @@ class CallSession:
             return
 
         # Speculative draft (thrown away the moment the seller keeps talking).
-        p = self.p_turn if self.p_turn is not None else 0.0
+        p = self.p_turn
+        if p is None:  # no turn signal on this partial: fall back to punctuation
+            p = 0.7 if text.rstrip().endswith((".", "?", "!")) else 0.4
         if self.spec and self.spec["key"] != _norm(text):
             self._drop_spec()
         if silence >= SPEC_START_SILENCE and p >= SPEC_START_P and not self.spec:
@@ -309,14 +387,27 @@ class CallSession:
             need = max(need, CONTINUATION_HOLD)
         if _is_backchannel(text) and not _asked_yes_no(self.last_sam_text):
             need = max(need, COMMIT_LOW)  # a bare "yeah." after a statement: they may go on
-        if silence >= min(need, HARD_CAP):
+        stalled = bool(self.text_changed_at) and now - self.text_changed_at >= STALL_END
+        if silence >= min(need, HARD_CAP) or stalled:
             await self._end_turn(text)
 
+    async def _nudge(self) -> None:
+        """The seller has said nothing since Sam's last line."""
+        self.nudges += 1
+        self.idle_since = 0.0
+        if self.nudges > 3:
+            self.outcome = {"outcome": "other", "reason": "seller went silent"}
+            await self._shutdown("no_response")
+            return
+        self._ev("silence_nudge", n=self.nudges)
+        self.brain.add_user(f"[SYSTEM: silence for {int(SILENCE_NUDGE)} seconds ({self.nudges} of 3)]")
+        self.reply_task = asyncio.create_task(self._reply(None, ""))
+
     async def _step_waiting_hello(self, now: float, text: str, silence: float, busy: bool) -> None:
-        if text and silence >= 0.45:
+        stalled = bool(self.text_changed_at) and now - self.text_changed_at >= 1.2
+        if text and (silence >= 0.45 or stalled):
+            await self._commit_turn()
             self._reset_turn()
-            if self.stt:
-                await self.stt.commit()
             self._ev("pickup_speech", text=text)
             if VOICEMAIL_RX.search(text):
                 self.outcome = {"outcome": "voicemail", "reason": text[:120]}
@@ -336,7 +427,7 @@ class CallSession:
             self.last_sam_text = self.opener_text
             return
         idle = now - self.connected_at
-        if not text and not busy and not self.last_speech:
+        if not text and not busy and silence >= 1.0:  # (a pickup click must not disable this)
             if idle >= HELLO_AFTER * (self.hellos + 1) and self.hellos < 2:
                 self.hellos += 1
                 await self._play_fixed("hello")
@@ -403,6 +494,7 @@ class CallSession:
 
     async def _barge_in(self, text: str) -> None:
         self._ev("barge_in", text=text, sam_partial=self.reply_text)
+        self._drop_spec()
         if self.reply_task and not self.reply_task.done():
             self.reply_task.cancel()
         heard = await self._cut_playout()
@@ -418,10 +510,13 @@ class CallSession:
         await self.playout.clear()
         if not self.reply_text:
             return None
-        heard_chars = 0
-        for label, chars in self.reply_marks:
+        heard_bytes = 0
+        for label, nbytes in self.reply_marks:
             if label in self.playout.heard:
-                heard_chars = max(heard_chars, chars)
+                heard_bytes = max(heard_bytes, nbytes)
+        # The model writes faster than the voice speaks, so text length at "audio arrived"
+        # overstates what was heard. Estimate from the seconds of audio actually played.
+        heard_chars = min(len(self.reply_text), int(heard_bytes / 8000 * CHARS_PER_SEC))
         h = self.reply_text[:heard_chars]
         return h.rsplit(" ", 1)[0] if heard_chars < len(self.reply_text) and " " in h else h
 
@@ -429,7 +524,7 @@ class CallSession:
     def _start_spec(self, text: str) -> None:
         q: asyncio.Queue = asyncio.Queue()
         res = TurnResult()
-        note = self.checklist.note()
+        note = self._note()
 
         async def run():
             try:
@@ -453,10 +548,11 @@ class CallSession:
 
     # --------------------------------------------------------------- the reply
     async def _end_turn(self, text: str, *, cutin: bool = False, floor: float = 0.0) -> None:
-        if self.stt:
-            await self.stt.commit()
+        await self._commit_turn()
         self._reset_turn()
         self.floor_start = 0.0
+        self.nudges = 0
+        self.checklist.turn_done()
         user = text
         note_extra = ""
         if cutin:
@@ -483,7 +579,50 @@ class CallSession:
         self.brain.add_user(user)
         self.reply_task = asyncio.create_task(self._reply(spec, note_extra))
 
-    async def _reply(self, spec: dict | None, note_extra: str, _depth: int = 0) -> None:
+    async def _reply(self, spec: dict | None, note_extra: str) -> None:
+        """One Sam reply. Whatever fails (Claude, the voice socket, an empty or declined
+        reply), the seller hears a short recovery line: never dead air."""
+        try:
+            await self._reply_inner(spec, note_extra, 0)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.exception("reply failed")
+            self._ev("reply_error", error=str(e)[:200])
+            await self._recover()
+        finally:
+            self.idle_since = time.monotonic()
+
+    async def _recover(self) -> None:
+        self.recoveries += 1
+        if self.recoveries > 3 or self.ended.is_set():
+            self.outcome = self.outcome or {"outcome": "other", "reason": "technical failure"}
+            await self._shutdown("error")
+            return
+        if self.playout:
+            await self.playout.clear()
+        self.reply_text = ""
+        audio = self.pre.get("recover")
+        if audio and self.playout:
+            self.reply_turn += 1
+            self.playout.enqueue(audio, mark=f"fx{self.reply_turn}")
+            self._ev("sam", text=RECOVER_TEXT, fixed="recover")
+            self.brain.add_assistant(RECOVER_TEXT)
+            self.last_sam_text = RECOVER_TEXT
+
+    def _apply_answers(self, res: TurnResult) -> None:
+        """Save record_answers as soon as the model has finished writing, so a barge-in
+        during playback can't lose them."""
+        if getattr(res, "_applied", False):
+            return
+        res._applied = True
+        for _, name, inp in res.tools:
+            if name == "record_answers":
+                changed = self.checklist.record(inp)
+                if changed:
+                    self._ev("answers", saved={k: self.checklist.slots[k] for k in changed})
+
+    async def _reply_inner(self, spec: dict | None, note_extra: str, _depth: int) -> None:
         t_turn = time.monotonic()
         self.reply_turn += 1
         turn = self.reply_turn
@@ -497,18 +636,21 @@ class CallSession:
 
         async def pump_audio():
             n = 0
+            total = 0
             async for raw in tts.audio():
                 ul = conv.convert(raw)
                 if not ul:
                     continue
                 n += 1
+                total += len(ul)
                 if not first_audio.is_set():
                     first_audio.set()
                     self.reply_started = time.monotonic()
                     self._ev("first_audio", ms=round((self.reply_started - t_turn) * 1000))
                 label = f"r{turn}:{n}"
-                self.reply_marks.append((label, len(self.reply_text)))
+                self.reply_marks.append((label, total))  # mu-law bytes of this reply up to this mark
                 self.playout.enqueue(ul, mark=label)
+            return total
 
         async def filler_timer():
             nonlocal filler_played
@@ -524,11 +666,13 @@ class CallSession:
 
         audio_task = asyncio.create_task(pump_audio())
         filler_task = asyncio.create_task(filler_timer())
+        ending = False
+        audio_bytes = 0
         try:
             if spec:
                 deltas = _drain_queue(spec["q"])
             else:
-                note = self.checklist.note() + note_extra
+                note = self._note() + note_extra
                 deltas = self.brain.stream_reply(None, note.strip() or None, res)
             buf = ""
             sent_any = False
@@ -542,37 +686,59 @@ class CallSession:
                     sent_any = True
             if buf.strip():
                 await tts.feed(buf, flush=True)
+            # The model is done: its tool calls are known before the audio finishes playing.
+            self._apply_answers(res)
+            ending = any(n in ("end_call", "voicemail_detected") for _, n, _ in res.tools)
+            if ending:
+                self.phase = "ending"  # the goodbye can't be interrupted or lose its hang-up
             await tts.finish()
-            await audio_task
+            audio_bytes = await asyncio.wait_for(audio_task, 25)
             # wait for playback to drain before deciding what's next
             while self.playout and self.playout.speaking:
                 await asyncio.sleep(0.03)
             # "mm-hmm"s said over Sam are not a turn of their own.
             if _is_backchannel(self._turn_text()) and not self.vad_speech:
                 self._reset_turn()
-        except asyncio.CancelledError:
+        except BaseException:
             audio_task.cancel()
             await tts.cancel()
             raise
         finally:
             filler_task.cancel()
+        if getattr(tts, "error", None):
+            self.tts.note_error(tts)
+        spoke = bool(self.reply_text.strip())
+        if res.stop_reason in ("refusal", "error"):
+            raise RuntimeError(f"model stopped: {res.stop_reason}")
+        if spoke and not audio_bytes and not ending:
+            raise RuntimeError("voice produced no audio for the reply")
         tool_names = [n for _, n, _ in res.tools]
+        if not spoke and not tool_names:
+            if _depth == 0:
+                await self._reply_inner(None, "", 1)  # e.g. the line came back as hidden reasoning
+                return
+            raise RuntimeError("empty reply twice")
         self._ev("sam", text=self.reply_text, first_token_ms=res.first_token_ms,
                  cache_read=res.cache_read, tools=tool_names, filler=filler_played)
         self.brain.add_assistant(self.reply_text, res.tools)
         self.last_sam_text = self.reply_text or self.last_sam_text
+        if re.search(r"cut out on me", self.reply_text, re.I):
+            self.badline_uses += 1
         outcome = None
         for _, name, inp in res.tools:
-            if name == "record_answers":
-                changed = self.checklist.record(inp)
-                if changed:
-                    self._ev("answers", saved={k: self.checklist.slots[k] for k in changed})
-            elif name == "end_call":
+            if name == "end_call":
                 outcome = dict(inp)
                 if outcome.get("outcome") == "pass_off":
-                    # The model decides; code records whether the checklist agreed.
-                    outcome["checklist_missing"] = self.checklist.missing()
-                    outcome["checklist_contradictions"] = self.checklist.contradictions()
+                    # The model proposes; code decides. A pass-off with gaps, open
+                    # contradictions or no room is recorded as blocked, never as a pass-off.
+                    miss, contra, block = (self.checklist.missing(), self.checklist.contradictions(),
+                                           self.checklist.blockers())
+                    outcome["checklist_missing"] = miss
+                    outcome["checklist_contradictions"] = contra
+                    outcome["checklist_blockers"] = block
+                    if miss or contra or block:
+                        outcome["model_outcome"] = "pass_off"
+                        outcome["outcome"] = "pass_off_blocked"
                 outcome["answers"] = dict(self.checklist.slots)
             elif name == "voicemail_detected":
                 outcome = {"outcome": "voicemail", **inp}
@@ -580,10 +746,9 @@ class CallSession:
             self.outcome = outcome
             await self._shutdown("voicemail" if outcome.get("outcome") == "voicemail" else "end_call")
             return
-        if not self.reply_text.strip() and "record_answers" in tool_names and _depth == 0:
+        if not spoke and "record_answers" in tool_names and _depth == 0:
             # Saved answers before speaking: get the spoken line now (history ends in the tool result).
-            self.reply_text = ""
-            await self._reply(None, "", _depth=1)
+            await self._reply_inner(None, "", 1)
 
     async def _speak_text(self, text: str) -> None:
         tts = await self.tts.take()
@@ -602,8 +767,12 @@ class CallSession:
         self.ended.set()
         self._ev("end", why=why)
         self._drop_spec()
-        if self.reply_task and not self.reply_task.done() and why not in ("end_call",):
+        cur = asyncio.current_task()
+        if (self.reply_task and not self.reply_task.done() and why not in ("end_call",)
+                and cur is not self.reply_task):  # (the voicemail tool shuts down from inside the reply)
             self.reply_task.cancel()
+        if self._judge_task and not self._judge_task.done():
+            self._judge_task.cancel()
         if self._tick_task and asyncio.current_task() is not self._tick_task:
             self._tick_task.cancel()
         if self.playout:

@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
@@ -28,7 +29,7 @@ from app import twilio_telephony as tw
 from app.config import get_settings
 from app.phone_admin import require_admin
 
-from .session import CallSession, Lead
+from .session import MAX_CALL_SECS, CallSession, Lead
 
 log = logging.getLogger("voice_agent.routes")
 router = APIRouter()
@@ -62,9 +63,43 @@ async def _ensure_table() -> None:
         _ddl_done = True
 
 
+def _us_e164(raw: str | None) -> str | None:
+    """Strict: only a US/Canada number, written as 10 digits, 1+10 digits or +1 and 10
+    digits. Anything else (a foreign number, an extension, a 10-digit number with a
+    non-+1 plus sign) is refused, never "normalised" into some other US number."""
+    t = (raw or "").strip()
+    d = re.sub(r"\D", "", t)
+    if t.startswith("+"):
+        return "+" + d if len(d) == 11 and d.startswith("1") else None
+    if len(d) == 10:
+        return "+1" + d
+    if len(d) == 11 and d.startswith("1"):
+        return "+" + d
+    return None
+
+
 def _allowlist() -> set[str]:
     raw = os.environ.get("VOICE_AGENT_TEST_NUMBERS", "")
-    return {tw.normalize_e164(x.strip()) for x in raw.split(",") if x.strip()}
+    return {n for n in (_us_e164(x) for x in raw.split(",")) if n}
+
+
+_bg: set[asyncio.Task] = set()   # keep references so background tasks aren't collected
+
+
+def _spawn(coro) -> None:
+    t = asyncio.create_task(coro)
+    _bg.add(t)
+    t.add_done_callback(_bg.discard)
+
+
+async def _reap(sess: CallSession, after: float = 90.0) -> None:
+    """A call that never connects (dial failed later, no status callback) must not sit
+    in memory forever with a warm voice socket."""
+    await asyncio.sleep(after)
+    if sess.id in SESSIONS and not sess.playout and not sess.ended.is_set():
+        sess.outcome = sess.outcome or {"outcome": "no_answer", "reason": "never connected"}
+        await sess._shutdown("never_connected")
+        await _finalize(sess)
 
 
 class TestCallIn(BaseModel):
@@ -84,9 +119,11 @@ class TestCallIn(BaseModel):
 
 @router.post("/api/voice-agent/test-call")
 async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> dict:
-    to = tw.normalize_e164(body.to)
-    if to not in _allowlist():
+    to = _us_e164(body.to)
+    if not to or to not in _allowlist():
         raise HTTPException(403, "number is not in VOICE_AGENT_TEST_NUMBERS (test-only build)")
+    if SESSIONS:
+        raise HTTPException(409, "a voice-agent call is already in progress (one at a time on this box)")
     if not os.environ.get("ELEVENLABS_API_KEY"):
         raise HTTPException(503, "ELEVENLABS_API_KEY not set")
     s = get_settings()
@@ -113,17 +150,29 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
         f"<Parameter name=\"sig\" value={quoteattr(sig)}/>"
         "</Stream></Connect></Response>"
     )
-    call = await tw._rest("POST", "/Calls.json", {
-        "To": to, "From": from_, "Twiml": twiml,
-        "StatusCallback": tw.public_url("/api/voice-agent/status"),
-        "StatusCallbackEvent": ["completed"],
-        "Timeout": 30,
-    })
-    sess.call_sid = call.get("sid")
-    async with db.pool().acquire() as c:
-        await c.execute(
-            "INSERT INTO crm.voice_agent_calls (id, call_sid, to_number, created_by) VALUES ($1,$2,$3,$4)",
-            sess.id, sess.call_sid, to, sess.created_by)
+    try:
+        call = await tw._rest("POST", "/Calls.json", {
+            "To": to, "From": from_, "Twiml": twiml,
+            "StatusCallback": tw.public_url("/api/voice-agent/status"),
+            "StatusCallbackEvent": ["completed"],
+            "Timeout": 30,
+            "TimeLimit": int(MAX_CALL_SECS) + 30,  # Twilio hangs up even if we don't
+        })
+        sess.call_sid = call.get("sid")
+        async with db.pool().acquire() as c:
+            await c.execute(
+                "INSERT INTO crm.voice_agent_calls (id, call_sid, to_number, created_by) VALUES ($1,$2,$3,$4)",
+                sess.id, sess.call_sid, to, sess.created_by)
+    except Exception:
+        SESSIONS.pop(sess.id, None)
+        await sess._shutdown("dial_failed")
+        if sess.call_sid:
+            try:
+                await tw.hangup_call(sess.call_sid)
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+    _spawn(_reap(sess))
     return {"id": sess.id, "call_sid": sess.call_sid, "to": to, "from": from_}
 
 
@@ -138,7 +187,7 @@ async def status_cb(request: Request) -> dict:
             if not sess.playout:  # never answered / never streamed
                 sess.outcome = {"outcome": form.get("CallStatus", "completed"), "reason": "no media"}
             await sess._shutdown(f"twilio_{form.get('CallStatus')}")
-            asyncio.create_task(_finalize(sess))
+            _spawn(_finalize(sess))
     return {"ok": True}
 
 
@@ -163,7 +212,11 @@ async def media(ws: WebSocket) -> None:
     watcher = None
     try:
         while True:
-            msg = json.loads(await ws.receive_text())
+            if sess is None:  # an idle socket that never sends a valid `start` is dropped
+                raw = await asyncio.wait_for(ws.receive_text(), 5.0)
+            else:
+                raw = await ws.receive_text()
+            msg = json.loads(raw)
             ev = msg.get("event")
             if ev == "media" and sess:
                 m = msg["media"]
@@ -180,12 +233,19 @@ async def media(ws: WebSocket) -> None:
                     log.warning("rejected media stream for %s", sid)
                     await ws.close(code=4403)
                     return
-                sess = SESSIONS[sid]
+                cand = SESSIONS[sid]
+                # one stream per call, and it must be the call we dialled
+                if sess is not None or cand.playout is not None or (
+                        cand.call_sid and st.get("callSid") and st["callSid"] != cand.call_sid):
+                    log.warning("rejected duplicate/mismatched media stream for %s", sid)
+                    await ws.close(code=4403)
+                    return
+                sess = cand
                 await sess.on_start(st["streamSid"], st.get("callSid", ""), send_json)
                 watcher = asyncio.create_task(watch_end())
             elif ev == "stop":
                 break
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, asyncio.TimeoutError):
         pass
     except Exception:  # noqa: BLE001
         log.exception("media socket error")
@@ -202,6 +262,18 @@ async def media(ws: WebSocket) -> None:
             await _finalize(sess)
 
 
+def _prune_recordings() -> None:
+    """Delete recordings older than VOICE_AGENT_RETENTION_DAYS (default 14)."""
+    days = float(os.environ.get("VOICE_AGENT_RETENTION_DAYS", "14"))
+    cutoff = time.time() - days * 86400
+    for f in REC_DIR.glob("*.wav"):
+        try:
+            if f.stat().st_mtime < cutoff:
+                f.unlink()
+        except OSError:
+            pass
+
+
 async def _finalize(sess: CallSession) -> None:
     if getattr(sess, "_finalized", False):
         return
@@ -209,7 +281,13 @@ async def _finalize(sess: CallSession) -> None:
     rec = None
     if sess.playout:
         try:
-            rec = sess.playout.write_recording(str(REC_DIR / f"{sess.id}.wav"))
+            REC_DIR.mkdir(parents=True, exist_ok=True)
+            os.chmod(REC_DIR, 0o700)  # recordings are personal data
+            # off the event loop: the decode would freeze the whole CRM for a long call
+            rec = await asyncio.to_thread(sess.playout.write_recording, str(REC_DIR / f"{sess.id}.wav"))
+            if rec:
+                os.chmod(rec, 0o600)
+            await asyncio.to_thread(_prune_recordings)
         except Exception:  # noqa: BLE001
             log.exception("recording write failed")
     sam = [e for e in sess.events if e["kind"] == "sam" and e.get("first_token_ms")]
@@ -251,7 +329,9 @@ async def get_call(cid: str, user: dict = Depends(require_admin)) -> dict:
         r = await c.fetchrow("SELECT * FROM crm.voice_agent_calls WHERE id=$1", cid)
     if not r:
         raise HTTPException(404)
-    return dict(r)
+    d = dict(r)
+    d["recording"] = bool(d.get("recording"))  # don't hand the server's file path to the browser
+    return d
 
 
 @router.get("/api/voice-agent/calls/{cid}/recording")

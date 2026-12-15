@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -34,6 +35,8 @@ MODEL = "claude-sonnet-5-5"
 PROMPT_DIR = Path(__file__).parent / "prompts"
 NEPQ_PATH = Path(__file__).resolve().parents[1] / "nepq_handbook.md"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Thinking is off (between_tools); effort mostly sets how terse Sam is. Tune on real calls.
+EFFORT = os.environ.get("VOICE_AGENT_EFFORT", "medium")
 
 TOOLS = [
     {
@@ -41,7 +44,8 @@ TOOLS = [
         "description": (
             "Save facts the seller just gave, AFTER you have spoken your line in this same reply. "
             "Only include fields with NEW or CORRECTED information, in the seller's own terms "
-            "(e.g. total_owed: \"about 150k\", condition_1_10: \"6\"). Use \"declined\" if they refused, "
+            "(e.g. condition_1_10: \"6\"). Write money amounts in digits (total_owed: \"150000\", "
+            "other_liens: \"20000 HELOC, on top of the total\"). Use \"declined\" if they refused, "
             "\"n/a\" if it doesn't apply. Never mention this tool or say that you're noting things down."),
         "input_schema": {
             "type": "object",
@@ -60,6 +64,11 @@ TOOLS = [
                     "enum": ["pass_off", "not_qualified", "callback", "stop_request", "wrong_person", "other"],
                 },
                 "reason": {"type": "string", "description": "One short line for the CRM."},
+                "temperature": {"type": "string", "enum": ["ULTRA", "HOT", "WARM", "COLD"],
+                                "description": "Lead temperature from the facts (see the rules)."},
+                "not_qualified_reasons": {"type": "array", "items": {"type": "string"},
+                                          "description": "Why it is not a pass-off, if it isn't."},
+                "follow_up_when": {"type": "string", "description": "Callback / check-back time the seller agreed to, if any."},
             },
             "required": ["outcome", "reason"],
             "additionalProperties": False,
@@ -80,10 +89,6 @@ TOOLS = [
 ]
 
 
-def _render(template: str, vars: dict) -> str:
-    return re.sub(r"\{\{(\w+)\}\}", lambda m: str(vars.get(m.group(1)) or ""), template)
-
-
 def _nepq_condensed(max_chars: int = 14000) -> str:
     """The CRM's NEPQ handbook (confidential; already used by the live coach). Trimmed to
     keep the prefix lean: the opening principles + question types are what Sam needs."""
@@ -91,23 +96,44 @@ def _nepq_condensed(max_chars: int = 14000) -> str:
         text = NEPQ_PATH.read_text()
     except OSError:
         return ""
-    return text[:max_chars]
+    cut = text.rfind("\n#", 0, max_chars)
+    return text[:cut if cut > max_chars // 2 else max_chars]
+
+
+LEAD_FIELDS = [
+    ("seller_first_name", "First name"), ("street", "Street"), ("lead_type", "Lead type"),
+    ("lead_channel", "How they found us"), ("beds", "Beds on file"), ("baths", "Baths on file"),
+    ("sqft", "Square feet on file"), ("listed", "Listed on Zillow"),
+    ("marketing_offer", "Marketing offer we sent (never confirm it)"),
+    ("propstream_owed", "Estimated owed (PropStream; never say it)"),
+    ("hbs_name", "Home Buying Specialist"), ("call_direction", "Call direction"),
+]
+
+
+def internal_test_mode() -> bool:
+    return os.environ.get("VOICE_AGENT_INTERNAL_TEST", "").strip().lower() in ("1", "true", "yes")
 
 
 def build_system(lead: dict) -> list[dict]:
-    """The frozen system prompt. Lead variables are rendered in, so it is stable for the
-    whole call (and identical across calls only up to the lead block, which is fine:
-    each call writes its own cache once, at dial time)."""
-    sam = _render((PROMPT_DIR / "sam_system.md").read_text(), lead)
+    """Two blocks. (1) Static: rules + procedures + script + NEPQ, identical for every
+    call, with the cache breakpoint, so calls close together share one cache entry.
+    (2) Small per-lead block after it (lead info; the team-test line when enabled)."""
+    sam = (PROMPT_DIR / "sam_system.md").read_text()
     procedures = (PROMPT_DIR / "procedures.md").read_text()
     script = (PROMPT_DIR / "fus_script_v5_3.md").read_text()
     nepq = _nepq_condensed()
-    text = (
+    static = (
         f"{sam}\n\n{procedures}\n\n"
         f"# FUS Call Script v5.3 (your path; ▸ lines and tone notes are never spoken)\n{script}\n\n"
         + (f"# NEPQ reference (how to ask, not what to say; never quote it)\n{nepq}\n" if nepq else "")
     )
-    return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+    info = " · ".join(f"{label}: {str(lead.get(k) or '').strip() or '(blank)'}" for k, label in LEAD_FIELDS)
+    lead_block = ("# Lead info for THIS call (may be blank)\n" + info +
+                  "\nIf beds/baths/square feet are blank, use the script's \"(If nothing shows on your end:)\" line.")
+    if internal_test_mode():
+        lead_block += "\n\n" + (PROMPT_DIR / "internal_test.md").read_text()
+    return [{"type": "text", "text": static, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": lead_block}]
 
 
 @dataclass
@@ -127,7 +153,7 @@ class Brain:
         s = get_settings()
         if not s.anthropic_api_key:
             raise RuntimeError("ANTHROPIC_API_KEY is not set")
-        self.client = AsyncAnthropic(api_key=s.anthropic_api_key, max_retries=0, timeout=20.0)
+        self.client = AsyncAnthropic(api_key=s.anthropic_api_key, max_retries=1, timeout=15.0)
         self.model = model
         self.system = build_system(lead)
         self.messages: list[dict] = []
@@ -140,8 +166,9 @@ class Brain:
             tools=TOOLS,
             messages=messages,
             thinking={"type": "between_tools"},
+            output_config={"effort": EFFORT},
             betas=[FALLBACK_BETA],
-            extra_body={"fallbacks": "default", "cache_control": {"type": "ephemeral"}},
+            fallbacks="default",
         )
 
     async def prewarm(self) -> None:
@@ -164,7 +191,7 @@ class Brain:
         """Append Sam's turn (text he actually said + any tool calls) and the tool results.
         Append-only: never edited later (keeps the prompt cache valid)."""
         content: list[dict] = []
-        if text:
+        if text.strip():
             content.append({"type": "text", "text": text})
         for tid, name, inp in tools or []:
             content.append({"type": "tool_use", "id": tid, "name": name, "input": inp})
@@ -187,6 +214,14 @@ class Brain:
             msgs.append({"role": "user", "content": pending_user})
         if not msgs or msgs[-1]["role"] != "user":
             msgs.append({"role": "user", "content": "[SYSTEM: (no new speech)]"})
+        # Cache breakpoint on the last real message: the conversation so far is read from
+        # cache next turn. The CALL STATE note comes after it and is never stored.
+        last = dict(msgs[-1])
+        c = last["content"]
+        blocks = [{"type": "text", "text": c}] if isinstance(c, str) else [dict(b) for b in c]
+        blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+        last["content"] = blocks
+        msgs[-1] = last
         if state_note:
             msgs.append({"role": "system", "content": state_note})
         t0 = time.perf_counter()
@@ -202,6 +237,11 @@ class Brain:
         u = final.usage
         result.cache_read = getattr(u, "cache_read_input_tokens", 0) or 0
         result.cache_write = getattr(u, "cache_creation_input_tokens", 0) or 0
+        if final.stop_reason in ("refusal", "max_tokens"):
+            log.warning("reply stopped with %s: tools not run", final.stop_reason)
+            return  # never run a declined or truncated turn's tools
+        if not result.text.strip() and any(getattr(b, "type", "") == "thinking" for b in final.content):
+            log.warning("reply came back as a thinking block: nothing to speak")
         for b in final.content:
             if getattr(b, "type", "") == "tool_use":
                 inp = b.input if isinstance(b.input, dict) else {}
@@ -244,12 +284,15 @@ async def judge_monologue(client: AsyncAnthropic, model: str, last_sam: str, mon
     try:
         r = await asyncio.wait_for(client.messages.create(
             model=model,
-            max_tokens=200,
+            max_tokens=512,
+            thinking={"type": "disabled"},
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
             system=JUDGE_SYSTEM,
             messages=[{"role": "user", "content":
                        f"Rep's last line: {last_sam or '(none)'}\n\nSeller (still talking): {monologue[-4000:]}"}],
-            extra_body={"output_config": {"effort": "low", "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}}},
         ), timeout=timeout)
+        if r.stop_reason != "end_turn":
+            return None
         txt = next((b.text for b in r.content if b.type == "text"), "")
         return json.loads(txt)
     except asyncio.CancelledError:

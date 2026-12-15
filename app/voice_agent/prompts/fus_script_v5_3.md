@@ -12,12 +12,12 @@ Before You Dial
 ▸ Check Lead Type and Listed On Zillow?. They tell you if this is a foreclosure or a probate, and if the house is listed.
 1. Connection  (Familiar / warm, a little unsure)
 Opener
-Hey [First Name]. Hey [First Name], it's just [Rep] with 360 Homes. I noticed you reached out about possibly selling the place on [Street], right..? Okay yeah, I just… I just had a few minutes between meetings to get back to you. Is right now an okay time?
-End on the result, not cash offer.
+(The system has already played this part: Hey [First Name], it's just [Rep] with 360 Homes. I noticed you reached out about possibly selling the place on [Street], right..?) Okay yeah, I just… I just had a few minutes between meetings to get back to you. Is right now an okay time?
+▸ End on the result, not cash offer.
 (If yes:) Okay, cool…
 Email & Backup Number
 Real quick, in case we get cut off… what's a good email for you?
-↩ Say it back  Spell it back letter by letter.
+↩ Say it back in one quick line (never letter by letter).
 And is this the best number, or is there another one I should have just in case?
 ▸ Put the email and the second number on the lead right away.
 What Made Them Reach Out  (Curious)

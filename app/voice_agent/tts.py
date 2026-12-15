@@ -5,9 +5,12 @@ One socket per Sam reply: text streams in clause by clause, `close_socket` ends 
 reply and `is_final` marks the last audio. Barge-in = just close it. A spare socket is
 kept pre-opened and authenticated so a reply never waits on a TLS handshake.
 
-Output is pcm_16000 by default (encoded to mu-law by us after mixing; the docs say PCM
-output also avoids server-side buffering). Set VOICE_AGENT_TTS_FORMAT=ulaw_8000 to try
-direct mu-law.
+Output is pcm_16000 by default (encoded to mu-law by us). Set
+VOICE_AGENT_TTS_FORMAT=ulaw_8000 to try direct mu-law (the format ElevenLabs documents
+for Twilio; untested on this socket).
+
+The server closes a socket after 20 s without a client message, so the spare sends
+{"keep_alive": true} every 8 s until it is used.
 """
 from __future__ import annotations
 
@@ -53,6 +56,8 @@ class TTSReply:
         self.voice = voice
         self.first = True
         self.closed = False
+        self.error: dict | None = None   # an error frame from the server (reply is silent)
+        self.audio_bytes = 0
 
     async def feed(self, text: str, flush: bool = False) -> None:
         if self.closed or not text:
@@ -76,10 +81,13 @@ class TTSReply:
             async for raw in self.ws:
                 msg = json.loads(raw)
                 if msg.get("error"):
-                    log.error("tts error: %s", msg)
+                    log.error("tts error: %s", {k: msg.get(k) for k in ("message", "error", "code", "param")})
+                    self.error = msg
                     break
                 if msg.get("audio"):
-                    yield base64.b64decode(msg["audio"])
+                    chunk = base64.b64decode(msg["audio"])
+                    self.audio_bytes += len(chunk)
+                    yield chunk
                 if msg.get("is_final"):
                     break
         except websockets.ConnectionClosed:
@@ -100,6 +108,7 @@ class TTSPool:
         self.voice = voice
         self.stability = stability
         self._next: asyncio.Task | None = None
+        self._ka: dict[int, asyncio.Task] = {}
         self.format = _fmt()
 
     async def _open(self):
@@ -109,7 +118,27 @@ class TTSPool:
         if self.stability is not None:
             init["voice_settings"] = {"stability": self.stability}
         await ws.send(json.dumps(init))
+        self._ka[id(ws)] = asyncio.create_task(self._keepalive(ws))
         return ws
+
+    @staticmethod
+    async def _keepalive(ws) -> None:
+        try:
+            while True:
+                await asyncio.sleep(8)
+                await ws.send(json.dumps({"keep_alive": True}))
+        except Exception:  # noqa: BLE001 - closed or taken
+            pass
+
+    @staticmethod
+    def _alive(ws) -> bool:
+        return getattr(ws, "close_code", None) is None
+
+    def note_error(self, reply: "TTSReply") -> None:
+        """A reply came back with an error frame: if it blames voice_settings, drop them."""
+        if reply.error and self.stability is not None and "voice_settings" in json.dumps(reply.error).lower():
+            log.warning("tts rejected voice_settings; continuing without them")
+            self.stability = None
 
     def warm(self) -> None:
         if self._next is None or self._next.done() and self._next.exception():
@@ -124,6 +153,12 @@ class TTSPool:
             log.warning("tts open failed (%s); retrying plain", e)
             self.stability = None
             ws = await self._open()
+        if not self._alive(ws):  # the spare died while waiting (idle timeout, network)
+            log.info("spare tts socket was closed; opening a fresh one")
+            ws = await self._open()
+        ka = self._ka.pop(id(ws), None)
+        if ka:
+            ka.cancel()
         self.warm()
         return TTSReply(ws, self.voice)
 
@@ -143,6 +178,9 @@ class TTSPool:
             self._next = None
             try:
                 ws = await asyncio.wait_for(t, 3)
+                ka = self._ka.pop(id(ws), None)
+                if ka:
+                    ka.cancel()
                 await ws.close()
             except Exception:  # noqa: BLE001
                 pass

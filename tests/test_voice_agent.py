@@ -276,6 +276,8 @@ class _FakeTTS:
         self.said = []
 
     async def feed(self, t, flush=False):
+        if self.fail_feed:
+            raise ConnectionError("voice socket is closed")
         self.said.append(t)
 
     async def finish(self):
@@ -284,9 +286,12 @@ class _FakeTTS:
     async def cancel(self):
         pass
 
+    silent = False
+    fail_feed = False
+
     async def audio(self):
-        if False:
-            yield b""
+        if not self.silent and self.said:
+            yield b"\x00\x00" * 640  # 40 ms of pcm_16000
 
 
 class _FakePool:
@@ -303,8 +308,14 @@ class _StubPlayout:
     speaking = False
     heard = set()
 
-    def enqueue(self, *a, **k):
-        pass
+    def __init__(self):
+        self.queued = []
+
+    def enqueue(self, audio, mark=None):
+        self.queued.append(mark)
+
+    async def clear(self):
+        return []
 
 
 def test_reply_saves_answers_then_speaks_if_tool_came_first(monkeypatch):
@@ -357,6 +368,350 @@ def test_end_call_passoff_records_checklist_gaps(monkeypatch):
         sess.brain.stream_reply = stream_reply
         await sess._reply(None, "")
         assert shut == ["end_call"]
-        assert sess.outcome["outcome"] == "pass_off" and "email" in sess.outcome["checklist_missing"]
+        # the model said pass_off, but fields are missing: code records it as blocked
+        assert sess.outcome["outcome"] == "pass_off_blocked" and sess.outcome["model_outcome"] == "pass_off"
+        assert "email" in sess.outcome["checklist_missing"]
 
     asyncio.run(run())
+
+
+# --- regressions from the pre-launch review ----------------------------------------
+
+class _EchoSTT:
+    """Like real Scribe: a manual commit comes back as committed_transcript."""
+    def __init__(self, sess):
+        self.sess, self.text = sess, ""
+
+    async def commit(self):
+        t = self.text
+        asyncio.get_running_loop().call_later(0.01, lambda: self.sess._on_commit(t))
+
+
+def test_commit_echo_does_not_replay_the_turn(monkeypatch):
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        sess._end_turn = S.CallSession._end_turn.__get__(sess)
+        replies = []
+
+        async def fake_reply(spec, note_extra):
+            replies.append(1)
+
+        sess._reply = fake_reply
+        sess.stt = _EchoSTT(sess)
+        sess.stt.text = "I owe about one fifty on it."
+        sess._on_partial(sess.stt.text, 0.95)
+        await sess._end_turn(sess.stt.text)
+        await asyncio.sleep(0.05)          # the echo arrives
+        assert sess._turn_text() == ""     # ...and is not a new turn
+        sess._on_partial("And the roof leaks", 0.2)   # real new speech after the echo is heard
+        assert sess._turn_text() == "And the roof leaks"
+        await asyncio.sleep(0)
+        assert replies == [1]
+    asyncio.run(run())
+
+
+def _reply_session(monkeypatch):
+    sess, _ = make_session(monkeypatch)
+    sess.tts, sess.playout = _FakePool(), _StubPlayout()
+    sess.pre["recover"] = b"\xff" * 160
+    said = []
+    sess.brain.add_assistant = lambda text, tools=None: said.append(text)
+    return sess, said
+
+
+def test_llm_error_plays_recovery_line_not_dead_air(monkeypatch):
+    async def run():
+        sess, said = _reply_session(monkeypatch)
+
+        async def stream_reply(pending, note, res):
+            raise RuntimeError("529 overloaded")
+            yield ""  # pragma: no cover
+
+        sess.brain.stream_reply = stream_reply
+        await sess._reply(None, "")
+        assert said == [S.RECOVER_TEXT] and sess.playout.queued[-1].startswith("fx")
+        assert sess.idle_since > 0
+    asyncio.run(run())
+
+
+def test_dead_voice_socket_plays_recovery_line(monkeypatch):
+    async def run():
+        sess, said = _reply_session(monkeypatch)
+        _FakeTTS.fail_feed = True
+        try:
+            async def stream_reply(pending, note, res):
+                res.text = "Gotcha. And who's on the title?"
+                yield res.text
+
+            sess.brain.stream_reply = stream_reply
+            await sess._reply(None, "")
+        finally:
+            _FakeTTS.fail_feed = False
+        assert said == [S.RECOVER_TEXT]   # the unspoken line is NOT stored as said
+    asyncio.run(run())
+
+
+def test_silent_voice_reply_is_not_stored_as_spoken(monkeypatch):
+    async def run():
+        sess, said = _reply_session(monkeypatch)
+        _FakeTTS.silent = True
+        try:
+            async def stream_reply(pending, note, res):
+                res.text = "Gotcha. And who's on the title?"
+                yield res.text
+
+            sess.brain.stream_reply = stream_reply
+            await sess._reply(None, "")
+        finally:
+            _FakeTTS.silent = False
+        assert said == [S.RECOVER_TEXT]
+    asyncio.run(run())
+
+
+def test_refusal_never_runs_tools_and_recovers(monkeypatch):
+    async def run():
+        sess, said = _reply_session(monkeypatch)
+
+        async def stream_reply(pending, note, res):
+            res.text = "I can't"
+            res.stop_reason = "refusal"
+            yield res.text
+
+        sess.brain.stream_reply = stream_reply
+        await sess._reply(None, "")
+        assert said == [S.RECOVER_TEXT] and not sess.outcome
+    asyncio.run(run())
+
+
+def test_three_failures_end_the_call(monkeypatch):
+    async def run():
+        sess, _ = _reply_session(monkeypatch)
+        shut = []
+
+        async def fake_shutdown(why):
+            shut.append(why)
+            sess.ended.set()
+
+        sess._shutdown = fake_shutdown
+
+        async def stream_reply(pending, note, res):
+            raise RuntimeError("down")
+            yield ""  # pragma: no cover
+
+        sess.brain.stream_reply = stream_reply
+        for _ in range(4):
+            await sess._reply(None, "")
+        assert shut == ["error"]
+    asyncio.run(run())
+
+
+def test_voicemail_tool_shutdown_from_inside_the_reply(monkeypatch):
+    """_shutdown used to cancel the reply task it was running in, leaking the sockets."""
+    async def run():
+        sess, _ = _reply_session(monkeypatch)
+        closed = []
+
+        class _T:
+            async def close(self):
+                closed.append("tts")
+
+        async def stream_reply(pending, note, res):
+            res.tools.append(("t1", "voicemail_detected", {"kind": "voicemail"}))
+            return
+            yield ""  # pragma: no cover
+
+        sess.brain.stream_reply = stream_reply
+        sess.playout = None
+        pool = sess.tts
+        pool.close = _T().close
+        sess.reply_task = asyncio.create_task(sess._reply(None, ""))
+        await sess.reply_task
+        assert sess.ended.is_set() and closed == ["tts"] and sess.outcome["outcome"] == "voicemail"
+    asyncio.run(run())
+
+
+def test_answers_survive_a_barge_in_during_playback(monkeypatch):
+    async def run():
+        sess, _ = _reply_session(monkeypatch)
+        sess.playout.speaking = True   # audio still playing when the seller cuts in
+
+        async def stream_reply(pending, note, res):
+            res.text = "Gotcha, a six."
+            res.tools.append(("t1", "record_answers", {"condition_1_10": "6"}))
+            yield res.text
+
+        sess.brain.stream_reply = stream_reply
+        task = asyncio.create_task(sess._reply(None, ""))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert sess.checklist.slots == {"condition_1_10": "6"}
+    asyncio.run(run())
+
+
+def test_goodbye_cannot_be_interrupted(monkeypatch):
+    async def run():
+        sess, _ = _reply_session(monkeypatch)
+        sess.playout.speaking = True
+
+        async def stream_reply(pending, note, res):
+            res.text = "Take care now."
+            res.tools.append(("t1", "end_call", {"outcome": "callback", "reason": "busy"}))
+            yield res.text
+
+        sess.brain.stream_reply = stream_reply
+        task = asyncio.create_task(sess._reply(None, ""))
+        await asyncio.sleep(0.1)
+        assert sess.phase == "ending"      # _step ignores speech in this phase: no barge-in
+        task.cancel()
+    asyncio.run(run())
+
+
+def test_pickup_click_does_not_disable_hello(monkeypatch):
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        played = []
+
+        async def play(key):
+            played.append(key)
+
+        sess._play_fixed = play
+        sess.phase = "waiting_hello"
+        now = time.monotonic()
+        sess.connected_at = now - 3.5
+        sess.last_speech = now - 3.4       # a click right at pickup, then nothing
+        await sess._step()
+        assert played == ["hello"]
+    asyncio.run(run())
+
+
+def test_noisy_line_still_ends_the_turn(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.partial, sess.p_turn = "It needs a new roof", 0.3
+        sess.last_speech = time.monotonic()            # a TV keeps the energy detector busy
+        sess.text_changed_at = time.monotonic() - 3.2  # but the words stopped 3 s ago
+        await sess._step()
+        assert ended == [("It needs a new roof", False)]
+    asyncio.run(run())
+
+
+def test_silent_seller_gets_a_nudge_then_the_call_ends(monkeypatch):
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        nudged, shut = [], []
+
+        async def fake_reply(spec, note_extra):
+            nudged.append(sess.brain.messages[-1]["content"])
+
+        async def fake_shutdown(why):
+            shut.append(why)
+
+        sess._reply, sess._shutdown = fake_reply, fake_shutdown
+        for _ in range(4):
+            sess.idle_since = time.monotonic() - 7
+            await sess._step()
+            await asyncio.sleep(0)
+        assert len(nudged) == 3 and "silence for 6 seconds" in nudged[0]
+        assert shut == ["no_response"]
+    asyncio.run(run())
+
+
+def test_bad_line_moves_are_counted_in_the_note(monkeypatch):
+    async def run():
+        sess, _ = _reply_session(monkeypatch)
+
+        async def stream_reply(pending, note, res):
+            res.text = "Hello?… sorry, you cut out on me. Is anyone living there?"
+            yield res.text
+
+        sess.brain.stream_reply = stream_reply
+        await sess._reply(None, "")
+        assert sess.badline_uses == 1 and "Bad-line moves used: 1 of 3" in sess._note()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("greeting", [
+    "Hi, you've reached Linda, I can't get to the phone right now",
+    "Your call has been forwarded to an automatic voice message system",
+    "Please leave a message after the tone",
+])
+def test_voicemail_greetings(greeting):
+    assert S.VOICEMAIL_RX.search(greeting)
+
+
+def test_checklist_review_cases():
+    from app.voice_agent.checklist import Checklist, money
+    assert money("150 to 160k") == 150_000
+    assert money("3 months, about 4500") == 4500
+    assert money("back taxes 2023, 8k") == 8000
+    assert money("150", assume_k=True) == 150_000
+    c = Checklist()
+    c.record({"total_owed": "no idea, maybe 80k"})
+    assert c.applies("mortgage_status")                      # "no idea" is not "no mortgage"
+    c = Checklist()
+    c.record({"mortgage_status": "current, never been behind"})
+    assert not c.applies("months_behind")
+    c = Checklist()
+    c.record({"mortgage_status": "currently 3 months behind", "months_behind": "3"})
+    assert c.contradictions() == []
+    c = Checklist()
+    c.record({"occupancy": "tenant, paying me"})
+    assert c.applies("last_inside")
+    c = Checklist()
+    c.record({"condition_1_10": "9", "big_problems": "none, new roof in 2022"})
+    assert c.contradictions() == []
+
+
+def test_contradiction_asked_once_then_blocks_the_passoff():
+    from app.voice_agent.checklist import Checklist
+    c = Checklist()
+    c.record({"condition_1_10": "10", "big_problems": "foundation gone, mold"})
+    assert "Clarify gently" in c.note() and not c.blockers()
+    c.turn_done()
+    c.turn_done()                                            # seller repeated "still a ten"
+    n = c.note()
+    assert "Clarify gently" not in n and "NOT a pass-off" in n and c.blockers()
+
+
+def test_no_room_and_declined_money_block_the_passoff():
+    from app.voice_agent.checklist import Checklist
+    c = Checklist()
+    c.record({"total_owed": "200000", "asking_price": "180000"})
+    assert any("no room" in b for b in c.blockers())
+    c = Checklist()
+    c.record({"total_owed": "declined"})
+    assert c.blockers() and not c.ready_for_passoff()
+
+
+def test_system_prompt_is_static_and_test_line_is_gated(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    from app.voice_agent import llm
+    monkeypatch.delenv("VOICE_AGENT_INTERNAL_TEST", raising=False)
+    a = llm.build_system({"seller_first_name": "Linda"})
+    b = llm.build_system({"seller_first_name": "Oscar"})
+    assert a[0]["text"] == b[0]["text"] and "{{" not in a[0]["text"]     # shared cache prefix
+    assert "Linda" in a[1]["text"] and "INTERNAL TEST MODE" not in a[0]["text"] + a[1]["text"]
+    monkeypatch.setenv("VOICE_AGENT_INTERNAL_TEST", "1")
+    assert "INTERNAL TEST MODE" in llm.build_system({})[1]["text"]
+
+
+def test_allowlist_is_strict_us_only(monkeypatch):
+    from app.voice_agent import routes as R
+    monkeypatch.setenv("VOICE_AGENT_TEST_NUMBERS", "+12025550143, (202) 555-0178")
+    assert R._allowlist() == {"+12025550143", "+12025550178"}
+    assert R._us_e164("202-555-0143") == "+12025550143"
+    assert R._us_e164("+6591234567") is None          # 10 digits after a non-US plus: never "+1…"
+    assert R._us_e164("+925550100000") is None
+    assert R._us_e164("12025550143 x12") is None
+    monkeypatch.setenv("VOICE_AGENT_TEST_NUMBERS", "")
+    assert R._allowlist() == set()                     # unset = nobody can be called
+
+
+def test_bogus_media_timestamp_does_not_allocate(monkeypatch):
+    async def send(_):
+        pass
+    p = Playout(send)
+    p.add_inbound(base64.b64encode(b"\xff" * 160).decode(), 10**12)
+    assert len(p.rec_in) == 0

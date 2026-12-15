@@ -31,10 +31,15 @@ KEYTERMS = [
 class ScribeStream:
     """One per call. on_partial(text, turn_probability) and on_commit(text) are sync callbacks."""
 
-    def __init__(self, on_partial, on_commit, *, previous_text: str = ""):
+    def __init__(self, on_partial, on_commit, *, previous_text: str = "", on_closed=None,
+                 extra_keyterms: list[str] | None = None):
         self.on_partial = on_partial
         self.on_commit = on_commit
-        self.previous_text = previous_text[:50]
+        self.on_closed = on_closed          # called once if the socket dies on its own
+        self.previous_text = previous_text[-50:]  # docs: best under 50 chars; the tail is what matters
+        self.keyterms = KEYTERMS + [k for k in (extra_keyterms or []) if k and k.strip()][:20]
+        self._closing = False
+        self._started = asyncio.Event()
         self._ws = None
         self._reader: asyncio.Task | None = None
         self._first = True
@@ -44,13 +49,17 @@ class ScribeStream:
     async def connect(self) -> None:
         q = [("model_id", "scribe_v3_live"), ("audio_format", "ulaw_8000"),
              ("commit_strategy", "manual"), ("language_code", "en")]
-        q += [("keyterms", k) for k in KEYTERMS]
+        q += [("keyterms", k) for k in self.keyterms]
         url = f"{URL}?{urlencode(q)}"
         self._ws = await websockets.connect(
             url, additional_headers={"xi-api-key": os.environ["ELEVENLABS_API_KEY"]},
             max_size=2**22, ping_interval=15, open_timeout=8,
         )
         self._reader = asyncio.create_task(self._read())
+        try:  # the SDK examples only send audio after session_started; don't hang on it
+            await asyncio.wait_for(self._started.wait(), 2.0)
+        except asyncio.TimeoutError:
+            log.warning("scribe: no session_started within 2s; sending audio anyway")
         self.connected.set()
 
     async def _read(self) -> None:
@@ -58,17 +67,30 @@ class ScribeStream:
             async for raw in self._ws:
                 msg = json.loads(raw)
                 mt = msg.get("message_type")
-                if mt == "partial_transcript":
+                if mt == "session_started":
+                    log.info("scribe session: %s", msg.get("config"))
+                    self._started.set()
+                elif mt == "partial_transcript":
                     self.last_partial_at = time.monotonic()
                     self.on_partial(msg.get("text", ""), msg.get("turn_probability"))
                 elif mt == "committed_transcript":
                     self.on_commit(msg.get("text", ""))
-                elif mt in ("error", "auth_error", "quota_exceeded", "input_error") or "error" in (mt or ""):
-                    log.error("scribe error: %s", msg)
+                elif msg.get("error") or "error" in (mt or "") or mt in (
+                        "quota_exceeded", "commit_throttled", "rate_limited", "invalid_request",
+                        "session_time_limit_exceeded", "queue_overflow", "resource_exhausted",
+                        "chunk_size_exceeded", "insufficient_audio_activity", "unaccepted_terms"):
+                    # commit_throttled / insufficient_audio_activity are harmless; the rest precede a close
+                    (log.info if mt in ("commit_throttled", "insufficient_audio_activity") else log.error)(
+                        "scribe %s: %s", mt, msg)
+                elif mt == "warning":
+                    log.warning("scribe warning: %s", msg)
         except websockets.ConnectionClosed:
             pass
         except Exception:  # noqa: BLE001
             log.exception("scribe reader crashed")
+        if not self._closing and self.on_closed:
+            log.error("scribe socket closed mid-call")
+            self.on_closed()
 
     async def send_audio(self, ulaw: bytes) -> None:
         if not self._ws:
@@ -87,12 +109,18 @@ class ScribeStream:
     async def commit(self) -> None:
         if self._ws:
             try:
-                await self._ws.send(json.dumps({"message_type": "commit"}))
+                # The form the API reference and the SDK use: an empty audio chunk with commit=true.
+                await self._ws.send(json.dumps({"message_type": "input_audio_chunk", "audio_base_64": "",
+                                                "commit": True, "sample_rate": 8000}))
             except websockets.ConnectionClosed:
                 pass
 
     async def close(self) -> None:
+        self._closing = True
         if self._ws:
-            await self._ws.close()
+            try:
+                await self._ws.close()
+            except Exception:  # noqa: BLE001
+                pass
         if self._reader:
             self._reader.cancel()

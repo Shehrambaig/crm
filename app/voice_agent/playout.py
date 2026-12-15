@@ -99,6 +99,9 @@ def ambience() -> list[bytes]:
     return _AMBIENCE
 
 
+MAX_REC_BYTES = 8000 * 60 * 35   # 35 minutes of mu-law
+
+
 class AudioConverter:
     """TTS output chunks (pcm_16000 / pcm_8000 / ulaw_8000) -> mu-law bytes."""
 
@@ -188,6 +191,8 @@ class Playout:
         data = base64.b64decode(payload_b64)
         if self.record:
             pos = int((ts_ms or 0) * 8) if ts_ms is not None else len(self.rec_in)
+            if pos < 0 or pos > MAX_REC_BYTES:   # a bogus timestamp must not allocate gigabytes
+                return data
             if pos > len(self.rec_in):
                 self.rec_in += bytes([g711.MULAW_SILENCE]) * (pos - len(self.rec_in))
             self.rec_in[pos:pos + len(data)] = data
