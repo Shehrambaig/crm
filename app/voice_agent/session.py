@@ -182,6 +182,7 @@ class CallSession:
         self.barge_hold_until = 0.0
         self._was_busy = False
         self._cutin_hold = False
+        self._last_seller_words: list[str] = []
         self._mono_armed_at = 0.0
         self._mono_next_check = 0.0
         self._tick_task: asyncio.Task | None = None
@@ -352,7 +353,8 @@ class CallSession:
         # "…and also I've got a newborn."). Those words are a NEW turn nobody has answered: without
         # this they only patched the history and Sam sat silent until the seller repeated them.
         fw, sw = final.split(), sent.split()
-        if len(fw) >= len(sw) + 2 and len(sw) >= 2 and [_norm(w) for w in fw[1:len(sw) - 1]] == [_norm(w) for w in sw[1:-1]]:
+        # (the last word must match too: "$12,000." -> "twelve thousand dollars." is a re-spelling, not new speech)
+        if len(fw) >= len(sw) + 2 and len(sw) >= 2 and [_norm(w) for w in fw[1:len(sw)]] == [_norm(w) for w in sw[1:]]:
             extra, final = " ".join(fw[len(sw):]), " ".join(fw[:len(sw)])
             self.seg_committed.append(extra)
             now = time.monotonic()
@@ -431,11 +433,19 @@ class CallSession:
                 await self._commit_turn()
                 self._reset_turn()
                 return
+            if ws0 and len(ws0) <= 3 and self._last_seller_words[-len(ws0):] == ws0:
+                # the seller's previous answer coming round again ("Nothing." after "Yeah. Nothing."):
+                # the transcriber repeating itself, not a reply to the question Sam just asked
+                self._ev("repeat_dropped", text=text)
+                await self._commit_turn()
+                self._reset_turn()
+                return
             if text:
                 # Words heard while Sam was talking ("uh", "I had-") are usually the start of
                 # an answer. Give the full pause from NOW; ending the turn the instant Sam
                 # stopped made him answer half a sentence and talk over the rest.
                 self.last_speech = max(self.last_speech, now)
+                self.text_changed_at = now  # or the "no new words for a while" rule ends the turn at once
                 silence = 0.0
         if not text:
             if (self.idle_since and now - self.idle_since >= SILENCE_NUDGE and silence >= SILENCE_NUDGE
@@ -662,6 +672,7 @@ class CallSession:
             self._drop_spec()
             self.rant_gist = ""
         self._ev("seller", text=text, cutin=cutin)
+        self._last_seller_words = _words(text)
         spec = self.spec if self.spec and self.spec["key"] == _norm(text) and not note_extra else None
         if not spec:
             self._drop_spec()

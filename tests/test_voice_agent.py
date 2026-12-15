@@ -885,3 +885,39 @@ def test_spelling_hold_only_for_an_email_being_given(monkeypatch):
         await sess._step()
         assert ended == [("No, it's B-E-I-G.", False)]
     asyncio.run(run())
+
+
+def test_respelled_number_is_not_new_speech(monkeypatch):
+    sess, _ = make_session(monkeypatch)
+    sess._sent_partial = sess._sent_turn = "Uh, like, uh, $12,000."
+    sess.brain.messages.append({"role": "user", "content": sess._sent_turn})
+    sess._fix_last_turn("Uh, like, uh, twelve thousand dollars.")
+    assert sess._turn_text() == ""
+
+
+def test_repeat_of_last_answer_under_sam_is_dropped(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+
+        async def no_commit(): pass
+        sess._commit_turn = no_commit
+        sess._last_seller_words = S._words("Yeah. Nothing.")
+        sess._was_busy = True
+        sess.partial, sess.p_turn = "Nothing.", 0.9
+        sess.last_speech = time.monotonic() - 3.0
+        await sess._step()
+        assert ended == [] and sess._turn_text() == ""
+    asyncio.run(run())
+
+
+def test_fresh_pause_is_not_cut_short_by_the_stall_rule(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess._was_busy = True
+        sess.partial, sess.p_turn = "Hello there now", 0.3
+        sess.last_speech = time.monotonic() - 4.0
+        sess.text_changed_at = time.monotonic() - 4.0
+        await sess._step()
+        await sess._step()
+        assert ended == []
+    asyncio.run(run())
