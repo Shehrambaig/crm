@@ -146,7 +146,7 @@ def build_system(lead: dict) -> list[dict]:
         sam += "\n\n" + (PROMPT_DIR / "free.md").read_text()
     static = (
         f"{sam}\n\n{procedures}\n\n"
-        + ("# FUS Call Script v5.3 (REFERENCE WORDING ONLY on this call; ▸ lines and tone notes are never spoken)\n" if free else
+        + ("# FUS Call Script v5.3 (BACKGROUND ONLY on this call, never recite its lines; ▸ lines and tone notes are never spoken)\n" if free else
            "# FUS Call Script v5.3 (your path; ▸ lines and tone notes are never spoken)\n") + f"{script}\n\n"
         + (f"# NEPQ reference (how to ask, not what to say; never quote it)\n{nepq}\n" if nepq else "")
     )

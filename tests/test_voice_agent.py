@@ -1440,7 +1440,7 @@ def test_free_mode_prompt_and_switch(monkeypatch):
     monkeypatch.delenv("VOICE_AGENT_MODE", raising=False)
     assert "FREE CONVERSATION MODE" not in llm.build_system({})[0]["text"]
     free = llm.build_system({"mode": "free"})[0]["text"]
-    assert "FREE CONVERSATION MODE" in free and "REFERENCE WORDING ONLY" in free
+    assert "FREE CONVERSATION MODE" in free and "BACKGROUND ONLY" in free
     monkeypatch.setenv("VOICE_AGENT_MODE", "free")
     assert llm.free_mode({}) and not llm.free_mode({"mode": "script"})
 
