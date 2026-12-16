@@ -501,6 +501,15 @@ class CallSession:
         final, sent = final.strip(), getattr(self, "_sent_partial", "")
         if not final or not sent or _norm(final) == _norm(sent):
             return
+        # Call 10: the turn ended on "Hmm. Mm, $153,000." and the commit echo came back as "Hmm. Hmm":
+        # the "correction" erased the answer and Sam asked again. A final that loses every number,
+        # or every real word, is worse than what we had: keep what we had.
+        skip0 = FILLER_ONLY | BACKCHANNEL
+        if ((re.search(r"\d", sent) and not re.search(r"\d", final))
+                or ([w for w in _words(sent) if w not in skip0] and not [w for w in _words(final) if w not in skip0])):
+            self._ev("correction_ignored", was=sent, now=final)
+            self._sent_partial = ""
+            return
         # The seller kept talking and Scribe folded the new words into this commit ("…and also" ->
         # "…and also I've got a newborn."). Those words are a NEW turn nobody has answered: without
         # this they only patched the history and Sam sat silent until the seller repeated them.
@@ -1315,7 +1324,7 @@ _ABBR = re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Ave|Rd|Jr|Sr|vs|etc)\.$")
 # '"About an hour" is a strange answer, so I'll check…'). Thinking is off, so it lands in the spoken text.
 META_START_RX = re.compile(
     r"^\s*(\[[^\]]*\]\s*)?(?:[\"“]|(?:The|This|That) (?:last |first )?(?:email|seller|caller|answer|reply|script|number|name|words?|sentence|audio|recording|line|transcript|message)\b|(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist|Sanity check|Quick check|Check)\s*:|"
-    r"(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:said|seems?|sounds?|owes?|needs?|wants?|declined|refused|had)\b|Nothing here looks|Note:|Per the script|I'll (?:ask|check|re-?ask|confirm)\b|(?:He|She|They)\b|The (?:state|system|CALL STATE) note|[A-Z][a-z ]{2,30} is the (?:last|next|only) (?:one|field|thing)\b)|"
+    r"(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:said|seems?|sounds?|owes?|needs?|wants?|declined|refused|had)\b|Nothing here looks|Note:|Per the script|I'll (?:ask|check|re-?ask|confirm)\b|(?:He|She|They)\b|The (?:state|system|CALL STATE) note|(?:Never|Don't|Do not|Avoid|Keep it|Stay|Save|Record|Skip|Time to|Now I|I need|I should|I have to|Next|Still missing|Must-haves?|Since|Because|Given)\b|[A-Z][a-z ]{2,30} is the (?:last|next|only) (?:one|field|thing)\b)|"
     r"\b(?:the script|the seller|so I'll|sounds (?:incomplete|unclear))\b", re.I)
 META_RX = re.compile(
     r"\b(?:the script|the seller|the caller|so I'll|I should (?:ask|check|confirm|re-?ask)|I need to (?:ask|check|confirm)|"
@@ -1326,6 +1335,7 @@ META_RX = re.compile(
     r"^\W*(?:He|She|They)(?:'s|’s)?\b[^.?!]*\b(?:so I|I need|I'll|I can|I should|I have to|that makes|qualified|ULTRA)\b|"
     r"\b(?:state note|CALL STATE|checklist|ULTRA|record_answers|end_call|must-haves?|tracked field)\b|not a pass-?off|"
     r"\bmakes (?:him|her|them) qualified\b|\bis the (?:last|next|only) (?:one|field|thing) to (?:save|ask|get)\b|\bthen I can move\b|"
+    r"^\W*(?:Never|Don't|Do not|Avoid) (?:confirm|suggest|mention|say|ask|offer|give|read)\b|\bI'll keep it (?:neutral|short|brief|light)\b|"
     r"^\W*Nothing here looks|^\W*The (?:audio|recording|transcript) (?:just )?(?:said|says|was|is)\b|\bwhich is the sort of\b|\bphone system plays\b|\bdeal-?breaker\b|\b(?:fine|okay|ok) to note\b|\bnote and move (?:on|past)\b", re.I)
 
 

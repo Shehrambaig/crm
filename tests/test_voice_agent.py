@@ -1495,3 +1495,17 @@ def test_notes_from_the_comparison_runs_are_never_spoken():
     for ok in ("She's on title too, got it. Is she okay with selling?", "He'll call you tonight, Don.",
                "They can close on your timeline, that's the whole idea.", "[warm] That makes sense."):
         assert not S._is_meta(ok), ok
+
+
+def test_call_10_note_and_lost_number():
+    note = "Never confirm the number, so I'll keep it neutral and dig into the why."
+    assert S.META_START_RX.search(note) and S._is_meta(note)
+    assert not S._is_meta("Never mind, that's fine.") and not S._is_meta("Don't worry about the paperwork.")
+    sess = S.CallSession(S.Lead(to="+15555550100", vars={}))
+    sess._sent_partial = "Hmm. Mm, $153,000."
+    sess._sent_turn = "Hmm. Mm, $153,000."
+    sess.brain.messages = [{"role": "user", "content": "Hmm. Mm, $153,000."}]
+    sess._fix_last_turn("Hmm. Hmm")
+    assert sess.brain.messages[0]["content"] == "Hmm. Mm, $153,000."          # the answer survives
+    assert any(e["kind"] == "correction_ignored" for e in sess.events)
+    assert not any(e["kind"] == "turn_text_corrected" for e in sess.events)
