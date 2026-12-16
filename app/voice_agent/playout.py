@@ -102,6 +102,28 @@ def ambience() -> list[bytes]:
 MAX_REC_BYTES = 8000 * 60 * 35   # 35 minutes of mu-law
 
 
+_TYPING: bytes | None = None
+
+
+def typing_clip(seconds: float = 1.6) -> bytes:
+    """A quiet burst of keyboard typing (synthesised: short decaying noise clicks), mu-law 8 kHz.
+    Played while a reply is slow, so the seller hears a rep typing instead of dead air."""
+    global _TYPING
+    if _TYPING is None:
+        rnd = random.Random(7)
+        n = int(8000 * seconds)
+        pcm = array.array("h", [0] * n)
+        t = int(8000 * 0.05)
+        while t < n - 200:
+            amp = rnd.uniform(1800, 3500)
+            length = rnd.randint(40, 80)             # 5-10 ms click
+            for i in range(length):
+                pcm[t + i] = int(amp * math.exp(-i / (length / 4)) * rnd.uniform(-1, 1))
+            t += int(8000 * rnd.choice((0.09, 0.11, 0.13, 0.16, 0.2, 0.28)))
+        _TYPING = g711.pcm_to_ulaw(pcm)
+    return _TYPING
+
+
 class AudioConverter:
     """TTS output chunks (pcm_16000 / pcm_8000 / ulaw_8000) -> mu-law bytes."""
 

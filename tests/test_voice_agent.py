@@ -174,7 +174,7 @@ def _rant_session(monkeypatch, verdict):
     sess, ended = make_session(monkeypatch)
     calls = []
 
-    async def fake_judge(client, model, last_sam, text, timeout=4.0):
+    async def fake_judge(client, model, last_sam, text, timeout=4.0, **kw):
         calls.append(text)
         return verdict
 
@@ -186,7 +186,7 @@ def test_no_check_before_threshold(monkeypatch):
     async def run():
         sess, ended, calls = _rant_session(monkeypatch, {"interrupt": True, "sensitive": False})
         now = time.monotonic()
-        sess.floor_start = now - (S.RANT_CHECK_SECS - 5)
+        sess.floor_start = now - (S.RANT_FIRST_SECS - 5)
         sess.partial, sess.p_turn, sess.last_speech = "and the yacht and Gucci", 0.1, now
         await sess._step()
         await asyncio.sleep(0.01)
@@ -1366,3 +1366,61 @@ def test_sanity_check_note_is_never_spoken():
     for ok in ("[neutral] No problem at all, that's fair.", "Just so I have it, was it a couple of offers, or more than that?",
                "She's on title too, got it. Is she okay with selling?", "Got it, so they had the roof checked last year."):
         assert not S.META_START_RX.search(ok) and not S._is_meta(ok), ok
+
+
+# ---- Oscar's feedback on call 9 -------------------------------------------------------------
+def test_scale_question_story_is_cut_in_early(monkeypatch):
+    """Describing the house instead of giving the 1-10 number is cut in on at ~18 s, not 30."""
+    async def run():
+        sess, ended, calls = _rant_session(monkeypatch, {"interrupt": True, "sensitive": False, "reason": "scale", "gist": "carpet worn"})
+        now = time.monotonic()
+        sess.floor_start = now - (S.RANT_FIRST_SECS + 1)
+        sess.partial, sess.p_turn, sess.last_speech = "well back in 2005 we redid the floors and", 0.1, now
+        await sess._step()
+        await asyncio.sleep(0.01)
+        assert len(calls) == 1 and sess._mono_armed_at and sess.rant_reason == "scale"
+    asyncio.run(run())
+
+
+def test_plain_offtopic_waits_for_the_general_limit(monkeypatch):
+    async def run():
+        sess, ended, calls = _rant_session(monkeypatch, {"interrupt": True, "sensitive": False, "reason": "offtopic", "gist": ""})
+        now = time.monotonic()
+        sess.floor_start = now - (S.RANT_FIRST_SECS + 1)          # 19 s: checked, but too early for plain off-topic
+        sess.partial, sess.p_turn, sess.last_speech = "and then my cousin went to New York and", 0.1, now
+        await sess._step()
+        await asyncio.sleep(0.01)
+        assert len(calls) == 1 and not sess._mono_armed_at
+    asyncio.run(run())
+
+
+def test_recent_openers_are_listed_in_the_note(monkeypatch):
+    sess, _ = make_session(monkeypatch)
+    sess._openers = ["got it", "", "gotcha", "got it"]
+    n = sess._note()
+    assert '"got it"' in n and '"gotcha"' in n and n.count('"got it"') == 1
+    assert S.ACK_RX.match("Got it, three months.").group(1).lower() == "got it"
+    assert not S.ACK_RX.match("So the sale is set for January seventeenth.")
+
+
+def test_bare_answers_are_counted():
+    for bare in ("Yeah.", "Mm-hmm.", "No.", "Uh, yeah.", "Yes, sir.", "Okay."):
+        ws = S._words(bare)
+        assert ws and all(w.strip("-.…,'") in S.BARE_ANSWER for w in ws), (bare, ws)
+    for real in ("About three.", "January 17th.", "I'm the owner.", "No, never filed."):
+        ws = S._words(real)
+        assert not all(w.strip("-.…,'") in S.BARE_ANSWER for w in ws), (real, ws)
+
+
+def test_typing_clip_is_quiet_and_short():
+    from app.voice_agent import playout, g711
+    c = playout.typing_clip()
+    assert 8000 <= len(c) <= 16000
+    loud = max(g711.rms_dbfs(c[i:i + 160]) for i in range(0, len(c) - 160, 160))
+    assert -45 < loud < -25      # well under Sam's voice
+
+
+def test_company_name():
+    from app.voice_agent.llm import build_system
+    txt = " ".join(b.get("text", "") for b in build_system({}))
+    assert "Auction-Proof" in txt and "360 Homes" not in txt

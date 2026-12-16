@@ -36,6 +36,7 @@ from collections import deque
 from . import ears, g711, judge
 from .checklist import Checklist
 from .llm import Brain, TurnResult, expressive_mode, judge_monologue
+from .playout import typing_clip
 from .playout import AudioConverter, Playout
 from .stt import ScribeStream
 from .tts import TTSPool
@@ -73,8 +74,13 @@ NO_ANSWER_GIVEUP = float(os.environ.get("VOICE_AGENT_NO_ANSWER_SECS", "40"))  # 
 SPELLING_RX = re.compile(r"(?:\b[A-Za-z]-){2,}[A-Za-z]\b[.,]?\s*$")  # "S-H-E-H-R-A-M.B-A-I-G.": still spelling
 CUTIN_HOLD = 10.0              # ceiling: a rant cut-in keeps the floor until its line is spoken, at most this long
 FILLER_ONLY = {"uh", "um", "er", "erm", "hmm", "mm", "ah", "eh"}
-RANT_CHECK_SECS = float(os.environ.get("VOICE_AGENT_RANT_CHECK_SECS", "60"))  # first check
-RANT_RECHECK_SECS = 20.0       # if the check said "let them talk", look again this often
+RANT_CHECK_SECS = float(os.environ.get("VOICE_AGENT_RANT_CHECK_SECS", "30"))  # plain off-topic talk may be cut in on from here
+RANT_FIRST_SECS = float(os.environ.get("VOICE_AGENT_RANT_FIRST_SECS", "18"))  # first look: Oscar wants 15-20 s on the 1-10 question and on condition talk
+TYPING_AFTER = float(os.environ.get("VOICE_AGENT_TYPING_AFTER", "1.2"))  # soft keyboard sound when a reply is this slow (0 = off)
+SHORT_STREAK = 4               # this many bare yeah/no answers in a row -> Sam calls it out (Oscar, call 9)
+BARE_ANSWER = {"yeah", "yes", "yep", "yup", "no", "nope", "nah", "mhm", "mm", "mmhmm", "uh", "huh", "okay", "ok", "sure", "right", "fine", "correct", "sir", "maam", "i", "guess", "so", "hm", "hmm", "mm-hmm", "mm-hm", "mhmm", "uh-huh", "yessir"}
+ACK_RX = re.compile(r"^\W*(got it|gotcha|okay|ok|alright|all right|right|perfect|great|cool|understood|sure|thanks|thank you|makes sense|i hear you|no problem|no worries|mm-?hm+|hmm+|yeah|good to hear)\b", re.I)
+RANT_RECHECK_SECS = 10.0       # if the check said "let them talk", look again this often
 MONO_WAIT_PAUSE = 6.0          # once a cut-in is decided, wait this long for a micro-pause
 MICRO_PAUSE = 0.18
 FLOOR_PAUSE_RESET = 2.0        # a pause this long ends the "continuous floor"
@@ -187,6 +193,10 @@ class CallSession:
         self.judge_model = judge_model or os.environ.get("VOICE_AGENT_RANT_MODEL", "claude-haiku-5-5")
         self._judge_task: asyncio.Task | None = None
         self.rant_gist = ""
+        self.rant_reason = ""
+        self._openers: list[str] = []   # how Sam's last replies began
+        self._short_streak = 0
+        self._short_cooldown = 0
         self.tts = TTSPool()
         self.conv_fmt = self.tts.format
         self.playout: Playout | None = None
@@ -294,13 +304,13 @@ class CallSession:
     async def _prepare(self) -> None:
         name = (self.lead.vars.get("seller_first_name") or "").strip()
         street = (self.lead.vars.get("street") or "").strip()
-        opener = (f"Hey {name}, it's just Sam with 360 Homes. " if name else "Hey, it's just Sam with 360 Homes. ")
+        opener = (f"Hey {name}, it's just Sam with Auction-Proof. " if name else "Hey, it's just Sam with Auction-Proof. ")
         opener += (f"I noticed you reached out about possibly selling the place on {street}, right..?"
                    if street else "I noticed you reached out about possibly selling your place, right..?")
         self.opener_text = opener
         if expressive_mode():  # the tag shapes the pre-rendered audio; history keeps the plain words
             opener = "[warm] " + opener
-        lines = {"opener": opener, "hello": "Hello?", "recover": RECOVER_TEXT, "screening": "Hi, it's Sam with 360 Homes, calling "
+        lines = {"opener": opener, "hello": "Hello?", "recover": RECOVER_TEXT, "screening": "Hi, it's Sam with Auction-Proof, calling "
                  f"{'for ' + name + ' ' if name else ''}about the house{' on ' + street if street else ''}."}
         for i, f in enumerate(FILLERS):
             lines[f"filler{i}"] = f
@@ -527,6 +537,10 @@ class CallSession:
         n = self.checklist.note()
         if self.badline_uses:
             n += f"\nBad-line moves used: {self.badline_uses} of 3." + (" Do not use it again." if self.badline_uses >= 3 else "")
+        recent = [o for o in self._openers[-4:] if o]
+        if recent:
+            n += ("\nYour recent replies opened with: " + ", ".join(f'"{o}"' for o in dict.fromkeys(recent))
+                  + ". Do NOT open this reply with any of those. Best: no acknowledgement word at all, start with the content.")
         return n
 
     def _turn_text(self) -> str:
@@ -664,7 +678,7 @@ class CallSession:
 
         # Seller holds the floor: monologue watch.
         floor = now - self.floor_start if self.floor_start else 0.0
-        if silence < MICRO_PAUSE and floor >= RANT_CHECK_SECS:
+        if silence < MICRO_PAUSE and floor >= RANT_FIRST_SECS:
             await self._watch_monologue(now, floor, text)
             return
         if self._mono_armed_at and silence >= MICRO_PAUSE:
@@ -832,7 +846,7 @@ class CallSession:
                 await self._shutdown("no_speech")
 
     def _fixed_text(self, key: str) -> str:
-        return {"opener": getattr(self, "opener_text", ""), "hello": "Hello?"}.get(key, "Hi, it's Sam with 360 Homes.")
+        return {"opener": getattr(self, "opener_text", ""), "hello": "Hello?"}.get(key, "Hi, it's Sam with Auction-Proof.")
 
     async def _play_fixed(self, key: str) -> None:
         if self._prep_task and not self._prep_task.done():
@@ -866,10 +880,15 @@ class CallSession:
 
     async def _judge(self, text: str, floor: float) -> None:
         self._shadow("rant", {"offtopic": judge.Q_OFFTOPIC, "sensitive": judge.Q_SENSITIVE}, text)
-        v = await judge_monologue(self.brain.client, self.judge_model, self.last_sam_text, text)
+        v = await judge_monologue(self.brain.client, self.judge_model, self.last_sam_text, text,
+                                  elapsed=floor, general_after=RANT_CHECK_SECS)
         self._ev("rant_check", floor=round(floor, 1), verdict=v)
-        if v and v.get("interrupt") and not v.get("sensitive") and self.phase == "talk" and self._turn_text():
+        reason = (v or {}).get("reason") or "offtopic"
+        early_ok = reason in ("scale", "condition")   # the two cases Oscar wants cut short at 15-20 s
+        if (v and v.get("interrupt") and not v.get("sensitive") and (early_ok or floor >= RANT_CHECK_SECS)
+                and self.phase == "talk" and self._turn_text()):
             self.rant_gist = v.get("gist") or ""
+            self.rant_reason = reason
             self._mono_armed_at = time.monotonic()
 
     # -------------------------------------------------------------- barge-in
@@ -970,16 +989,37 @@ class CallSession:
         self.checklist.turn_done()
         user = text
         note_extra = ""
+        bare = _words(text)
+        if not cutin and bare and len(bare) <= 3 and all(w.strip("-.…,'") in BARE_ANSWER for w in bare):
+            self._short_streak += 1
+        elif not cutin:
+            self._short_streak = 0
+        self._short_cooldown = max(0, self._short_cooldown - 1)
+        if self._short_streak >= SHORT_STREAK and not self._short_cooldown and not cutin:
+            self._short_cooldown = 10
+            self._ev("short_answers", streak=self._short_streak)
+            note_extra = (f"\n[SYSTEM: the seller's last {self._short_streak} answers were bare one-word replies (yeah / no / mm-hm). "
+                          "If your recent questions were open ones, call it out kindly in this reply, never accusing, e.g. "
+                          "\"I might be way off here… but I get the feeling this might not be the best moment, or something about "
+                          "this isn't sitting right. What's on your mind?\" Then stop and listen. If they were plain yes/no "
+                          "questions, ignore this note and make your next question an open one.]")
         if cutin:
             self.cutins += 1
             name = (self.lead.vars.get("seller_first_name") or "").strip()
-            note_extra = (f"\n[SYSTEM: the seller has been talking off-topic for about {int(floor)} seconds. "
+            why = {"scale": "You asked for the 1-10 number and the seller is describing the house instead of giving one. ",
+                   "condition": "The seller is going into house-condition detail at the wrong point of the call. "}.get(
+                       self.rant_reason, "")
+            how = {"scale": "Under ~15 words: tell them you've got all that noted, then ask for THEIR one number, one to ten. "
+                            "Never suggest or offer a number or a range. Save what they said about the condition with record_answers.]",
+                   "condition": "Under ~18 words: tell them you've noted it and the specialist will go over the condition with them, "
+                                "then ask the next unanswered script question. Save what they said with record_answers.]"}.get(self.rant_reason)
+            note_extra = (f"\n[SYSTEM: the seller has been talking for about {int(floor)} seconds without answering. {why}"
                           f"You are cutting in NOW (cut-in #{self.cutins}). "
                           + (f"\"{name}…\" has ALREADY been said to get their attention; do not say the name again. " if name and "name" in self.pre else "")
                           + (f"The useful part of what they said: {self.rant_gist}. " if self.rant_gist else "")
-                          + "Under ~15 words: briefly restate the useful part (or a soft acknowledgement), then ONE "
-                          "closed question: the next unanswered script question, phrased yes/no or as two choices. "
-                          "On a repeat cut-in you may use the bad-line move instead (never if sensitive).]")
+                          + (how or "Under ~15 words: briefly restate the useful part (or a soft acknowledgement), then ONE "
+                             "closed question: the next unanswered script question, phrased yes/no or as two choices. "
+                             "On a repeat cut-in you may use the bad-line move instead (never if sensitive).]"))
             if name and "name" in self.pre and self.playout:
                 self.playout.enqueue(self.pre["name"])  # instant attention-getter while Sonnet writes the line
                 self._ev("sam", text=f"{name}…", fixed="name")
@@ -987,6 +1027,7 @@ class CallSession:
             self._cutin_hold = True
             self._drop_spec()
             self.rant_gist = ""
+            self.rant_reason = ""
         self._ev("seller", text=text, cutin=cutin)
         self._last_seller_words = _words(text)
         spec = self.spec if self.spec and self.spec["key"] == _norm(text) and not note_extra else None
@@ -1063,6 +1104,8 @@ class CallSession:
                 n += 1
                 total += len(ul)
                 if not first_audio.is_set():
+                    if typing_on and self.playout.speaking:
+                        await self.playout.clear()   # the keyboard sound stops the moment Sam has words
                     first_audio.set()
                     self._reply_has_audio = True
                     self.reply_started = time.monotonic()
@@ -1072,13 +1115,26 @@ class CallSession:
                 self.playout.enqueue(ul, mark=label)
             return total
 
+        typing_on = False
+
         async def filler_timer():
-            nonlocal filler_played
+            nonlocal filler_played, typing_on
+            if TYPING_AFTER > 0:
+                try:
+                    await asyncio.wait_for(first_audio.wait(), TYPING_AFTER)
+                    return
+                except asyncio.TimeoutError:
+                    if self.playout and not self.playout.speaking and not first_audio.is_set():
+                        self.playout.enqueue(typing_clip())
+                        typing_on = True
+                        self._ev("typing")
             try:
-                await asyncio.wait_for(first_audio.wait(), FILLER_AFTER)
+                await asyncio.wait_for(first_audio.wait(), max(0.05, FILLER_AFTER - max(TYPING_AFTER, 0)))
             except asyncio.TimeoutError:
                 clips = [k for k in self.pre if k.startswith("filler")]
-                if clips and self.playout and not self.playout.speaking:
+                if clips and self.playout and (typing_on or not self.playout.speaking):
+                    if typing_on:
+                        await self.playout.clear()
                     k = clips[turn % len(clips)]
                     self.playout.enqueue(self.pre[k])
                     filler_played = True
@@ -1167,6 +1223,8 @@ class CallSession:
                  cache_read=res.cache_read, tools=tool_names, filler=filler_played)
         self.brain.add_assistant(self.reply_text, res.tools)
         said = re.sub(r"\[[^\]]*\]", "", self.reply_text)
+        m_ack = ACK_RX.match(said)
+        self._openers.append(m_ack.group(1).lower() if m_ack else "")
         self._ack_only = bool(said.strip()) and "?" not in said and len(_words(said)) <= 3 and not ending
         self.last_sam_text = self.reply_text or self.last_sam_text
         if re.search(r"cut out on me", self.reply_text, re.I):

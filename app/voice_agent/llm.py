@@ -270,8 +270,9 @@ JUDGE_SCHEMA = {
         "sensitive": {"type": "boolean"},
         "on_topic": {"type": "boolean"},
         "gist": {"type": "string"},
+        "reason": {"type": "string", "enum": ["scale", "condition", "offtopic", "none"]},
     },
-    "required": ["interrupt", "sensitive", "on_topic", "gist"],
+    "required": ["interrupt", "sensitive", "on_topic", "gist", "reason"],
     "additionalProperties": False,
 }
 
@@ -282,15 +283,22 @@ JUDGE_SYSTEM = (
     "on_topic = the seller is still answering the rep's last question or giving facts about the "
     "house, their reason to sell, money, or timing.\n"
     "sensitive = they are talking about a death, illness, divorce, foreclosure or losing the house.\n"
-    "interrupt = true ONLY if the talk is off-topic (stories, tangents, repeating themselves) and "
-    "NOT sensitive. When unsure, false.\n"
+    "interrupt = true, and never when sensitive, in exactly these cases:\n"
+    "  reason 'scale': the rep's last line asked for a 1-to-10 condition number and the seller is describing "
+    "the house (repairs, floors, stories) without having given a number.\n"
+    "  reason 'condition': the rep's last line was NOT about the house's condition, problems or updates, and the "
+    "seller has gone into detail about condition, repairs or renovations.\n"
+    "  reason 'offtopic': stories, tangents or repeating themselves, AND they have talked at least the stated "
+    "number of seconds for plain off-topic talk.\n"
+    "Otherwise interrupt = false and reason 'none'. If the rep asked about problems, damage or updates, long "
+    "condition detail IS the answer: do not interrupt. When unsure, false.\n"
     "gist = at most 8 words naming the useful thing they said (e.g. 'roof leaks, wants out fast'), "
     "or '' if nothing useful."
 )
 
 
 async def judge_monologue(client: AsyncAnthropic, model: str, last_sam: str, monologue: str,
-                          timeout: float = 4.0) -> dict | None:
+                          timeout: float = 4.0, *, elapsed: float = 0.0, general_after: float = 30.0) -> dict | None:
     """Returns {interrupt, sensitive, on_topic, gist} or None on timeout/error."""
     try:
         r = await asyncio.wait_for(client.messages.create(
@@ -300,7 +308,9 @@ async def judge_monologue(client: AsyncAnthropic, model: str, last_sam: str, mon
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
             system=JUDGE_SYSTEM,
             messages=[{"role": "user", "content":
-                       f"Rep's last line: {last_sam or '(none)'}\n\nSeller (still talking): {monologue[-4000:]}"}],
+                       f"Rep's last line: {last_sam or '(none)'}\n\nThe seller has been talking for {int(elapsed)} seconds. "
+                       f"Plain off-topic talk may be interrupted from {int(general_after)} seconds.\n\n"
+                       f"Seller (still talking): {monologue[-4000:]}"}],
         ), timeout=timeout)
         if r.stop_reason != "end_turn":
             return None

@@ -1,4 +1,4 @@
-# NEPQ Knowledge — reference for Sam (360 Homes AI caller)
+# NEPQ Knowledge — reference for Sam (Auction-Proof AI caller)
 
 HOW TO USE THIS ON A CALL: The FUS Call Script v5.3 is always your path. Use this NEPQ material only to choose tone, phrase a follow-up question, or handle an objection, then go back to the next script question. Parts 2–3 were written for texting: keep the wording, ignore SMS-only rules (character limits, labels, lines starting with →).
 

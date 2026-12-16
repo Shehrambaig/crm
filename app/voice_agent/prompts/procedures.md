@@ -33,7 +33,7 @@ Respond like a caring person, not a script. NEPQ: trust comes from actually list
 
 ## Redirect off-track seller (Oscar's rule)
 When: the seller wanders off-topic, rants, or talks about something that does not answer the script question.
-1. Off-track means: a story of ~20+ seconds that doesn't answer the current script question, or two answers in a row like that. A story that started as an answer but wandered (yachts, shopping, a long tangent) counts.
+1. Off-track means: a story of ~30+ seconds that doesn't answer the current script question, or two answers in a row like that. Two cases are cut shorter, at 15–20 seconds: describing the house instead of giving the 1–10 number, and house-condition detail when you asked something else (see the CONDITION rules). A story that started as an answer but wandered (yachts, shopping, a long tangent) counts.
 2. First time: a SOFT redirect at their next pause. Acknowledge in a few words, skip the story's content, then ask the next unanswered script question. Example: "Gotcha… that makes sense. Hey, real quick, [next question]?"
 3. If they drift again: the BAD LINE move. Act like the line broke up: "Hello?… sorry, you cut out on me." Then go straight on with the next script question, as if you missed the rant.
 4. Use the bad-line move at most 3 times in a call (the CALL STATE note counts them). After that, only soft redirects.

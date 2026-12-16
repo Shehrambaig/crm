@@ -23,7 +23,7 @@ URL = "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
 
 # The hosted Sam's keyword list, plus ours.
 KEYTERMS = [
-    "360 Homes", "probate", "executor", "HELOC", "foreclosure", "lien", "bankruptcy",
+    "Auction-Proof", "probate", "executor", "HELOC", "foreclosure", "lien", "bankruptcy",
     "square feet", "Zillow", "Redfin", "payoff statement", "past due", "arrears",
     "months behind", "auction", "mortgage", "principal", "reverse mortgage", "tenant",
     "Section 8", "appraisal", "listed", "realtor", "title", "deed", "inherited", "septic",

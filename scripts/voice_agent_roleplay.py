@@ -43,7 +43,7 @@ BASE = ("You are role-playing a HOME SELLER on a phone call, to test a sales rep
         "messy (\"uh\", restarts). Answer what Sam asks from your facts; invent small consistent details if needed. "
         "Never mention being an AI or a test. If the call has reached a natural end, or your persona would hang up, "
         "reply with exactly [HANGUP].\n\nYour name is Linda. The house is on Maple Street: 3 bed, 2 bath, about 1,400 "
-        "square feet. You got a letter from 360 Homes and reached out.\n\nPERSONA:\n")
+        "square feet. You got a letter from Auction-Proof and reached out.\n\nPERSONA:\n")
 PERSONAS = {
     "foreclosure": "Cooperative but stressed. A foreclosure sale is set for January 22nd. You owe about $118,000 on one "
                    "loan, 5 months behind, no other liens, no bankruptcy. You live there. Condition about a 6: roof is "
