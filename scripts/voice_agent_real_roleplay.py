@@ -240,6 +240,7 @@ async def main() -> None:
     ap.add_argument("comm")
     ap.add_argument("--secs", type=float, default=600)
     ap.add_argument("--set", default=str(ROOT / "docs/ai-voice-research/accuracy-test/passoff-set"))
+    ap.add_argument("--mode", default="script", choices=["script", "free"])
     a = ap.parse_args()
     set_dir = Path(a.set)
     client, http = AsyncAnthropic(max_retries=1, timeout=60.0), httpx.AsyncClient(timeout=30.0)
@@ -252,7 +253,7 @@ async def main() -> None:
 
     sess = CallSession(Lead(to="+15555550100", vars={
         "seller_first_name": persona.get("first_name") or "", "street": persona.get("street") or "",
-        "lead_channel": "reached out to us", "hbs_name": "Mike", "call_direction": "outbound"}))
+        "lead_channel": "reached out to us", "hbs_name": "Mike", "call_direction": "outbound", "mode": a.mode}))
     tw = FakeTwilio(sess)
     sess.prepare()
     await asyncio.sleep(3.0)
@@ -317,7 +318,7 @@ async def main() -> None:
 
     runs = set_dir / "runs"; runs.mkdir(exist_ok=True)
     n = 1 + sum(1 for p in runs.iterdir() if p.name.startswith(a.comm + "-"))
-    out = runs / f"{a.comm}-{n}"; out.mkdir()
+    out = runs / f"{a.comm}-{n}-{a.mode}"; out.mkdir()
     rec = sess.playout.write_recording(str(out / "call.wav")) if sess.playout else None
     # In the order it was said: each seller line follows the Sam lines it answered.
     lines, k = [(0.0, "Seller", "Hello?")], 1
@@ -343,6 +344,7 @@ async def main() -> None:
     seen_f.write_text(json.dumps(seen, indent=1))
     asked = [k for k in truth if k in sess.checklist.slots and str(sess.checklist.slots[k]).strip()]
     score = {**mech, "errors": errs, "good": judged.get("good", []), "outcome": sess.outcome, "saved_answers": sess.checklist.slots,
+             "mode": a.mode, "sam_words": sum(len(S._words(e.get("text") or "")) for e in sess.events if e["kind"] == "sam"),
              "truth": truth, "truth_slots_saved": f"{len(asked)} of {len(truth)}", "ended_because": why,
              "secs": round(time.monotonic() - start), "grader": judged.get("grader_failed", "ok")}
     (out / "transcript.md").write_text(f"# Role-play from real call {a.comm}, run {n}\n\n" + transcript.replace("\n", "\n\n") + "\n")

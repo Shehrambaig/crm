@@ -38,6 +38,10 @@ SLOT_DESCRIPTIONS: dict[str, str] = {
     "other_offers": "Other offers and amounts, or 'none'.",
 }
 ORDER = list(SLOT_DESCRIPTIONS)
+# Free-conversation mode: the facts that decide whether a deal qualifies. The rest are nice to have.
+CORE = ["motivation", "timeline", "decision_maker", "condition_1_10", "big_problems", "total_owed",
+        "mortgage_status", "sale_date", "asking_price"]
+_NO_DATE = re.compile(r"^\s*(none|no\b|not set|nothing|n/?a|unknown|not sure)", re.I)
 
 _EMPTY = {"", "none?", "unknown?"}
 DECLINED_RX = re.compile(r"\b(declined|refused|won'?t say|would not say|wouldn'?t say)\b", re.I)
@@ -105,9 +109,10 @@ def _has_major_problem(v: str | None) -> bool:
 
 
 class Checklist:
-    def __init__(self, lead: dict | None = None):
+    def __init__(self, lead: dict | None = None, *, core_only: bool = False):
         self.slots: dict[str, str] = {}
         self.lead = lead or {}
+        self.core_only = core_only
         self._seen: dict[str, int] = {}  # contradiction key -> seller turns it has stayed open
 
     def record(self, answers: dict) -> list[str]:
@@ -156,7 +161,21 @@ class Checklist:
         return True
 
     def missing(self) -> list[str]:
+        if self.core_only:
+            return [k for k in CORE if self.applies(k) and not self._has(k)]
         return [k for k in ORDER if self.applies(k) and not self.slots.get(k)]
+
+    def _has(self, k: str) -> bool:
+        if k == "motivation":  # why they reached out, in their words, is the same fact
+            return bool(self.slots.get("motivation") or self.slots.get("reached_out_why"))
+        return bool(self.slots.get(k))
+
+    def optional_missing(self) -> list[str]:
+        return [k for k in ORDER if k not in CORE and k != "reached_out_why" and self.applies(k) and not self.slots.get(k)]
+
+    def sale_set(self) -> bool:
+        v = self.slots.get("sale_date", "")
+        return bool(v) and not _NO_DATE.search(v)
 
     def declined(self) -> list[str]:
         return [k for k, v in self.slots.items() if DECLINED_RX.search(v)]
@@ -224,7 +243,16 @@ class Checklist:
         lines = ["CALL STATE (system note, never read aloud; built from what you saved with record_answers):"]
         if have:
             lines.append("Already answered (don't re-ask; confirm briefly only if needed): " + "; ".join(have))
-        if miss:
+        if self.core_only:
+            lines.append(("Must-haves still missing: " + ", ".join(miss)) if miss else
+                         "All must-haves are in: move to the pass-off decision unless something below is open.")
+            opt = self.optional_missing()
+            if opt:
+                lines.append("Nice to have, only if it comes up naturally: " + ", ".join(opt))
+            if self.sale_set():
+                lines.append(f"A sale date is on record ({self.slots['sale_date']}). If it is about a week away or less and the "
+                             "seller wants the specialist, hand off NOW (pass_off, ULTRA) with what you have.")
+        elif miss:
             lines.append(f"Next tracked field: {miss[0]} (say any script lines that come before it first). "
                          "Still missing after that: " + (", ".join(miss[1:]) or "nothing"))
         else:
@@ -237,6 +265,6 @@ class Checklist:
         if block:
             lines.append("NOT a pass-off (do not ask about these again; finish the remaining fields, then use the "
                          "check-back-in wrap-up and end_call with not_qualified): " + " | ".join(block))
-        elif miss or fresh:
+        elif (miss or fresh) and not (self.core_only and self.sale_set()):
             lines.append("Not ready for the pass-off decision yet: do not call end_call with pass_off.")
         return "\n".join(lines)

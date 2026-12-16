@@ -35,7 +35,7 @@ from collections import deque
 
 from . import ears, g711, judge
 from .checklist import Checklist
-from .llm import Brain, TurnResult, expressive_mode, judge_monologue
+from .llm import Brain, TurnResult, expressive_mode, free_mode, judge_monologue
 from .playout import typing_clip
 from .playout import AudioConverter, Playout
 from .stt import ScribeStream
@@ -189,7 +189,8 @@ class CallSession:
         self.id = session_id or uuid.uuid4().hex[:16]
         self.lead = lead
         self.brain = Brain(lead.vars)
-        self.checklist = Checklist(lead.vars)
+        self.free = free_mode(lead.vars)
+        self.checklist = Checklist(lead.vars, core_only=self.free)
         self.judge_model = judge_model or os.environ.get("VOICE_AGENT_RANT_MODEL", "claude-haiku-5-5")
         self._judge_task: asyncio.Task | None = None
         self.rant_gist = ""
@@ -1242,7 +1243,11 @@ class CallSession:
                     outcome["checklist_missing"] = miss
                     outcome["checklist_contradictions"] = contra
                     outcome["checklist_blockers"] = block
-                    if miss or contra or block:
+                    if self.free and self.checklist.sale_set() and (miss or block):
+                        # Free mode: a sale days away plus a seller who wants the specialist is handed
+                        # off with what Sam has. Sam judges "days away"; the gaps are recorded.
+                        outcome["urgent_handoff"] = True
+                    elif miss or contra or block:
                         outcome["model_outcome"] = "pass_off"
                         outcome["outcome"] = "pass_off_blocked"
                 outcome["answers"] = dict(self.checklist.slots)

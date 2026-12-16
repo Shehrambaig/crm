@@ -115,6 +115,7 @@ class TestCallIn(BaseModel):
     marketing_offer: str = ""
     propstream_owed: str = ""
     hbs_name: str = "Mike"
+    mode: str = ""   # "free" = goal-led conversation; blank/"script" = the script in order
 
 
 @router.post("/api/voice-agent/test-call")

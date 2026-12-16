@@ -118,6 +118,13 @@ def internal_test_mode() -> bool:
     return os.environ.get("VOICE_AGENT_INTERNAL_TEST", "1").strip().lower() not in ("0", "false", "no")
 
 
+def free_mode(lead: dict | None = None) -> bool:
+    """Goal-led conversation instead of the script in order. Per call (lead "mode": "free" / "script"),
+    else VOICE_AGENT_MODE. Default: script."""
+    m = str((lead or {}).get("mode") or os.environ.get("VOICE_AGENT_MODE", "")).strip().lower()
+    return m == "free"
+
+
 def expressive_mode() -> bool:
     """Audio-tag tone shifts, like the hosted "expressive" Sam. On unless VOICE_AGENT_EXPRESSIVE=0."""
     return os.environ.get("VOICE_AGENT_EXPRESSIVE", "1").strip().lower() not in ("0", "false", "no")
@@ -133,9 +140,13 @@ def build_system(lead: dict) -> list[dict]:
     nepq = _nepq_knowledge()
     if expressive_mode():
         sam += "\n\n" + (PROMPT_DIR / "expressive.md").read_text()
+    free = free_mode(lead)
+    if free:
+        sam += "\n\n" + (PROMPT_DIR / "free.md").read_text()
     static = (
         f"{sam}\n\n{procedures}\n\n"
-        f"# FUS Call Script v5.3 (your path; ▸ lines and tone notes are never spoken)\n{script}\n\n"
+        + ("# FUS Call Script v5.3 (REFERENCE WORDING ONLY on this call; ▸ lines and tone notes are never spoken)\n" if free else
+           "# FUS Call Script v5.3 (your path; ▸ lines and tone notes are never spoken)\n") + f"{script}\n\n"
         + (f"# NEPQ reference (how to ask, not what to say; never quote it)\n{nepq}\n" if nepq else "")
     )
     info = " · ".join(f"{label}: {str(lead.get(k) or '').strip() or '(blank)'}" for k, label in LEAD_FIELDS)

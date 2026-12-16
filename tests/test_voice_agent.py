@@ -1430,3 +1430,37 @@ def test_company_name():
     from app.voice_agent.llm import build_system
     txt = " ".join(b.get("text", "") for b in build_system({}))
     assert "Auction-Proof" in txt and "360 Homes" not in txt
+
+
+# ---- free-conversation mode -------------------------------------------------------------------
+def test_free_mode_prompt_and_switch(monkeypatch):
+    from app.voice_agent import llm
+    monkeypatch.delenv("VOICE_AGENT_MODE", raising=False)
+    assert "FREE CONVERSATION MODE" not in llm.build_system({})[0]["text"]
+    free = llm.build_system({"mode": "free"})[0]["text"]
+    assert "FREE CONVERSATION MODE" in free and "REFERENCE WORDING ONLY" in free
+    monkeypatch.setenv("VOICE_AGENT_MODE", "free")
+    assert llm.free_mode({}) and not llm.free_mode({"mode": "script"})
+
+
+def test_free_mode_checklist_needs_only_the_core():
+    from app.voice_agent.checklist import Checklist
+    c = Checklist({}, core_only=True)
+    assert "email" not in c.missing() and "asking_price" in c.missing()
+    c.record({"reached_out_why": "divorce", "timeline": "60 days", "decision_maker": "me and my ex", "condition_1_10": "6",
+              "big_problems": "none", "total_owed": "90k", "mortgage_status": "current", "asking_price": "180k"})
+    assert c.missing() == [] and c.ready_for_passoff()
+    assert "email" in c.optional_missing() and "Nice to have" in c.note()
+    strict = Checklist({})
+    strict.record(dict(c.slots))
+    assert "email" in strict.missing()
+
+
+def test_free_mode_urgent_sale_note():
+    from app.voice_agent.checklist import Checklist
+    c = Checklist({}, core_only=True)
+    c.record({"mortgage_status": "behind", "sale_date": "tomorrow at 11"})
+    assert c.sale_set() and "hand off NOW" in c.note() and "do not call end_call with pass_off" not in c.note()
+    c2 = Checklist({}, core_only=True)
+    c2.record({"mortgage_status": "behind", "sale_date": "none set"})
+    assert not c2.sale_set() and "hand off NOW" not in c2.note()
