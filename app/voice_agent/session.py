@@ -46,7 +46,7 @@ log = logging.getLogger("voice_agent.session")
 # Measured on 3 recorded calls (2026-12-15, 112 turn ends, 131 mid-turn pauses): Scribe's
 # turn_probability stays near 0 for ~0.6 s after the seller stops, and its last partial
 # lands ~0.7 s after the last word. So the draft must not wait for the probability.
-SPEC_START_SILENCE = 0.35      # start a speculative draft after this much silence...
+SPEC_START_SILENCE = float(os.environ.get("VOICE_AGENT_SPEC_SILENCE", "0.20"))  # start a speculative draft after this much silence (same moment Smart Turn starts)...
 SPEC_START_P = float(os.environ.get("VOICE_AGENT_SPEC_MIN_P", "0"))  # ...whatever the probability (raise to draft less)
 PARTIAL_LAG = 0.60             # a changed partial proves speech this long ago, not "now"
 # Turn eagerness, like the hosted agent's setting (it runs on "normal"):
@@ -993,6 +993,7 @@ class CallSession:
         if not spec:
             self._drop_spec()
         self.spec = None
+        self._ev("draft", used=bool(spec))
         self.brain.add_user(user)
         self.reply_task = asyncio.create_task(self._reply(spec, note_extra))
 
