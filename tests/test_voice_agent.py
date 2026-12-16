@@ -1166,6 +1166,7 @@ class FakeSTT:
 
 def test_early_finalise_flushes_once_per_pause_and_the_turn_waits_for_it(monkeypatch):
     async def run():
+        monkeypatch.setattr(S, "FLUSH_ON", True)   # the early finalise is opt-in since call 7
         sess, ended = make_session(monkeypatch)
         sess.svad, sess.stt = object(), FakeSTT()
         now = time.monotonic()
@@ -1188,6 +1189,7 @@ def test_early_finalise_flushes_once_per_pause_and_the_turn_waits_for_it(monkeyp
 
 def test_turn_does_not_wait_forever_for_a_flush_and_silence_is_not_committed_again(monkeypatch):
     async def run():
+        monkeypatch.setattr(S, "FLUSH_ON", True)   # the early finalise is opt-in since call 7
         sess, ended = make_session(monkeypatch)
         sess.svad, sess.stt = object(), FakeSTT()
         sess.vad_last = sess.last_speech = time.monotonic() - 1.5
@@ -1213,11 +1215,11 @@ def test_shadow_judge_is_logged_and_never_changes_the_turn(monkeypatch):
 
         monkeypatch.setattr(judge, "ask", fake_ask)
         monkeypatch.setattr(judge, "enabled", lambda: True)
-        sess.svad, sess.stt = object(), FakeSTT()
-        sess.vad_last = sess.last_speech = time.monotonic() - 0.5
-        sess.partial, sess.p_turn = "That is a curious", 0.95
-        await sess._step()                                   # early finalise sent
-        sess._on_commit("That is accurate.")
+        sess.partial, sess.p_turn = "That is accurate.", 0.95
+        sess.text_changed_at = time.monotonic() - 0.2
+        sess.last_speech = time.monotonic() - 0.05
+        await sess._step()
+        await sess._step()                                   # one question per version of the words
         await asyncio.sleep(0.01)
         assert asked == [("That is accurate.", ["finished"])]
         ev = [e for e in sess.events if e["kind"] == "judge"][0]
@@ -1323,6 +1325,7 @@ def test_sam_follows_up_three_seconds_after_a_bare_listening_noise(monkeypatch):
 
 def test_early_finalise_waits_when_the_pause_looks_mid_sentence(monkeypatch):
     async def run():
+        monkeypatch.setattr(S, "FLUSH_ON", True)   # the early finalise is opt-in since call 7
         sess, ended = make_session(monkeypatch)
         sess.svad, sess.stt, sess.smart_turn = object(), FakeSTT(), None
         sess.speech_onset = time.monotonic() - 2.0
@@ -1333,4 +1336,21 @@ def test_early_finalise_waits_when_the_pause_looks_mid_sentence(monkeypatch):
         sess.vad_last = sess.last_speech = time.monotonic() - 1.0
         await sess._step()
         assert sess.stt.commits == 1                          # still flushed before the turn can end
+    asyncio.run(run())
+
+
+def test_late_last_word_restarts_the_reply_even_when_it_is_a_listening_word(monkeypatch):
+    async def run():
+        sess, ended = make_session(monkeypatch)
+
+        async def never():
+            await asyncio.sleep(30)
+
+        sess.reply_task = asyncio.create_task(never())
+        sess._reply_has_audio = False
+        sess._sent_partial = sess._sent_turn = "Yeah, that's"
+        sess.brain.messages.append({"role": "user", "content": "Yeah, that's"})
+        sess._fix_last_turn("Yeah, that's right.")
+        assert [e for e in sess.events if e["kind"] == "reply_restarted"]
+        sess.reply_task.cancel()
     asyncio.run(run())

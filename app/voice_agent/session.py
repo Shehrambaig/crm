@@ -106,7 +106,11 @@ PAUSE_MAX = 4.0                # never hold a line longer than this without word
 # different last word in half the pauses ("That is a curious" / "accurate."). Committing 0.25 s after the
 # voice stops returned the final words at a median 0.42 s. So: flush once per pause, and never end a
 # turn while that answer is still on its way.
-FLUSH_ON = os.environ.get("VOICE_AGENT_EARLY_FINALISE", "1") != "0"
+# OFF by default since call 7: the seller paused after "there's a foreclosure", the flush froze the
+# running guess ("this is a full project") and Sam asked about "the project". Replaying the same audio
+# without the flush gave the right words. A late last word is handled by restarting the reply instead
+# (reply_restarted), which only costs time on the turns where the words really change.
+FLUSH_ON = os.environ.get("VOICE_AGENT_EARLY_FINALISE", "0") == "1"
 FLUSH_AT = 0.25                # voice quiet this long -> ask Scribe for the final words so far
 FLUSH_ST_WAIT = 0.42           # give the sound judge this long to answer before flushing without it
 FLUSH_OPEN_AT = 0.90           # a pause that looks mid-sentence ("there is termites", "uh", "…so") is flushed this late:
@@ -238,6 +242,7 @@ class CallSession:
         self._pause_onset = 0.0
         self._under_sam_voice = 0.0                    # longest voice run heard during Sam's current line
         self._shadow_tasks: set = set()
+        self._judged_key = ""
         self._interrupt_p: dict = {}                   # OpenAI judge: P(real interruption) per words heard under Sam
         self._unanswered_at = 0.0                      # a seller turn whose reply was cancelled before any sound
         self._ack_only = False                         # Sam's last line was only a listening noise
@@ -458,17 +463,10 @@ class CallSession:
         if self._flush_wait_until:
             self._ev("flushed", ms=round((time.monotonic() - self._flush_wait_until + FLUSH_WAIT) * 1000), text=text.strip())
             self._flush_wait_until = 0.0
-        flushed = bool(self._flush_key) and not self._flush_wait_until
         if text.strip():
             self.seg_committed.append(text.strip())
             self.text_changed_at = time.monotonic()
         self.partial = ""
-        if flushed and text.strip() and self.phase == "talk":
-            sam_busy = (self.reply_task and not self.reply_task.done()) or (self.playout and self.playout.speaking)
-            if sam_busy:
-                self._shadow("interrupt", {"interrupt": judge.Q_INTERRUPT}, self._turn_text())
-            else:
-                self._shadow("turn", {"finished": judge.Q_FINISHED}, self._turn_text())
 
     async def _commit_turn(self) -> None:
         """Commit at the end of a turn. Scribe answers with committed_transcript ~150 ms
@@ -515,7 +513,9 @@ class CallSession:
         # Sam was already answering the cut-off version (and said his own note about it aloud). If the
         # words really changed and none of his reply has been heard, answer the corrected turn instead.
         skip = FILLER_ONLY | BACKCHANNEL
-        if ([w for w in _words(final) if w not in skip] != [w for w in _words(sent) if w not in skip]
+        fw_, sw_ = _words(final), _words(sent)
+        grew = len(fw_) > len(sw_) and fw_[:len(sw_)] == sw_   # "Yeah, that's" -> "Yeah, that's right." (got a bare "Mm-hm.")
+        if ((grew or [w for w in fw_ if w not in skip] != [w for w in sw_ if w not in skip])
                 and self.reply_task and not self.reply_task.done() and not self._reply_has_audio
                 and self.phase == "talk" and not self._cutin_hold):
             self._ev("reply_restarted", text=fixed)
@@ -566,6 +566,17 @@ class CallSession:
         if self.phase != "talk":
             return
         await self._early_finalise(now)
+        # OpenAI judge: one question per version of the seller's words, once they have sat still for
+        # 0.15 s. While Sam talks it scores "real interruption?" (used for lone words); otherwise
+        # "finished?" (logged for comparison only).
+        key = _norm(text)
+        if (text and key != self._judged_key and judge.enabled()
+                and self.text_changed_at and now - self.text_changed_at >= 0.15):
+            self._judged_key = key
+            if sam_busy:
+                self._shadow("interrupt", {"interrupt": judge.Q_INTERRUPT}, text)
+            else:
+                self._shadow("turn", {"finished": judge.Q_FINISHED}, text)
 
         if sam_busy:
             if not self._was_busy:
