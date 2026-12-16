@@ -29,6 +29,7 @@ from app import twilio_telephony as tw
 from app.config import get_settings
 from app.phone_admin import require_admin
 
+from .realtime import RealtimeCallSession, is_realtime
 from .session import MAX_CALL_SECS, CallSession, Lead
 
 log = logging.getLogger("voice_agent.routes")
@@ -115,7 +116,7 @@ class TestCallIn(BaseModel):
     marketing_offer: str = ""
     propstream_owed: str = ""
     hbs_name: str = "Mike"
-    mode: str = ""   # "free" = goal-led conversation; blank/"script" = the script in order
+    mode: str = ""   # "free" = goal-led; blank/"script" = the script in order; "realtime" / "realtime-script" = speech-to-speech model
 
 
 @router.post("/api/voice-agent/test-call")
@@ -133,7 +134,7 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
         raise HTTPException(503, "VOICE_AGENT_FROM / TWILIO_FROM not set")
     await _ensure_table()
     vars_ = body.model_dump(exclude={"to"})
-    sess = CallSession(Lead(to=to, vars=vars_))
+    sess = (RealtimeCallSession if is_realtime(vars_) else CallSession)(Lead(to=to, vars=vars_))
     sess.created_by = user.get("email")
     SESSIONS[sess.id] = sess
     sess.prepare()  # cache warm + pre-rendered lines while it rings
@@ -301,6 +302,7 @@ async def _finalize(sess: CallSession) -> None:
         "turns": sum(1 for e in sess.events if e["kind"] == "seller"),
         "barge_ins": sum(1 for e in sess.events if e["kind"] == "barge_in"),
         "cutins": sess.cutins,
+        "engine": "realtime" if isinstance(sess, RealtimeCallSession) else "chain",
         "fillers": sum(1 for e in sess.events if e["kind"] == "filler"),
         "first_audio_ms_p50": sorted(fa)[len(fa) // 2] if fa else None,
         "first_audio_ms_max": max(fa) if fa else None,

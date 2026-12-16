@@ -39,6 +39,7 @@ from anthropic import AsyncAnthropic  # noqa: E402
 
 from app.voice_agent import session as S  # noqa: E402
 from app.voice_agent.checklist import SLOT_DESCRIPTIONS  # noqa: E402
+from app.voice_agent.realtime import RealtimeCallSession, is_realtime  # noqa: E402
 from app.voice_agent.session import CallSession, Lead  # noqa: E402
 from voice_agent_dryrun import FRAME, FakeTwilio  # noqa: E402
 
@@ -240,7 +241,7 @@ async def main() -> None:
     ap.add_argument("comm")
     ap.add_argument("--secs", type=float, default=600)
     ap.add_argument("--set", default=str(ROOT / "docs/ai-voice-research/accuracy-test/passoff-set"))
-    ap.add_argument("--mode", default="script", choices=["script", "free"])
+    ap.add_argument("--mode", default="script", choices=["script", "free", "realtime", "realtime-script"])
     a = ap.parse_args()
     set_dir = Path(a.set)
     client, http = AsyncAnthropic(max_retries=1, timeout=60.0), httpx.AsyncClient(timeout=30.0)
@@ -251,7 +252,7 @@ async def main() -> None:
               + "\n\nTHINGS YOU REALLY SAID (your way of talking):\n- " + "\n- ".join(persona.get("phrases") or []))
     voice = await pick_voice(http, persona.get("gender") or "female")
 
-    sess = CallSession(Lead(to="+15555550100", vars={
+    sess = (RealtimeCallSession if a.mode.startswith("realtime") else CallSession)(Lead(to="+15555550100", vars={
         "seller_first_name": persona.get("first_name") or "", "street": persona.get("street") or "",
         "lead_channel": "reached out to us", "hbs_name": "Mike", "call_direction": "outbound", "mode": a.mode}))
     tw = FakeTwilio(sess)
@@ -276,7 +277,7 @@ async def main() -> None:
             cur["t1"] = round(now - start, 2)
             played.append(cur)
             cur = None
-        sam_busy = (sess.reply_task and not sess.reply_task.done()) or bool(sess.playout and sess.playout.speaking)
+        sam_busy = getattr(sess, "responding", False) or (sess.reply_task and not sess.reply_task.done()) or bool(sess.playout and sess.playout.speaking)
         if sam_busy or queue or pending:
             quiet_since = 0.0
         elif not quiet_since:
