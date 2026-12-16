@@ -1315,7 +1315,7 @@ _ABBR = re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Ave|Rd|Jr|Sr|vs|etc)\.$")
 # '"About an hour" is a strange answer, so I'll check…'). Thinking is off, so it lands in the spoken text.
 META_START_RX = re.compile(
     r"^\s*(\[[^\]]*\]\s*)?(?:[\"“]|(?:The|This|That) (?:last |first )?(?:email|seller|caller|answer|reply|script|number|name|words?|sentence|audio|recording|line|transcript|message)\b|(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist|Sanity check|Quick check|Check)\s*:|"
-    r"(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:said|seems?|sounds?|owes?|needs?|wants?|declined|refused|had)\b|Nothing here looks|Note:|Per the script|I'll (?:ask|check|re-?ask|confirm)\b)|"
+    r"(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:said|seems?|sounds?|owes?|needs?|wants?|declined|refused|had)\b|Nothing here looks|Note:|Per the script|I'll (?:ask|check|re-?ask|confirm)\b|(?:He|She|They)\b|The (?:state|system|CALL STATE) note|[A-Z][a-z ]{2,30} is the (?:last|next|only) (?:one|field|thing)\b)|"
     r"\b(?:the script|the seller|so I'll|sounds (?:incomplete|unclear))\b", re.I)
 META_RX = re.compile(
     r"\b(?:the script|the seller|the caller|so I'll|I should (?:ask|check|confirm|re-?ask)|I need to (?:ask|check|confirm)|"
@@ -1323,6 +1323,9 @@ META_RX = re.compile(
     r"^\W*[\"“][^\"”]+[\"”],? (?:is|was|sounds|seems)\b|"
     r"^\W*(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist|Sanity check|Quick check|Check)\s*:|"
     r"^\W*(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:owes?|needs?|wants?|declined|refused|had)\b|"
+    r"^\W*(?:He|She|They)(?:'s|’s)?\b[^.?!]*\b(?:so I|I need|I'll|I can|I should|I have to|that makes|qualified|ULTRA)\b|"
+    r"\b(?:state note|CALL STATE|checklist|ULTRA|record_answers|end_call|must-haves?|tracked field)\b|not a pass-?off|"
+    r"\bmakes (?:him|her|them) qualified\b|\bis the (?:last|next|only) (?:one|field|thing) to (?:save|ask|get)\b|\bthen I can move\b|"
     r"^\W*Nothing here looks|^\W*The (?:audio|recording|transcript) (?:just )?(?:said|says|was|is)\b|\bwhich is the sort of\b|\bphone system plays\b|\bdeal-?breaker\b|\b(?:fine|okay|ok) to note\b|\bnote and move (?:on|past)\b", re.I)
 
 

@@ -1371,7 +1371,7 @@ def test_sanity_check_note_is_never_spoken():
     assert not S._is_meta("I'll ask Mike to call you tonight.")
     for ok in ("[neutral] No problem at all, that's fair.", "Just so I have it, was it a couple of offers, or more than that?",
                "She's on title too, got it. Is she okay with selling?", "Got it, so they had the roof checked last year."):
-        assert not S.META_START_RX.search(ok) and not S._is_meta(ok), ok
+        assert not S._is_meta(ok), ok   # a line that starts "She…" is held to its sentence end, then spoken
 
 
 # ---- Oscar's feedback on call 9 -------------------------------------------------------------
@@ -1480,3 +1480,18 @@ def test_line_hiss_bed_is_on_and_faint(monkeypatch):
     monkeypatch.setenv("VOICE_AGENT_AMBIENCE_ON", "0")
     assert len(P.ambience()) == 1
     monkeypatch.setattr(P, "_AMBIENCE", None)
+
+
+def test_notes_from_the_comparison_runs_are_never_spoken():
+    """Strict Sam spoke these aloud in role-plays (2026-12-17); each must be held and dropped."""
+    for line in ("They gave a seven or eight, so I need their one number.",
+                 "She gave two numbers, so I need her to pick one, but I'll ask for it in a way that's clearly about the rating.",
+                 "The state note says it's not a pass-off, but the seller just asked to wrap up, so I'll close in one short line.",
+                 "He's the decision-maker, the reason is real, and he isn't difficult. That makes him qualified, and an auction is likely, so this is ULTRA.",
+                 "Other offers is the last one to save, and then I can move toward the hand-off."):
+        first = line.split(". ")[0] + "."
+        assert S.META_START_RX.search(line), line
+        assert S._is_meta(first) or S._is_meta(line), line
+    for ok in ("She's on title too, got it. Is she okay with selling?", "He'll call you tonight, Don.",
+               "They can close on your timeline, that's the whole idea.", "[warm] That makes sense."):
+        assert not S._is_meta(ok), ok
