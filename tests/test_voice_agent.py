@@ -733,9 +733,11 @@ def test_expressive_mode_adds_audio_tag_rules(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     from app.voice_agent import llm
     monkeypatch.delenv("VOICE_AGENT_EXPRESSIVE", raising=False)
-    assert "[concerned]" in llm.build_system({})[0]["text"]          # on by default
-    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "0")
-    assert "expressive mode" not in llm.build_system({})[0]["text"]
+    assert "expressive mode" not in llm.build_system({})[0]["text"]   # steady voice by default
+    assert S.CallSession._voice_text("[concerned] I'm sorry to hear that.") == "I'm sorry to hear that."
+    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "1")
+    assert "[concerned]" in llm.build_system({})[0]["text"]
+    assert S.CallSession._voice_text("[concerned] I'm sorry.") == "[concerned] I'm sorry."
 
 
 def test_late_partial_does_not_restart_the_silence_timer(monkeypatch):
@@ -1509,3 +1511,32 @@ def test_call_10_note_and_lost_number():
     assert sess.brain.messages[0]["content"] == "Hmm. Mm, $153,000."          # the answer survives
     assert any(e["kind"] == "correction_ignored" for e in sess.events)
     assert not any(e["kind"] == "turn_text_corrected" for e in sess.events)
+
+
+def test_only_text_inside_say_is_spoken():
+    """A note outside <say> can never reach the voice, whatever its wording (call 10)."""
+    from app.voice_agent.llm import SayGate
+    raw = "Never confirm the number, so I'll keep it neutral.\n\n<say>Okay, the letter caught your eye. What's going on with the house?</say>"
+    for size in (1, 3, 7, 1000):                       # however the stream is cut up
+        g = SayGate(); out = ""
+        for i in range(0, len(raw), size):
+            out += g.feed(raw[i:i + size])
+        out += g.finish()
+        assert out.strip() == "Okay, the letter caught your eye. What's going on with the house?", (size, out)
+        assert "Never confirm" in g.outside
+    g = SayGate()                                       # two blocks with a note between them
+    out = g.feed("<say>First part.</say> thinking about it <say>Second part?</say>") + g.finish()
+    assert out.split() == "First part. Second part?".split() and "thinking" in g.outside
+    g = SayGate()                                       # the model forgot the format: released at the end, not silence
+    assert g.feed("Okay, and is it just you on title?") == "" and g.finish() == "Okay, and is it just you on title?"
+    g = SayGate()                                       # never closed
+    assert (g.feed("<say>Hello there") + g.finish()) == "Hello there"
+
+
+def test_history_keeps_the_say_format(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    from app.voice_agent import llm
+    b = llm.Brain({})
+    b.add_assistant("Hey Linda, it's just Sam.")
+    assert b.messages[-1]["content"][0]["text"] == "<say>Hey Linda, it's just Sam.</say>"
+    assert "<say>" in llm.build_system({})[0]["text"] and "NO SOUNDS" in llm.build_system({})[0]["text"]

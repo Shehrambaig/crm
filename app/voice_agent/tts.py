@@ -106,7 +106,7 @@ class TTSReply:
 class TTSPool:
     """Keeps one authenticated socket ready. take() returns it and opens the next."""
 
-    def __init__(self, voice: str = VOICE_NICK, stability: float | None = 0.4):
+    def __init__(self, voice: str = VOICE_NICK, stability: float | None = float(os.environ.get("VOICE_AGENT_STABILITY", "0.5"))):
         self.voice = voice
         self.stability = stability
         self._next: asyncio.Task | None = None

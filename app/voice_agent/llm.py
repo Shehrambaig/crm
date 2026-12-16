@@ -126,8 +126,9 @@ def free_mode(lead: dict | None = None) -> bool:
 
 
 def expressive_mode() -> bool:
-    """Audio-tag tone shifts, like the hosted "expressive" Sam. On unless VOICE_AGENT_EXPRESSIVE=0."""
-    return os.environ.get("VOICE_AGENT_EXPRESSIVE", "1").strip().lower() not in ("0", "false", "no")
+    """Audio-tag tone shifts, like the hosted "expressive" Sam. OFF unless VOICE_AGENT_EXPRESSIVE=1
+    (user, 2026-12-18: the sudden tone changes and breath sounds on call 10 were off-putting)."""
+    return os.environ.get("VOICE_AGENT_EXPRESSIVE", "0").strip().lower() not in ("0", "false", "no")
 
 
 def build_system(lead: dict) -> list[dict]:
@@ -158,8 +159,54 @@ def build_system(lead: dict) -> list[dict]:
             {"type": "text", "text": lead_block}]
 
 
+class SayGate:
+    """Only what the model writes inside <say>...</say> is spoken. Anything outside (a note to
+    itself, a plan) is kept out of the voice by construction, whatever its wording. If a reply
+    has no <say> at all, its text is released at the end so the caller is never left in silence
+    (the session's note filter still screens it)."""
+    OPEN, CLOSE = "<say>", "</say>"
+
+    def __init__(self):
+        self.inside, self.seen, self.pend, self.outside = False, False, "", ""
+
+    def feed(self, d: str) -> str:
+        self.pend += d
+        out = ""
+        while True:
+            tag = self.CLOSE if self.inside else self.OPEN
+            i = self.pend.find(tag)
+            if i >= 0:
+                if self.inside:
+                    out += self.pend[:i] + " "
+                else:
+                    self.outside += self.pend[:i]
+                self.pend = self.pend[i + len(tag):]
+                self.inside, self.seen = not self.inside, True
+                continue
+            keep = next((k for k in range(min(len(tag) - 1, len(self.pend)), 0, -1) if tag.startswith(self.pend[-k:])), 0)
+            body, self.pend = self.pend[:len(self.pend) - keep], self.pend[len(self.pend) - keep:]
+            if self.inside:
+                out += body
+            else:
+                self.outside += body
+            return out
+
+    def finish(self) -> str:
+        """Text still owed when the stream ends."""
+        if self.inside:                      # <say> never closed: the rest is speech
+            out, self.pend = self.pend, ""
+            return out
+        self.outside += self.pend
+        self.pend = ""
+        if not self.seen:                    # no <say> at all: release it (screened downstream)
+            out, self.outside = self.outside, ""
+            return out
+        return ""
+
+
 @dataclass
 class TurnResult:
+    unspoken: str = ""   # what the model wrote outside <say>: never voiced, logged
     text: str = ""
     tools: list = field(default_factory=list)  # [(id, name, input)]
     first_token_ms: float | None = None
@@ -214,7 +261,7 @@ class Brain:
         Append-only: never edited later (keeps the prompt cache valid)."""
         content: list[dict] = []
         if text.strip():
-            content.append({"type": "text", "text": text})
+            content.append({"type": "text", "text": f"<say>{text.strip()}</say>"})  # the format Sam must keep using
         for tid, name, inp in tools or []:
             content.append({"type": "tool_use", "id": tid, "name": name, "input": inp})
         if not content:
@@ -247,14 +294,22 @@ class Brain:
         if state_note:
             msgs.append({"role": "system", "content": state_note})
         t0 = time.perf_counter()
+        gate = SayGate()
         async with self.client.beta.messages.stream(**self._params(msgs, 600)) as stream:
             async for ev in stream:
                 if getattr(ev, "type", "") == "content_block_delta" and ev.delta.type == "text_delta" and ev.delta.text:
                     if result.first_token_ms is None:
                         result.first_token_ms = (time.perf_counter() - t0) * 1000
-                    result.text += ev.delta.text
-                    yield ev.delta.text
+                    spoken = gate.feed(ev.delta.text)
+                    if spoken:
+                        result.text += spoken
+                        yield spoken
             final = await stream.get_final_message()
+        tail = gate.finish()
+        if tail:
+            result.text += tail
+            yield tail
+        result.unspoken = gate.outside.strip()
         result.stop_reason = final.stop_reason
         u = final.usage
         result.cache_read = getattr(u, "cache_read_input_tokens", 0) or 0

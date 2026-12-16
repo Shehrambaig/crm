@@ -164,7 +164,7 @@ def mechanical_score(events: list[dict], played: list[dict]) -> dict:
     if len(conf) > 3:
         add("too_many_confirmations", f"{len(conf)} 'is that right?' style checks")
     for s in sams:
-        if S._is_meta(s) or S.META_START_RX.search(s):
+        if S._is_meta(s):   # (META_START_RX only decides what to hold back, not what is a note)
             add("spoke_a_note", s)
         if re.search(r"\b(closer to|more like|somewhere around) an? (one|two|three|four|five|six|seven|eight|nine|ten)\b.*\bor\b", s, re.I):
             add("suggested_a_number", s)

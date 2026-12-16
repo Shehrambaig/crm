@@ -64,7 +64,8 @@ CONTINUATION_HOLD = 2.20 * _E    # trailing "and/so/like/I" or a comma: a senten
 HARD_CAP = 2.50 * _E             # never wait longer than this once speech stops
 BARGE_IGNORE_START = 0.30      # ignore the first 300 ms of each Sam reply (echo/clicks)
 BARGE_LONG_WORD_MS = 600       # 1 non-backchannel word counts if speech ran this long
-FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "2.5"))  # hosted Sam: "Mm..." after 2.5 s
+FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "0"))  # the "Mm…" hum after a long wait; 0 = off (user, 2026-12-18: no non-verbal sounds)
+TAG_RX = re.compile(r"\[[^\]\n]{1,40}\]\s*")   # square-bracket audio tags
 HELLO_AFTER = 3.0              # "Hello?" into silence after pickup
 NO_ANSWER_GIVEUP = float(os.environ.get("VOICE_AGENT_NO_ANSWER_SECS", "40"))  # hang up if nobody ever speaks
 # (a forwarded line counts as answered while it is still ringing: 20 s was too short)
@@ -542,6 +543,12 @@ class CallSession:
             self._drop_spec()
             self.reply_task.cancel()
             self.reply_task = asyncio.create_task(self._reply(None, ""))
+
+    @staticmethod
+    def _voice_text(chunk: str) -> str:
+        """What goes to the voice. With the steady voice (expressive off) no audio tag may reach it:
+        the voice model would act it out, or read it aloud."""
+        return chunk if expressive_mode() else TAG_RX.sub("", chunk)
 
     def _note(self) -> str:
         n = self.checklist.note()
@@ -1138,6 +1145,8 @@ class CallSession:
                         self.playout.enqueue(typing_clip())
                         typing_on = True
                         self._ev("typing")
+            if FILLER_AFTER <= 0:
+                return
             try:
                 await asyncio.wait_for(first_audio.wait(), max(0.05, FILLER_AFTER - max(TYPING_AFTER, 0)))
             except asyncio.TimeoutError:
@@ -1188,7 +1197,7 @@ class CallSession:
                         continue
                     cut = _chunk_point(buf, first=not sent_any)
                     if cut:
-                        await tts.feed(buf[:cut], flush=True)
+                        await tts.feed(self._voice_text(buf[:cut]), flush=True)
                         buf = buf[cut:]
                         sent_any = True
                     break
@@ -1197,8 +1206,10 @@ class CallSession:
                 self.reply_text = self.reply_text.replace(buf, "", 1)
                 buf = ""
             if buf.strip():
-                await tts.feed(buf, flush=True)
+                await tts.feed(self._voice_text(buf), flush=True)
             # The model is done: its tool calls are known before the audio finishes playing.
+            if getattr(res, "unspoken", ""):
+                self._ev("note_unspoken", text=res.unspoken[:300])   # written outside <say>: never voiced
             self._apply_answers(res)
             ending = any(n in ("end_call", "voicemail_detected") for _, n, _ in res.tools)
             if ending:
