@@ -1464,3 +1464,19 @@ def test_free_mode_urgent_sale_note():
     c2 = Checklist({}, core_only=True)
     c2.record({"mortgage_status": "behind", "sale_date": "none set"})
     assert not c2.sale_set() and "hand off NOW" not in c2.note()
+
+
+def test_line_hiss_bed_is_on_and_faint(monkeypatch):
+    """The background bed (line hiss + room tone) runs by default and stays very quiet."""
+    from app.voice_agent import playout as P
+    monkeypatch.delenv("VOICE_AGENT_AMBIENCE_ON", raising=False)
+    monkeypatch.delenv("VOICE_AGENT_AMBIENCE", raising=False)
+    monkeypatch.setattr(P, "_AMBIENCE", None)
+    bed = P.ambience()
+    assert len(bed) > 500                                  # a long loop, not one silent frame
+    levels = [g711.rms_dbfs(f) for f in bed[::25]]
+    assert -52 < sum(levels) / len(levels) < -42
+    monkeypatch.setattr(P, "_AMBIENCE", None)
+    monkeypatch.setenv("VOICE_AGENT_AMBIENCE_ON", "0")
+    assert len(P.ambience()) == 1
+    monkeypatch.setattr(P, "_AMBIENCE", None)

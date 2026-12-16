@@ -28,7 +28,7 @@ from .tts import pcm16k_to_8k
 log = logging.getLogger("voice_agent.playout")
 
 LEAD_FRAMES = 4  # ~80 ms queued at Twilio: small enough for instant barge-in, big enough for jitter
-AMBIENCE_DBFS = float(os.environ.get("VOICE_AGENT_AMBIENCE_DBFS", "-36"))
+AMBIENCE_DBFS = float(os.environ.get("VOICE_AGENT_AMBIENCE_DBFS", "-46"))  # the faint floor of a normal call
 
 
 def _load_ambience() -> list[bytes]:
@@ -58,7 +58,7 @@ def _load_ambience() -> list[bytes]:
         rnd = random.Random(7)
         b = [0.0] * 7
         vals = []
-        for _ in range(8000 * 12):  # 12 s of pink-ish noise (Voss-McCartney approx)
+        for _ in range(8000 * 20):  # 20 s: pink-ish room tone (Voss-McCartney approx) plus a little line hiss
             w = rnd.uniform(-1, 1)
             b[0] = 0.99886 * b[0] + w * 0.0555179
             b[1] = 0.99332 * b[1] + w * 0.0750759
@@ -66,7 +66,7 @@ def _load_ambience() -> list[bytes]:
             b[3] = 0.86650 * b[3] + w * 0.3104856
             b[4] = 0.55000 * b[4] + w * 0.5329522
             b[5] = -0.7616 * b[5] - w * 0.0168980
-            vals.append(sum(b[:6]) + b[6] + w * 0.5362)
+            vals.append(sum(b[:6]) + b[6] + w * 0.5362 + rnd.uniform(-1, 1) * 0.9)   # + white = line hiss
             b[6] = w * 0.115926
         pcm = array.array("h", (int(v * 3000) for v in vals))
     # Crossfade the loop seam (200 ms) so the bed never clicks.
@@ -88,11 +88,12 @@ _AMBIENCE: list[bytes] | None = None
 
 
 def ambience() -> list[bytes]:
-    """Background bed. OFF by default (user decision 2026-12-15): set
-    VOICE_AGENT_AMBIENCE_ON=1 to mix office room tone / VOICE_AGENT_AMBIENCE under Sam."""
+    """Background bed, for the whole call: faint line hiss plus room tone, so the line is never
+    dead silent between Sam's words (user decision 2026-12-17; it was off from 2026-12-15).
+    VOICE_AGENT_AMBIENCE_ON=0 turns it off; VOICE_AGENT_AMBIENCE = a WAV to use instead."""
     global _AMBIENCE
     if _AMBIENCE is None:
-        if os.environ.get("VOICE_AGENT_AMBIENCE_ON", "0").lower() in ("1", "true", "yes"):
+        if os.environ.get("VOICE_AGENT_AMBIENCE_ON", "1").lower() in ("1", "true", "yes"):
             _AMBIENCE = _load_ambience()
         else:
             _AMBIENCE = [bytes([g711.MULAW_SILENCE]) * g711.FRAME_BYTES]
