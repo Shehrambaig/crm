@@ -1366,6 +1366,9 @@ def test_sanity_check_note_is_never_spoken():
     assert S.META_START_RX.search("Sanity check: she owes a hundred")
     assert S.META_START_RX.search('The audio just said "Your call has been forwarded,"')
     assert not S._is_meta("The line cut out for a second, can you say that again?")
+    note = "I'll ask for the next one briefly, since he's impatient and wants Mike."
+    assert S._is_meta(note) and S.META_START_RX.search(note)   # held from the first chunk, then dropped
+    assert not S._is_meta("I'll ask Mike to call you tonight.")
     for ok in ("[neutral] No problem at all, that's fair.", "Just so I have it, was it a couple of offers, or more than that?",
                "She's on title too, got it. Is she okay with selling?", "Got it, so they had the roof checked last year."):
         assert not S.META_START_RX.search(ok) and not S._is_meta(ok), ok

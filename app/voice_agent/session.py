@@ -1310,11 +1310,11 @@ _ABBR = re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Ave|Rd|Jr|Sr|vs|etc)\.$")
 # '"About an hour" is a strange answer, so I'll check…'). Thinking is off, so it lands in the spoken text.
 META_START_RX = re.compile(
     r"^\s*(\[[^\]]*\]\s*)?(?:[\"“]|(?:The|This|That) (?:last |first )?(?:email|seller|caller|answer|reply|script|number|name|words?|sentence|audio|recording|line|transcript|message)\b|(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist|Sanity check|Quick check|Check)\s*:|"
-    r"(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:said|seems?|sounds?|owes?|needs?|wants?|declined|refused|had)\b|Nothing here looks|Note:|Per the script)|"
+    r"(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:said|seems?|sounds?|owes?|needs?|wants?|declined|refused|had)\b|Nothing here looks|Note:|Per the script|I'll (?:ask|check|re-?ask|confirm)\b)|"
     r"\b(?:the script|the seller|so I'll|sounds (?:incomplete|unclear))\b", re.I)
 META_RX = re.compile(
     r"\b(?:the script|the seller|the caller|so I'll|I should (?:ask|check|confirm|re-?ask)|I need to (?:ask|check|confirm)|"
-    r"before I move on|strange answer|sounds (?:incomplete|unclear)|unfinished sentence|give (?:them|him|her) a beat|looks? like an? (?:unfinished|incomplete)|I'll (?:check|ask|re-?ask|confirm) )|"
+    r"before I move on|strange answer|sounds (?:incomplete|unclear)|unfinished sentence|give (?:them|him|her) a beat|looks? like an? (?:unfinished|incomplete)|I'll (?:check|ask|re-?ask|confirm) (?!(?:\w+ ){0,3}to (?:call|reach|give|get|look|ring|phone)))|"
     r"^\W*[\"“][^\"”]+[\"”],? (?:is|was|sounds|seems)\b|"
     r"^\W*(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist|Sanity check|Quick check|Check)\s*:|"
     r"^\W*(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:owes?|needs?|wants?|declined|refused|had)\b|"

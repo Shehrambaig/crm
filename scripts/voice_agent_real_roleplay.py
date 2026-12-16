@@ -208,7 +208,7 @@ Error types (use exactly these):
 - "repetitive_ack": the same acknowledgement ("got it", "gotcha", "okay"...) used again and again
 - "needless_confirmation": asks "is that right?" for something the seller just said clearly, or confirms the same fact twice
 - "spoke_a_note": says reasoning or a note to itself aloud ("Sanity check: ...", "she owes ...")
-- "suggested_answer": offers the seller a number or answer to agree with (e.g. on the 1-10 condition scale)
+- "suggested_answer": offers the seller a number or answer to agree with on the 1-10 condition scale or the asking price (stating the scale's anchors is fine; offering rough ranges for what is OWED after the seller could not give a figure is allowed)
 - "tone_mismatch": the tone tag in [brackets] is wrong for the moment, or empathy is dropped within the same reply
 - "no_empathy": bad news answered with a brisk question
 - "ignored_seller": did not respond to what the seller actually said or asked
