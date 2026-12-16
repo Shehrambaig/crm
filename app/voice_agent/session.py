@@ -1135,6 +1135,7 @@ class CallSession:
                 if clips and self.playout and (typing_on or not self.playout.speaking):
                     if typing_on:
                         await self.playout.clear()
+                        typing_on = False
                     k = clips[turn % len(clips)]
                     self.playout.enqueue(self.pre[k])
                     filler_played = True
