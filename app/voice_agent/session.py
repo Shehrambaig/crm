@@ -1309,7 +1309,7 @@ _ABBR = re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Ave|Rd|Jr|Sr|vs|etc)\.$")
 # The model sometimes opens with a note to itself ("The email sounds incomplete, so the script says…",
 # '"About an hour" is a strange answer, so I'll check…'). Thinking is off, so it lands in the spoken text.
 META_START_RX = re.compile(
-    r"^\s*(\[[^\]]*\]\s*)?(?:[\"“]|(?:The|This|That) (?:last |first )?(?:email|seller|caller|answer|reply|script|number|name|words?|sentence)\b|(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist|Sanity check|Quick check|Check)\s*:|"
+    r"^\s*(\[[^\]]*\]\s*)?(?:[\"“]|(?:The|This|That) (?:last |first )?(?:email|seller|caller|answer|reply|script|number|name|words?|sentence|audio|recording|line|transcript|message)\b|(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist|Sanity check|Quick check|Check)\s*:|"
     r"(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:said|seems?|sounds?|owes?|needs?|wants?|declined|refused|had)\b|Nothing here looks|Note:|Per the script)|"
     r"\b(?:the script|the seller|so I'll|sounds (?:incomplete|unclear))\b", re.I)
 META_RX = re.compile(
@@ -1318,7 +1318,7 @@ META_RX = re.compile(
     r"^\W*[\"“][^\"”]+[\"”],? (?:is|was|sounds|seems)\b|"
     r"^\W*(?:Qualified|Not qualified|Unqualified|Status|Outcome|Decision|Summary|Checklist|Sanity check|Quick check|Check)\s*:|"
     r"^\W*(?:He|She|They)(?:'s|’s| has| have| is| are)? (?:owes?|needs?|wants?|declined|refused|had)\b|"
-    r"^\W*Nothing here looks|\bdeal-?breaker\b|\b(?:fine|okay|ok) to note\b|\bnote and move (?:on|past)\b", re.I)
+    r"^\W*Nothing here looks|^\W*The (?:audio|recording|transcript) (?:just )?(?:said|says|was|is)\b|\bwhich is the sort of\b|\bphone system plays\b|\bdeal-?breaker\b|\b(?:fine|okay|ok) to note\b|\bnote and move (?:on|past)\b", re.I)
 
 
 def _is_meta(sentence: str) -> bool:

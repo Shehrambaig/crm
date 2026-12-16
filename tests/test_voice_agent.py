@@ -1360,9 +1360,12 @@ def test_sanity_check_note_is_never_spoken():
     """Call 9: Sam said "Sanity check: she owes a hundred and thirty thousand…" aloud."""
     for line in ("Sanity check: she owes a hundred and thirty thousand, needs two hundred, and has had a few offers.",
                  "Nothing here looks like a dealbreaker.",
-                 "She's declined the other-offers amount, which is fine to note and move past."):
+                 "She's declined the other-offers amount, which is fine to note and move past.",
+                 'The audio just said "Your call has been forwarded," which is the sort of line a phone system plays.'):
         assert S._is_meta(line), line
     assert S.META_START_RX.search("Sanity check: she owes a hundred")
+    assert S.META_START_RX.search('The audio just said "Your call has been forwarded,"')
+    assert not S._is_meta("The line cut out for a second, can you say that again?")
     for ok in ("[neutral] No problem at all, that's fair.", "Just so I have it, was it a couple of offers, or more than that?",
                "She's on title too, got it. Is she okay with selling?", "Got it, so they had the roof checked last year."):
         assert not S.META_START_RX.search(ok) and not S._is_meta(ok), ok
