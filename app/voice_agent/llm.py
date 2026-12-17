@@ -227,9 +227,12 @@ class Brain:
 
     def __init__(self, lead: dict, *, model: str = MODEL):
         s = get_settings()
-        if not s.anthropic_api_key:
+        # Sam's own key first (so other projects on the shared key cannot use up his rate limit),
+        # the shared one as a fallback.
+        key = (os.environ.get("anthropic_voice") or "").strip() or s.anthropic_api_key
+        if not key:
             raise RuntimeError("ANTHROPIC_API_KEY is not set")
-        self.client = AsyncAnthropic(api_key=s.anthropic_api_key, max_retries=1, timeout=15.0)
+        self.client = AsyncAnthropic(api_key=key, max_retries=1, timeout=15.0)
         self.model = model
         self.system = build_system(lead)
         self.messages: list[dict] = []

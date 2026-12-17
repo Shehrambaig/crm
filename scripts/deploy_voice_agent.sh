@@ -23,7 +23,7 @@ rsync -az -e "$SSH" --delete --exclude='__pycache__/' --exclude='*.pyc' \
   "$DIR/app/voice_agent/" "$HOST:/home/ubuntu/crm/app/voice_agent/"
 
 echo "==> syncing voice-agent env (values never printed)"
-grep -E '^(ELEVENLABS_API_KEY|VOICE_AGENT_[A-Z_]+)=' "$DIR/.env" | $SSH "$HOST" '
+grep -E '^(ELEVENLABS_API_KEY|anthropic_voice|VOICE_AGENT_[A-Z_]+)=' "$DIR/.env" | $SSH "$HOST" '
   umask 077
   cd /home/ubuntu/crm
   cp .env ".env.bak.voice.$(date +%s)"
