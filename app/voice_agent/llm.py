@@ -23,7 +23,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncIterator
 
-from anthropic import AsyncAnthropic
+import contextvars
+import importlib.util
+
+import httpx
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 
 from app.config import get_settings
 
@@ -37,6 +41,60 @@ NEPQ_PATH = Path(__file__).resolve().parents[1] / "nepq_handbook.md"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Thinking is off (between_tools); effort mostly sets how terse Sam is. Tune on real calls.
 EFFORT = os.environ.get("VOICE_AGENT_EFFORT", "medium")
+
+# --- one connection to Claude for the whole process -------------------------------------
+# A new client per call meant the first reply of every call opened a brand-new connection
+# (and a cancelled draft on HTTP/1.1 closes its connection, so the reply that was kept
+# opened another). The server drops about 6% of first connection packets, each costing
+# 1 s or 3 s. One long-lived HTTP/2 connection removes both: a cancel only resets a stream.
+_TRACE: contextvars.ContextVar = contextvars.ContextVar("voice_claude_trace", default=None)
+_CLIENT: tuple | None = None           # (event loop, key, client)
+KEEPWARM_SECS = float(os.environ.get("VOICE_AGENT_CLAUDE_KEEPWARM", "12"))   # 0 = off
+
+
+async def _on_request(request: httpx.Request) -> None:
+    sink = _TRACE.get()
+    if sink is None:
+        return
+    t0 = time.perf_counter()
+    sink["attempts"] = sink.get("attempts", 0) + 1
+
+    async def trace(name: str, info: dict) -> None:
+        ms = round((time.perf_counter() - t0) * 1000)
+        if name == "connection.connect_tcp.started":
+            sink["new_conn"] = True
+        elif name == "connection.connect_tcp.complete":
+            sink["connect_ms"] = ms
+        elif name == "connection.start_tls.complete":
+            sink["tls_ms"] = ms
+        elif name.endswith("send_request_headers.started"):
+            sink["sent_ms"] = ms
+            sink["http"] = "2" if name.startswith("http2") else "1.1"
+        elif name.endswith("receive_response_headers.complete"):
+            sink["headers_ms"] = ms
+
+    request.extensions["trace"] = trace
+
+
+def shared_client(key: str) -> AsyncAnthropic:
+    """The process-wide Claude client (one per event loop and key)."""
+    global _CLIENT
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:      # built outside a running loop (tests, scripts)
+        loop = None
+    if _CLIENT and _CLIENT[0] is loop and _CLIENT[1] == key:
+        return _CLIENT[2]
+    http = DefaultAsyncHttpxClient(
+        http2=bool(importlib.util.find_spec("h2")),
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=120),
+        event_hooks={"request": [_on_request]},
+    )
+    client = AsyncAnthropic(api_key=key, max_retries=2, http_client=http,
+                            timeout=httpx.Timeout(15.0, connect=2.0))
+    _CLIENT = (loop, key, client)
+    return client
+
 
 TOOLS = [
     {
@@ -220,6 +278,9 @@ class TurnResult:
     cache_read: int = 0
     cache_write: int = 0
     stop_reason: str | None = None
+    net: dict = field(default_factory=dict)   # connection timing of this request (see _on_request)
+    request_id: str | None = None
+    model: str | None = None
 
 
 class Brain:
@@ -232,7 +293,7 @@ class Brain:
         key = (os.environ.get("anthropic_voice") or "").strip() or s.anthropic_api_key
         if not key:
             raise RuntimeError("ANTHROPIC_API_KEY is not set")
-        self.client = AsyncAnthropic(api_key=key, max_retries=1, timeout=15.0)
+        self.client = shared_client(key)
         self.model = model
         self.system = build_system(lead)
         self.messages: list[dict] = []
@@ -249,6 +310,20 @@ class Brain:
             betas=[FALLBACK_BETA],
             fallbacks="default",
         )
+
+    async def keep_warm(self) -> None:
+        """Keep the connection to Claude open for the whole call with a free request every
+        few seconds, so no reply ever has to open one. Cancel it when the call ends."""
+        if KEEPWARM_SECS <= 0:
+            return
+        while True:
+            try:
+                await self.client.models.list(limit=1)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.info("claude keep-warm failed: %s", e)
+            await asyncio.sleep(KEEPWARM_SECS)
 
     async def prewarm(self) -> None:
         """Write the prompt cache while the phone is ringing (max_tokens=0: no output billed)."""
@@ -305,7 +380,12 @@ class Brain:
             msgs.append({"role": "system", "content": state_note})
         t0 = time.perf_counter()
         gate = SayGate()
+        _TRACE.set(result.net)
         async with self.client.beta.messages.stream(**self._params(msgs, 600)) as stream:
+            result.net["stream_open_ms"] = round((time.perf_counter() - t0) * 1000)
+            resp = getattr(stream, "response", None)
+            if resp is not None:
+                result.request_id = resp.headers.get("request-id")
             async for ev in stream:
                 if getattr(ev, "type", "") == "content_block_delta" and ev.delta.type == "text_delta" and ev.delta.text:
                     if result.first_token_ms is None:
@@ -327,6 +407,7 @@ class Brain:
         u = final.usage
         result.cache_read = getattr(u, "cache_read_input_tokens", 0) or 0
         result.cache_write = getattr(u, "cache_creation_input_tokens", 0) or 0
+        result.model = getattr(final, "model", None)
         if final.stop_reason in ("refusal", "max_tokens"):
             log.warning("reply stopped with %s: tools not run", final.stop_reason)
             return  # never run a declined or truncated turn's tools

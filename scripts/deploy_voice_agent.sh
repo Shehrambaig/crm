@@ -44,6 +44,8 @@ $SSH "$HOST" '
   ./.venv/bin/python -c "import websockets, dotenv; assert int(websockets.__version__.split(\".\")[0]) >= 13" 2>/dev/null \
     || ./.venv/bin/pip install -q "websockets>=13" "python-dotenv>=1.0"
   ./.venv/bin/python -c "import websockets; print(\"  websockets\", websockets.__version__)"
+  # HTTP/2 for the Claude connection (a cancelled draft then keeps the connection open); optional
+  ./.venv/bin/python -c "import h2" 2>/dev/null || ./.venv/bin/pip install -q "h2>=4,<5" || echo "  WARNING: h2 not installed - Claude stays on HTTP/1.1"
   # local listening models (voice detector + end-of-turn judge): optional, the agent runs without them
   ./.venv/bin/python -c "import onnxruntime, numpy" 2>/dev/null || ./.venv/bin/pip install -q onnxruntime numpy || echo "  WARNING: onnxruntime/numpy not installed - listening models off"
   ./.venv/bin/python - <<"PY" || echo "  WARNING: listening models failed to load - the agent falls back to its old rules"

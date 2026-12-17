@@ -343,6 +343,7 @@ class CallSession:
             if judge.enabled():
                 await judge.ask("", "Hello?", {"finished": judge.Q_FINISHED})
 
+        self._warm_task = asyncio.create_task(self.brain.keep_warm())
         await asyncio.gather(self.brain.prewarm(), warm_judge(), *(one(k, t) for k, t in lines.items()))
 
     # ------------------------------------------------------------- media socket
@@ -1303,7 +1304,8 @@ class CallSession:
                 return
             raise RuntimeError("empty reply twice")
         self._ev("sam", text=self.reply_text, first_token_ms=res.first_token_ms,
-                 cache_read=res.cache_read, tools=tool_names, filler=filler_played)
+                 cache_read=res.cache_read, cache_write=res.cache_write, tools=tool_names, filler=filler_played,
+                 net=res.net, request_id=res.request_id, model=res.model)
         self.brain.add_assistant(self.reply_text, res.tools)
         said = re.sub(r"\[[^\]]*\]", "", self.reply_text)
         m_ack = ACK_RX.match(said)
@@ -1359,6 +1361,8 @@ class CallSession:
         self.ended.set()
         self._ev("end", why=why, gated_ms=self.gated_frames * 20)
         self._drop_spec()
+        if getattr(self, "_warm_task", None):
+            self._warm_task.cancel()
         if self._st_task and not self._st_task.done():
             self._st_task.cancel()
         cur = asyncio.current_task()
