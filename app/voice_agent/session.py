@@ -67,7 +67,7 @@ CONTINUATION_HOLD = 2.20 * _E    # trailing "and/so/like/I" or a comma: a senten
 HARD_CAP = 2.50 * _E             # never wait longer than this once speech stops
 BARGE_IGNORE_START = 0.30      # ignore the first 300 ms of each Sam reply (echo/clicks)
 BARGE_LONG_WORD_MS = 600       # 1 non-backchannel word counts if speech ran this long
-FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "0"))  # the "Mm…" hum after a long wait; 0 = off (user, 2026-12-18: no non-verbal sounds)
+FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "2.0"))  # a short spoken holding phrase over the keyboard sound when a reply is this slow; 0 = off (user, 2026-12-18: fill the wait while Claude is slow)
 TAG_RX = re.compile(r"\[[^\]\n]{1,40}\]\s*")   # square-bracket audio tags
 HELLO_AFTER = 3.0              # "Hello?" into silence after pickup
 RING_GAP_MAX = 4.6             # the ringing tone is 2 s on / 4 s off: quieter than this long means it stopped
@@ -171,7 +171,9 @@ def _asked_yes_no(sam_text: str) -> bool:
         w.pop(0)
     return bool(w) and w[0] in _AUX
 
-FILLERS = ["Mm…"]  # the hosted Sam's single neutral filler, at most one per reply
+# Holding phrases, at most one per reply, spoken over the keyboard sound. They commit Sam to nothing.
+FILLERS = ["Okaaay…", "Alright, let me note that…", "Mm, one sec…"]   # after a statement
+FILLERS_Q = ["Yeah, so…", "Sure, so…"]                                # after the seller asked something
 
 
 def _words(t: str) -> list[str]:
@@ -324,6 +326,8 @@ class CallSession:
                  f"{'for ' + name + ' ' if name else ''}about the house{' on ' + street if street else ''}."}
         for i, f in enumerate(FILLERS):
             lines[f"filler{i}"] = f
+        for i, f in enumerate(FILLERS_Q):
+            lines[f"fillerq{i}"] = f
         if name:
             lines["name"] = f"{name}…"
         self.tts.warm()
@@ -1040,6 +1044,7 @@ class CallSession:
         self.floor_start = 0.0
         self.nudges = 0
         self._unanswered_at = 0.0
+        self._last_seller_text = text
         self._ack_only = False
         self.checklist.turn_done()
         user = text
@@ -1190,15 +1195,23 @@ class CallSession:
             try:
                 await asyncio.wait_for(first_audio.wait(), max(0.05, FILLER_AFTER - max(TYPING_AFTER, 0)))
             except asyncio.TimeoutError:
-                clips = [k for k in self.pre if k.startswith("filler")]
-                if clips and self.playout and (typing_on or not self.playout.speaking):
+                asked = getattr(self, "_last_seller_text", "").rstrip().endswith("?")
+                clips = sorted(k for k in self.pre if k.startswith("fillerq" if asked else "filler") and (asked or not k.startswith("fillerq")))
+                tone = getattr(self, "_tone", None)
+                easing = bool(tone and tone.steps)   # bad or good news just landed: no breezy "Okaaay"
+                if clips and not easing and self.playout and (typing_on or not self.playout.speaking):
                     if typing_on:
                         await self.playout.clear()
                         typing_on = False
                     k = clips[turn % len(clips)]
-                    self.playout.enqueue(self.pre[k])
+                    clip = self.pre[k]
+                    bed = typing_clip() * (len(clip) // len(typing_clip()) + 1)
+                    self.playout.enqueue(g711.mix_ulaw(clip, bed[:len(clip)]))   # the phrase, with typing under it
                     filler_played = True
                     self._ev("filler", clip=k)
+                elif self.playout and not self.playout.speaking and not first_audio.is_set():
+                    self.playout.enqueue(typing_clip())    # keep typing instead
+                    typing_on = True
 
         audio_task = asyncio.create_task(pump_audio())
         filler_task = asyncio.create_task(filler_timer())

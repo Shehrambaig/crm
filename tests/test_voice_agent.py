@@ -1423,12 +1423,12 @@ def test_bare_answers_are_counted():
         assert not all(w.strip("-.…,'") in S.BARE_ANSWER for w in ws), (real, ws)
 
 
-def test_typing_clip_is_quiet_and_short():
+def test_typing_clip_is_audible_and_short():
     from app.voice_agent import playout, g711
     c = playout.typing_clip()
     assert 8000 <= len(c) <= 16000
     loud = max(g711.rms_dbfs(c[i:i + 160]) for i in range(0, len(c) - 160, 160))
-    assert -45 < loud < -25      # well under Sam's voice
+    assert -34 < loud < -12      # clearly audible on a phone line, still under Sam's voice
 
 
 def test_company_name():

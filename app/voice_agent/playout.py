@@ -113,8 +113,12 @@ MAX_REC_BYTES = 8000 * 60 * 35   # 35 minutes of mu-law
 _TYPING: bytes | None = None
 
 
+# Loudness of the keyboard sound (1.0 was the first version: only audible if you listened for it).
+TYPING_GAIN = float(os.environ.get("VOICE_AGENT_TYPING_GAIN", "4.0"))
+
+
 def typing_clip(seconds: float = 1.6) -> bytes:
-    """A quiet burst of keyboard typing (synthesised: short decaying noise clicks), mu-law 8 kHz.
+    """A burst of keyboard typing (synthesised: short decaying noise clicks), mu-law 8 kHz.
     Played while a reply is slow, so the seller hears a rep typing instead of dead air."""
     global _TYPING
     if _TYPING is None:
@@ -123,10 +127,10 @@ def typing_clip(seconds: float = 1.6) -> bytes:
         pcm = array.array("h", [0] * n)
         t = int(8000 * 0.05)
         while t < n - 200:
-            amp = rnd.uniform(1800, 3500)
-            length = rnd.randint(40, 80)             # 5-10 ms click
+            amp = rnd.uniform(1800, 3500) * TYPING_GAIN
+            length = rnd.randint(60, 120)            # 7-15 ms key press: long enough to survive a phone line
             for i in range(length):
-                pcm[t + i] = int(amp * math.exp(-i / (length / 4)) * rnd.uniform(-1, 1))
+                pcm[t + i] = max(-32000, min(32000, int(amp * math.exp(-i / (length / 4)) * rnd.uniform(-1, 1))))
             t += int(8000 * rnd.choice((0.09, 0.11, 0.13, 0.16, 0.2, 0.28)))
         _TYPING = g711.pcm_to_ulaw(pcm)
     return _TYPING
