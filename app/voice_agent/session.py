@@ -37,6 +37,7 @@ from . import ears, g711, judge
 from .checklist import Checklist
 from .llm import Brain, TurnResult, expressive_mode, free_mode, judge_monologue
 from .tone import ToneLadder, split_lead_tag, tag_sentences
+from .ringback import RingDetector
 from .playout import typing_clip
 from .playout import AudioConverter, Playout
 from .stt import ScribeStream
@@ -69,6 +70,7 @@ BARGE_LONG_WORD_MS = 600       # 1 non-backchannel word counts if speech ran thi
 FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "0"))  # the "Mm…" hum after a long wait; 0 = off (user, 2026-12-18: no non-verbal sounds)
 TAG_RX = re.compile(r"\[[^\]\n]{1,40}\]\s*")   # square-bracket audio tags
 HELLO_AFTER = 3.0              # "Hello?" into silence after pickup
+RING_GAP_MAX = 4.6             # the ringing tone is 2 s on / 4 s off: quieter than this long means it stopped
 NO_ANSWER_GIVEUP = float(os.environ.get("VOICE_AGENT_NO_ANSWER_SECS", "40"))  # hang up if nobody ever speaks
 # (a forwarded line counts as answered while it is still ringing: 20 s was too short)
 # Echo note (calls 1-3, browser softphone on speakers): Sam's voice came back ~440 ms late at about the
@@ -227,6 +229,8 @@ class CallSession:
         self.vad_speech = False
         self.connected_at = 0.0
         self.hellos = 0
+        self.ring = RingDetector()   # the carrier may "answer" and keep ringing inside the call audio
+        self.ring_last = 0.0         # when the ringing tone was last heard (0 = never)
         # reply state
         self.reply_task: asyncio.Task | None = None
         self.reply_turn = 0
@@ -383,6 +387,10 @@ class CallSession:
         if not self.playout or not self.stt:
             return
         data = self.playout.add_inbound(payload, ts)
+        if self.phase == "waiting_hello" and self.ring.feed(data):
+            if not self.ring_last:
+                self._ev("ringing")   # answered by the network, but the person's phone is still ringing
+            self.ring_last = time.monotonic()
         self._vad(data)
         await self.stt.send_audio(self._gate(data))
 
@@ -880,7 +888,10 @@ class CallSession:
             self.brain.add_assistant(self.opener_text)
             self.last_sam_text = self.opener_text
             return
-        idle = now - self.connected_at
+        # Still ringing inside the call audio: nobody is there to hear "Hello?". Count the quiet from
+        # the point the ringing is known to have stopped (one full gap after the last tone).
+        base = self.connected_at if not self.ring_last else max(self.connected_at, self.ring_last + RING_GAP_MAX - HELLO_AFTER)
+        idle = now - base
         if not text and not busy and silence >= 1.0:  # (a pickup click must not disable this)
             if idle >= HELLO_AFTER * (self.hellos + 1) and self.hellos < 2:
                 self.hellos += 1

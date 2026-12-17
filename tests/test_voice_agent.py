@@ -1644,3 +1644,26 @@ def test_streamed_reply_hold_gives_up_after_the_wait_limit():
         assert len(p.voice) == 0
         await p.stop()
     asyncio.run(run())
+
+
+def _tone(freqs, secs, amp=4000):
+    import math
+    from app.voice_agent import g711
+    n = int(8000 * secs)
+    return g711.pcm_to_ulaw([int(sum(amp * math.sin(2 * math.pi * f * i / 8000) for f in freqs)) for i in range(n)])
+
+
+def test_ringback_tone_is_recognised_and_speech_like_sound_is_not():
+    import random
+    from app.voice_agent import g711
+    from app.voice_agent.ringback import RingDetector
+    ring = _tone((440, 480), 1.0)
+    d = RingDetector()
+    assert any(d.feed(ring[i:i + 160]) for i in range(0, len(ring), 160))
+    rnd = random.Random(1)
+    noise = g711.pcm_to_ulaw([int(rnd.gauss(0, 3000)) for _ in range(8000)])
+    voicey = _tone((130, 260, 390, 700, 1200), 1.0)       # a pitched voice-like sound
+    busy = _tone((480, 620), 1.0)                         # busy tone is not ringing
+    for clip in (noise, voicey, busy, bytes([0xFF]) * 8000):
+        d = RingDetector()
+        assert not any(d.feed(clip[i:i + 160]) for i in range(0, len(clip), 160))
