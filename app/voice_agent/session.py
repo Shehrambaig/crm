@@ -83,6 +83,23 @@ RANT_CHECK_SECS = float(os.environ.get("VOICE_AGENT_RANT_CHECK_SECS", "30"))  # 
 RANT_FIRST_SECS = float(os.environ.get("VOICE_AGENT_RANT_FIRST_SECS", "18"))  # first look: Oscar wants 15-20 s on the 1-10 question and on condition talk
 TYPING_AFTER = float(os.environ.get("VOICE_AGENT_TYPING_AFTER", "1.2"))  # soft keyboard sound when a reply is this slow (0 = off)
 SHORT_STREAK = 4               # this many bare yeah/no answers in a row -> Sam calls it out (Oscar, call 9)
+# The opener ends in a yes/no question, and the first reply of a call is the slow one on Claude's
+# side (2.8 s on call 17, on an open connection). So that reply is written while the opener
+# plays, for a plain "Yeah.", and used if the seller's answer is a plain yes. 0 = off.
+PRE_DRAFT = os.environ.get("VOICE_AGENT_PRE_DRAFT", "1") != "0"
+PRE_DRAFT_TEXT = "Yeah."
+AFFIRM_RX = re.compile(
+    r"^(?:(?:uh|um|oh|ah|mm|hm|well) )*"
+    r"(?:yeah|yes|yep|yup|ya|correct|right|sure|mhm|mm hmm|mmhmm|uh huh|"
+    r"that'?s (?:right|correct|me)|that is (?:right|correct)|i did|i do|speaking)"
+    r"(?: (?:yeah|yes|yep|correct|right|sir|ma'?am|i did|that'?s (?:right|correct)|it is|i am))*$")
+
+
+def is_plain_yes(text: str) -> bool:
+    t = re.sub(r"[^a-z' ]+", " ", (text or "").lower())
+    return bool(AFFIRM_RX.match(" ".join(t.split())))
+
+
 BARE_ANSWER = {"yeah", "yes", "yep", "yup", "no", "nope", "nah", "mhm", "mm", "mmhmm", "uh", "huh", "okay", "ok", "sure", "right", "fine", "correct", "sir", "maam", "i", "guess", "so", "hm", "hmm", "mm-hmm", "mm-hm", "mhmm", "uh-huh", "yessir"}
 ACK_RX = re.compile(r"^\W*(got it|gotcha|okay|ok|alright|all right|right|perfect|great|cool|understood|sure|thanks|thank you|makes sense|i hear you|no problem|no worries|mm-?hm+|hmm+|yeah|good to hear)\b", re.I)
 RANT_RECHECK_SECS = 10.0       # if the check said "let them talk", look again this often
@@ -241,6 +258,7 @@ class CallSession:
         self.reply_started = 0.0
         self.last_sam_text = ""
         self.spec: dict | None = None   # speculative draft {key, task, queue, result}
+        self.pre_draft: dict | None = None   # the first reply, written while the opener plays
         self.cutins = 0
         self.badline_uses = 0
         self.barge_hold_until = 0.0
@@ -754,7 +772,8 @@ class CallSession:
         spelling = ("email" in self.last_sam_text.lower() and "@" not in text
                     and not re.search(r"\bat\b", text, re.I) and bool(SPELLING_RX.search(text)))
         trailing = last in CONT_WORDS or text.rstrip().endswith((",", "-", "…")) or spelling
-        if silence >= SPEC_START_SILENCE and p >= SPEC_START_P and not trailing and not self.spec:
+        pre_fits = bool(self.pre_draft) and is_plain_yes(text)   # the first reply is already written
+        if silence >= SPEC_START_SILENCE and p >= SPEC_START_P and not trailing and not self.spec and not pre_fits:
             self._start_spec(text)
         # End-of-turn decision.
         need = COMMIT_HIGH[1] if p >= COMMIT_HIGH[0] else COMMIT_MID[1] if p >= COMMIT_MID[0] else COMMIT_LOW
@@ -892,6 +911,8 @@ class CallSession:
             await self._play_fixed("opener")
             self.brain.add_assistant(self.opener_text)
             self.last_sam_text = self.opener_text
+            if PRE_DRAFT:
+                self._start_spec(PRE_DRAFT_TEXT, pre=True)
             return
         # Still ringing inside the call audio: nobody is there to hear "Hello?". Count the quiet from
         # the point the ringing is known to have stopped (one full gap after the last tone).
@@ -1013,7 +1034,7 @@ class CallSession:
         return h.rsplit(" ", 1)[0] if heard_chars < len(self.reply_text) and " " in h else h
 
     # ------------------------------------------------------------- speculation
-    def _start_spec(self, text: str) -> None:
+    def _start_spec(self, text: str, pre: bool = False) -> None:
         q: asyncio.Queue = asyncio.Queue()
         res = TurnResult()
         note = self._note()
@@ -1030,13 +1051,23 @@ class CallSession:
             finally:
                 q.put_nowait(None)
 
-        self.spec = {"key": _norm(text), "task": asyncio.create_task(run()), "q": q, "res": res, "note": note}
+        d = {"key": _norm(text), "task": asyncio.create_task(run()), "q": q, "res": res, "note": note}
+        if pre:
+            self.pre_draft = d
+            self._ev("pre_draft_start", text=text)
+            return
+        self.spec = d
         self._ev("spec_start", text=text)
 
     def _drop_spec(self) -> None:
         if self.spec:
             self.spec["task"].cancel()
             self.spec = None
+
+    def _drop_pre_draft(self) -> None:
+        if self.pre_draft:
+            self.pre_draft["task"].cancel()
+            self.pre_draft = None
 
     # --------------------------------------------------------------- the reply
     async def _end_turn(self, text: str, *, cutin: bool = False, floor: float = 0.0) -> None:
@@ -1092,10 +1123,18 @@ class CallSession:
         self._ev("seller", text=text, cutin=cutin)
         self._last_seller_words = _words(text)
         spec = self.spec if self.spec and self.spec["key"] == _norm(text) and not note_extra else None
+        pre = self.pre_draft
+        self.pre_draft = None        # only ever for the first answer after the opener
+        used_pre = False
+        if pre and not spec and not note_extra and not cutin and is_plain_yes(text) and pre["res"].stop_reason != "error":
+            self._drop_spec()
+            spec, used_pre = pre, True
+        elif pre:
+            pre["task"].cancel()
         if not spec:
             self._drop_spec()
         self.spec = None
-        self._ev("draft", used=bool(spec))
+        self._ev("draft", used=bool(spec), **({"pre": True} if used_pre else {}))
         self.brain.add_user(user)
         self.reply_task = asyncio.create_task(self._reply(spec, note_extra))
 
@@ -1361,6 +1400,7 @@ class CallSession:
         self.ended.set()
         self._ev("end", why=why, gated_ms=self.gated_frames * 20)
         self._drop_spec()
+        self._drop_pre_draft()
         if getattr(self, "_warm_task", None):
             self._warm_task.cancel()
         if self._st_task and not self._st_task.done():

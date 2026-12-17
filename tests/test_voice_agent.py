@@ -1667,3 +1667,11 @@ def test_ringback_tone_is_recognised_and_speech_like_sound_is_not():
     for clip in (noise, voicey, busy, bytes([0xFF]) * 8000):
         d = RingDetector()
         assert not any(d.feed(clip[i:i + 160]) for i in range(0, len(clip), 160))
+
+
+def test_plain_yes_matcher():
+    from app.voice_agent.session import is_plain_yes
+    for t in ("Correct.", "Yeah.", "Yes.", "Uh, yeah.", "Yes, that's right.", "That's correct.", "Yep, yep.", "Mm-hmm.", "Yes sir.", "Yeah, I did."):
+        assert is_plain_yes(t), t
+    for t in ("Who is this?", "Yeah, who's calling?", "No.", "Yes but I already sold it.", "Correct, what offer?", "", "Hello?", "Right now is not a good time."):
+        assert not is_plain_yes(t), t
