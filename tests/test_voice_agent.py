@@ -1540,3 +1540,42 @@ def test_history_keeps_the_say_format(monkeypatch):
     b.add_assistant("Hey Linda, it's just Sam.")
     assert b.messages[-1]["content"][0]["text"] == "<say>Hey Linda, it's just Sam.</say>"
     assert "<say>" in llm.build_system({})[0]["text"] and "NO SOUNDS" in llm.build_system({})[0]["text"]
+
+
+def test_tone_ladder_eases_bad_and_good_news_back_to_normal():
+    from app.voice_agent.tone import ToneLadder, split_lead_tag
+    assert split_lead_tag("[Concerned] Oh no.") == ("concerned", "Oh no.")
+    assert split_lead_tag("Okay.") == (None, "Okay.")
+    t = ToneLadder()
+    assert [t.next(x) for x in ("concerned", None, None, None)] == ["concerned", "concerned", "calm", None]
+    t = ToneLadder()
+    assert [t.next(x) for x in ("cheerful", None, None)] == ["cheerful", "warm", None]
+    t = ToneLadder()   # a bright tag chosen too soon is replaced by the next step, not voiced
+    assert [t.next(x) for x in ("empathetic", "casual", "curious", "casual")] == ["empathetic", "empathetic", "calm", "casual"]
+    t = ToneLadder()   # pushback ends the easing at once
+    assert [t.next(x) for x in ("concerned", "matter-of-fact", None)] == ["concerned", "matter-of-fact", None]
+    t = ToneLadder()   # new bad news restarts it
+    assert [t.next(x) for x in ("concerned", None, "empathetic", None, None, None)] == ["concerned", "concerned", "empathetic", "empathetic", "calm", None]
+
+
+def test_voice_out_applies_the_ladder_only_in_expressive_mode(monkeypatch):
+    from app.voice_agent.session import CallSession
+    s = CallSession.__new__(CallSession); s._ev = lambda *a, **k: None
+    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "0")
+    assert s._voice_out("[concerned] Oh no.", first=True) == "Oh no."
+    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "1")
+    assert s._voice_out("[concerned] Oh no.", first=True) == "[concerned] Oh no."
+    assert s._voice_out(" How long ago?", first=False) == " How long ago?"
+    assert s._voice_out("Okay. And the roof?", first=True) == "[concerned] Okay. And the roof?"
+    assert s._voice_out("[casual] Got it.", first=True) == "[calm] Got it."
+    assert s._voice_out("Got it.", first=True) == "Got it."
+
+
+def test_tone_is_a_per_call_switch(monkeypatch):
+    from app.voice_agent import llm
+    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "0")
+    assert not llm.expressive_mode({}) and llm.expressive_mode({"tone": "on"})
+    assert "MOODS EASE OUT" in llm.build_system({"tone": "on"})[0]["text"]
+    assert "MOODS EASE OUT" not in llm.build_system({})[0]["text"]
+    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "1")
+    assert not llm.expressive_mode({"tone": "off"})

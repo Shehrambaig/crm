@@ -116,6 +116,7 @@ class TestCallIn(BaseModel):
     marketing_offer: str = ""
     propstream_owed: str = ""
     hbs_name: str = "Mike"
+    tone: str = ""   # "on" = tone tags with the eased step-down; blank/"off" = steady voice
     voice: str = ""  # "bland" = Bland's voice on our Sam; blank = ElevenLabs (Nick)
     mode: str = ""   # "free" = goal-led; blank/"script" = the script in order; "realtime" / "realtime-script" = speech-to-speech model
 

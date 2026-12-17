@@ -36,6 +36,7 @@ from collections import deque
 from . import ears, g711, judge
 from .checklist import Checklist
 from .llm import Brain, TurnResult, expressive_mode, free_mode, judge_monologue
+from .tone import ToneLadder, split_lead_tag
 from .playout import typing_clip
 from .playout import AudioConverter, Playout
 from .stt import ScribeStream
@@ -192,6 +193,7 @@ class CallSession:
         self.lead = lead
         self.brain = Brain(lead.vars)
         self.free = free_mode(lead.vars)
+        self.expressive = expressive_mode(lead.vars)   # tone tags + eased step-down, per call
         self.checklist = Checklist(lead.vars, core_only=self.free)
         self.judge_model = judge_model or os.environ.get("VOICE_AGENT_RANT_MODEL", "claude-haiku-5-5")
         self._judge_task: asyncio.Task | None = None
@@ -311,7 +313,7 @@ class CallSession:
         opener += (f"I noticed you reached out about possibly selling the place on {street}, right..?"
                    if street else "I noticed you reached out about possibly selling your place, right..?")
         self.opener_text = opener
-        if expressive_mode():  # the tag shapes the pre-rendered audio; history keeps the plain words
+        if self.expressive:  # the tag shapes the pre-rendered audio; history keeps the plain words
             opener = "[warm] " + opener
         lines = {"opener": opener, "hello": "Hello?", "recover": RECOVER_TEXT, "screening": "Hi, it's Sam with Auction-Proof, calling "
                  f"{'for ' + name + ' ' if name else ''}about the house{' on ' + street if street else ''}."}
@@ -550,6 +552,22 @@ class CallSession:
         """What goes to the voice. With the steady voice (expressive off) no audio tag may reach it:
         the voice model would act it out, or read it aloud."""
         return chunk if expressive_mode() else TAG_RX.sub("", chunk)
+
+    def _voice_out(self, chunk: str, first: bool) -> str:
+        """The text for the voice. On a reply's first chunk (expressive on) the tone ladder picks the
+        tag: Sam's own, a held one, or a milder bridge on the way back to normal."""
+        on = getattr(self, "expressive", None)
+        if not (expressive_mode() if on is None else on):
+            return TAG_RX.sub("", chunk)
+        if not first:
+            return chunk
+        chosen, rest = split_lead_tag(chunk)
+        if not hasattr(self, "_tone"):
+            self._tone = ToneLadder()
+        voiced = self._tone.next(chosen)
+        if voiced != chosen:
+            self._ev("tone_eased", chosen=chosen, voiced=voiced)
+        return f"[{voiced}] {rest}" if voiced else rest
 
     def _note(self) -> str:
         n = self.checklist.note()
@@ -1198,7 +1216,7 @@ class CallSession:
                         continue
                     cut = _chunk_point(buf, first=not sent_any)
                     if cut:
-                        await tts.feed(self._voice_text(buf[:cut]), flush=True)
+                        await tts.feed(self._voice_out(buf[:cut], first=not sent_any), flush=True)
                         buf = buf[cut:]
                         sent_any = True
                     break
@@ -1207,7 +1225,7 @@ class CallSession:
                 self.reply_text = self.reply_text.replace(buf, "", 1)
                 buf = ""
             if buf.strip():
-                await tts.feed(self._voice_text(buf), flush=True)
+                await tts.feed(self._voice_out(buf, first=not sent_any), flush=True)
             # The model is done: its tool calls are known before the audio finishes playing.
             if getattr(res, "unspoken", ""):
                 self._ev("note_unspoken", text=res.unspoken[:300])   # written outside <say>: never voiced

@@ -125,9 +125,15 @@ def free_mode(lead: dict | None = None) -> bool:
     return m == "free"
 
 
-def expressive_mode() -> bool:
-    """Audio-tag tone shifts, like the hosted "expressive" Sam. OFF unless VOICE_AGENT_EXPRESSIVE=1
-    (user, 2026-12-18: the sudden tone changes and breath sounds on call 10 were off-putting)."""
+def expressive_mode(lead: dict | None = None) -> bool:
+    """Tone tags with the eased step-down (tone.py). Per call (lead "tone": "on" / "off"), else
+    VOICE_AGENT_EXPRESSIVE. Default OFF: the steady voice (user, 2026-12-18: the sudden tone
+    changes and breath sounds on call 10 were off-putting)."""
+    t = str((lead or {}).get("tone") or "").strip().lower()
+    if t in ("on", "1", "true", "yes", "expressive"):
+        return True
+    if t in ("off", "0", "false", "no", "steady"):
+        return False
     return os.environ.get("VOICE_AGENT_EXPRESSIVE", "0").strip().lower() not in ("0", "false", "no")
 
 
@@ -139,7 +145,7 @@ def build_system(lead: dict) -> list[dict]:
     procedures = (PROMPT_DIR / "procedures.md").read_text()
     script = (PROMPT_DIR / "fus_script_v5_3.md").read_text()
     nepq = _nepq_knowledge()
-    if expressive_mode():
+    if expressive_mode(lead):
         sam += "\n\n" + (PROMPT_DIR / "expressive.md").read_text()
     free = free_mode(lead)
     if free:
