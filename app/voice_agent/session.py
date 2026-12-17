@@ -233,6 +233,9 @@ def _asked_yes_no(sam_text: str) -> bool:
 
 # Holding phrases, at most one per reply, spoken over the keyboard sound. They commit Sam to nothing.
 FILLERS = ["Okaaay…", "Alright, let me note that…", "Mm, one sec…"]   # after a statement
+HOLD_NOTE_TEXT = "Let me just get this down…"                            # second bridge, if the reply is still not here
+HOLD_NOTE_AFTER = float(os.environ.get("VOICE_AGENT_HOLD_NOTE_AFTER", "4.3"))
+REPLY_GIVE_UP = float(os.environ.get("VOICE_AGENT_REPLY_GIVE_UP", "7.0"))    # no first word by now: recover, never a longer wait
 FILLERS_Q = ["Yeah, so…", "Sure, so…"]                                # after the seller asked something
 
 
@@ -388,6 +391,7 @@ class CallSession:
                  f"{'for ' + name + ' ' if name else ''}about the house{' on ' + street if street else ''}."}
         for i, f in enumerate(FILLERS):
             lines[f"filler{i}"] = f
+        lines["holdnote"] = HOLD_NOTE_TEXT
         for i, f in enumerate(FILLERS_Q):
             lines[f"fillerq{i}"] = f
         if name:
@@ -1208,7 +1212,13 @@ class CallSession:
         try:
             await self._reply_inner(spec, note_extra, 0)
         except asyncio.CancelledError:
-            raise
+            if not getattr(self, "_reply_timed_out", False):
+                raise
+            self._reply_timed_out = False          # our own 7-second limit, not a real cancel
+            t = asyncio.current_task()
+            if t and hasattr(t, "uncancel"):
+                t.uncancel()
+            await self._recover()
         except Exception as e:  # noqa: BLE001
             log.exception("reply failed")
             self._ev("reply_error", error=str(e)[:200])
@@ -1304,43 +1314,97 @@ class CallSession:
 
         typing_on = False
 
+        main_task = asyncio.current_task()
+
         async def filler_timer():
+            """While the reply is slow: typing, then a short bridge (the seller's answer said
+            back, or "Okaaay…"), then "Let me just get this down…" with more typing. Never more
+            than REPLY_GIVE_UP seconds without Sam's own words: after that the reply is dropped
+            and the recovery line is said."""
             nonlocal filler_played, typing_on
-            if TYPING_AFTER > 0:
+
+            async def until(at: float) -> bool:      # True when Sam's audio arrived before `at`
+                left = at - (time.monotonic() - t_turn)
+                if left <= 0:
+                    return first_audio.is_set()
                 try:
-                    await asyncio.wait_for(first_audio.wait(), TYPING_AFTER)
-                    return
+                    await asyncio.wait_for(first_audio.wait(), left)
+                    return True
                 except asyncio.TimeoutError:
-                    if self.playout and not self.playout.speaking and not first_audio.is_set():
-                        self.playout.enqueue(typing_clip())
-                        typing_on = True
-                        self._ev("typing")
-            if FILLER_AFTER <= 0:
-                return
-            try:
-                await asyncio.wait_for(first_audio.wait(), max(0.05, FILLER_AFTER - max(TYPING_AFTER, 0)))
-            except asyncio.TimeoutError:
-                asked = getattr(self, "_last_seller_text", "").rstrip().endswith("?")
-                clips = sorted(k for k in self.pre if k.startswith("fillerq" if asked else "filler") and (asked or not k.startswith("fillerq")))
-                tone = getattr(self, "_tone", None)
-                easing = bool(tone and tone.steps)   # bad or good news just landed: no breezy "Okaaay"
-                if clips and not easing and self.playout and (typing_on or not self.playout.speaking):
-                    if typing_on:
-                        await self.playout.clear()
-                        typing_on = False
-                    k = clips[turn % len(clips)]
-                    clip = self.pre[k]
-                    echo = getattr(self, "_echo_clip", None)
-                    if echo and not asked and not getattr(self, "_voice_text_sent", False):
-                        k, clip = "echo", echo[1]         # say their answer back instead of "Okaaay…"
-                        self._echo_said = echo[0]
-                    bed = typing_clip() * (len(clip) // len(typing_clip()) + 1)
-                    self.playout.enqueue(g711.mix_ulaw(clip, bed[:len(clip)]))   # the phrase, with typing under it
-                    filler_played = True
-                    self._ev("filler", clip=k, **({"text": self._echo_said} if k == "echo" else {}))
-                elif self.playout and not self.playout.speaking and not first_audio.is_set():
-                    self.playout.enqueue(typing_clip())    # keep typing instead
+                    return False
+
+            def type_on() -> None:
+                nonlocal typing_on
+                if self.playout and not self.playout.speaking and not first_audio.is_set():
+                    self.playout.enqueue(typing_clip())
                     typing_on = True
+
+            async def say(k: str, clip: bytes, **extra) -> float:
+                nonlocal filler_played, typing_on
+                if typing_on:
+                    await self.playout.clear()
+                    typing_on = False
+                bed = typing_clip()
+                bed = bed * (len(clip) // len(bed) + 1)
+                self.playout.enqueue(g711.mix_ulaw(clip, bed[:len(clip)]))   # the phrase, with typing under it
+                filler_played = True
+                self._ev("filler", clip=k, **extra)
+                return (time.monotonic() - t_turn) + len(clip) / 8000
+
+            asked = getattr(self, "_last_seller_text", "").rstrip().endswith("?")
+            tone = getattr(self, "_tone", None)
+            easing = bool(tone and tone.steps)       # bad or good news just landed: no breezy "Okaaay"
+            steps = []
+            if TYPING_AFTER > 0:
+                steps.append((TYPING_AFTER, "typing"))
+            if FILLER_AFTER > 0:
+                steps.append((FILLER_AFTER, "bridge"))
+                steps.append((max(HOLD_NOTE_AFTER, FILLER_AFTER + 1.5), "note"))
+            busy_until = 0.0                          # a phrase is still being said until then
+            for at, what in steps:
+                if at >= REPLY_GIVE_UP > 0:
+                    break
+                if await until(max(at, busy_until)):
+                    return
+                if not self.playout:
+                    return
+                if what == "typing":
+                    type_on()
+                    if typing_on:
+                        self._ev("typing")
+                    continue
+                can_say = not easing and (typing_on or not self.playout.speaking)
+                if what == "bridge":
+                    clips = sorted(k for k in self.pre if k.startswith("fillerq" if asked else "filler") and (asked or not k.startswith("fillerq")))
+                    echo = getattr(self, "_echo_clip", None)
+                    if can_say and echo and not asked and not getattr(self, "_voice_text_sent", False):
+                        self._echo_said = echo[0]     # say their answer back instead of "Okaaay…"
+                        busy_until = await say("echo", echo[1], text=echo[0])
+                    elif can_say and clips:
+                        k = clips[turn % len(clips)]
+                        busy_until = await say(k, self.pre[k])
+                    else:
+                        type_on()
+                elif what == "note":
+                    clip = self.pre.get("holdnote")
+                    if can_say and clip and not asked and filler_played:
+                        busy_until = await say("holdnote", clip)
+                    else:
+                        type_on()
+            # keep the keyboard going, one stretch at a time, up to the limit
+            while REPLY_GIVE_UP > 0:
+                now = time.monotonic() - t_turn
+                if now >= REPLY_GIVE_UP:
+                    break
+                if await until(min(REPLY_GIVE_UP, max(busy_until, now + 0.2))):
+                    return
+                if (time.monotonic() - t_turn) >= busy_until:
+                    type_on()
+                    busy_until = (time.monotonic() - t_turn) + 2.3
+            if REPLY_GIVE_UP > 0 and not first_audio.is_set() and not getattr(self, "_voice_text_sent", False):
+                self._reply_timed_out = True
+                self._ev("reply_timeout", secs=round(time.monotonic() - t_turn, 1))
+                main_task.cancel()
 
         audio_task = asyncio.create_task(pump_audio())
         filler_task = asyncio.create_task(filler_timer())

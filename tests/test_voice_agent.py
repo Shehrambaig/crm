@@ -1426,7 +1426,7 @@ def test_bare_answers_are_counted():
 def test_typing_clip_is_audible_and_short():
     from app.voice_agent import playout, g711
     c = playout.typing_clip()
-    assert 8000 <= len(c) <= 16000
+    assert 8000 <= len(c) <= 24000
     loud = max(g711.rms_dbfs(c[i:i + 160]) for i in range(0, len(c) - 160, 160))
     assert -34 < loud < -10      # clearly audible on a phone line, still under Sam's voice
 
@@ -1763,3 +1763,38 @@ def test_noise_words_are_not_speech():
     from app.voice_agent.session import NOISE_RX
     assert all(NOISE_RX.match(w) for w in ("shh", "sh", "shhh", "psst", "hmm"))
     assert not any(NOISE_RX.match(w) for w in ("she", "sure", "ship", "yes", "hi"))
+
+
+def test_typing_rotates_real_recordings():
+    from app.voice_agent import playout
+    clips = [playout.typing_clip() for _ in range(12)]
+    assert playout._TYPING_REAL and len(playout._TYPING_REAL) >= 4
+    assert all(a != b for a, b in zip(clips, clips[1:]))      # never the same stretch twice running
+    assert len(set(clips)) >= 3
+
+
+def test_slow_reply_is_bridged_then_given_up_on(monkeypatch):
+    """Nothing from the model: typing, "Okaaay…", "Let me just get this down…", and at the
+    limit the recovery line. Never an open-ended wait."""
+    async def run():
+        sess, said = _reply_session(monkeypatch)
+        monkeypatch.setattr(S, "TYPING_AFTER", 0.05)
+        monkeypatch.setattr(S, "FILLER_AFTER", 0.1)
+        monkeypatch.setattr(S, "HOLD_NOTE_AFTER", 0.2)
+        monkeypatch.setattr(S, "REPLY_GIVE_UP", 2.2)
+        sess.pre["filler0"] = b"\xff" * 160
+        sess.pre["holdnote"] = b"\xff" * 160
+
+        async def stream_reply(pending, note, res):
+            await asyncio.sleep(30)
+            yield ""  # pragma: no cover
+
+        sess.brain.stream_reply = stream_reply
+        t0 = time.monotonic()
+        await sess._reply(None, "")
+        assert time.monotonic() - t0 < 3.5
+        kinds = [(e["kind"], e.get("clip")) for e in sess.events]
+        assert ("typing", None) in kinds and ("filler", "filler0") in kinds and ("filler", "holdnote") in kinds
+        assert any(k == "reply_timeout" for k, _ in kinds)
+        assert said == [S.RECOVER_TEXT]
+    asyncio.run(run())

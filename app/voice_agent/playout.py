@@ -117,7 +117,43 @@ _TYPING: bytes | None = None
 TYPING_GAIN = float(os.environ.get("VOICE_AGENT_TYPING_GAIN", "4.0"))
 
 
+_TYPING_REAL: list[bytes] | None = None
+TYPING_LEVEL = float(os.environ.get("VOICE_AGENT_TYPING_LEVEL", "-27"))   # dBFS of the loudest keystroke (20 ms)
+_typing_last = -1
+
+
 def typing_clip(seconds: float = 1.6) -> bytes:
+    """Typing while a reply is slow: a real recording, a different stretch each time
+    (app/voice_agent/sounds/typing-*.ulaw). The synthesised keyboard is only the fallback."""
+    global _TYPING_REAL, _typing_last
+    if _TYPING_REAL is None:
+        d = os.path.join(os.path.dirname(__file__), "sounds")
+        _TYPING_REAL = []
+        try:
+            for name in sorted(os.listdir(d)):
+                if name.startswith("typing-") and name.endswith(".ulaw"):
+                    with open(os.path.join(d, name), "rb") as f:
+                        b = f.read()
+                    b = b[:len(b) - len(b) % g711.FRAME_BYTES]
+                    if len(b) >= 8000:
+                        # every stretch at the same loudness: its loudest keystroke at TYPING_LEVEL
+                        loud = max(g711.rms_dbfs(b[i:i + g711.FRAME_BYTES]) for i in range(0, len(b), g711.FRAME_BYTES))
+                        k = 10 ** ((TYPING_LEVEL - loud) / 20)
+                        pcm = g711.ulaw_to_pcm(b)
+                        b = g711.pcm_to_ulaw(array.array("h", [max(-32000, min(32000, int(v * k))) for v in pcm]))
+                        _TYPING_REAL.append(b)
+        except OSError:
+            pass
+    if _TYPING_REAL:
+        i = random.randrange(len(_TYPING_REAL))
+        if i == _typing_last and len(_TYPING_REAL) > 1:
+            i = (i + 1) % len(_TYPING_REAL)        # never the same stretch twice running
+        _typing_last = i
+        return _TYPING_REAL[i]
+    return _typing_synth(seconds)
+
+
+def _typing_synth(seconds: float = 1.6) -> bytes:
     """A burst of typing on a mechanical keyboard, mu-law 8 kHz (synthesised). Each key is a
     sharp click as the switch goes down, a low "thock" as the key bottoms out, and a softer
     click as it comes back up; now and then a deeper space bar. Played while a reply is slow."""
