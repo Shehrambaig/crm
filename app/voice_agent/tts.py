@@ -70,6 +70,13 @@ class TTSReply:
         if flush:
             await self.ws.send(json.dumps({"flush": True}))
 
+    async def flush(self) -> None:
+        if not self.closed:
+            try:
+                await self.ws.send(json.dumps({"flush": True}))
+            except websockets.ConnectionClosed:
+                pass
+
     async def finish(self) -> None:
         if not self.closed:
             try:

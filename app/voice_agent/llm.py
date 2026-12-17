@@ -213,6 +213,7 @@ class SayGate:
 @dataclass
 class TurnResult:
     unspoken: str = ""   # what the model wrote outside <say>: never voiced, logged
+    say_done: bool = False   # </say> has arrived: everything Sam will say is known
     text: str = ""
     tools: list = field(default_factory=list)  # [(id, name, input)]
     first_token_ms: float | None = None
@@ -310,6 +311,9 @@ class Brain:
                     if spoken:
                         result.text += spoken
                         yield spoken
+                    if gate.seen and not gate.inside and not result.say_done:
+                        result.say_done = True
+                        yield ""          # wake the caller: the spoken part is complete
             final = await stream.get_final_message()
         tail = gate.finish()
         if tail:

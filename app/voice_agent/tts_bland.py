@@ -54,6 +54,9 @@ class BlandReply:
         self._sent = True
         await self.pool.send({"type": "speak", "context_id": self.cid, "text": text})
 
+    async def flush(self) -> None:   # Bland speaks as text arrives
+        pass
+
     async def finish(self) -> None:
         if self.closed:
             return

@@ -36,7 +36,7 @@ from collections import deque
 from . import ears, g711, judge
 from .checklist import Checklist
 from .llm import Brain, TurnResult, expressive_mode, free_mode, judge_monologue
-from .tone import ToneLadder, split_lead_tag
+from .tone import ToneLadder, split_lead_tag, tag_sentences
 from .playout import typing_clip
 from .playout import AudioConverter, Playout
 from .stt import ScribeStream
@@ -202,7 +202,8 @@ class CallSession:
         self._openers: list[str] = []   # how Sam's last replies began
         self._short_streak = 0
         self._short_cooldown = 0
-        self.tts = BlandPool() if use_bland(lead.vars) else TTSPool()   # Sam's voice: ElevenLabs (default) or Bland
+        self.tts = (BlandPool() if use_bland(lead.vars) else
+                    TTSPool(stability=float(os.environ.get("VOICE_AGENT_TONE_STABILITY", "0.65"))) if self.expressive else TTSPool())   # Sam's voice: ElevenLabs (default) or Bland
         self.conv_fmt = self.tts.format
         self.playout: Playout | None = None
         self.stt: ScribeStream | None = None
@@ -554,20 +555,25 @@ class CallSession:
         return chunk if expressive_mode() else TAG_RX.sub("", chunk)
 
     def _voice_out(self, chunk: str, first: bool) -> str:
-        """The text for the voice. On a reply's first chunk (expressive on) the tone ladder picks the
-        tag: Sam's own, a held one, or a milder bridge on the way back to normal."""
+        """The text for the voice. With tone on, the ladder plans the reply on its first chunk: Sam's
+        own tag, or an eased one on the way back to normal. A tag only colours a few words, so a
+        sustained tone is repeated on every sentence of the reply."""
         on = getattr(self, "expressive", None)
         if not (expressive_mode() if on is None else on):
             return TAG_RX.sub("", chunk)
-        if not first:
+        if first:
+            chosen, chunk = split_lead_tag(chunk)
+            if not hasattr(self, "_tone"):
+                self._tone = ToneLadder()
+            self._reply_tone = self._tone.next(chosen)
+            if self._reply_tone[0] != chosen:
+                self._ev("tone_eased", chosen=chosen, voiced=self._reply_tone[0])
+        tag, every = getattr(self, "_reply_tone", (None, False))
+        if not tag:
             return chunk
-        chosen, rest = split_lead_tag(chunk)
-        if not hasattr(self, "_tone"):
-            self._tone = ToneLadder()
-        voiced = self._tone.next(chosen)
-        if voiced != chosen:
-            self._ev("tone_eased", chosen=chosen, voiced=voiced)
-        return f"[{voiced}] {rest}" if voiced else rest
+        if every:
+            return tag_sentences(chunk, tag)
+        return f"[{tag}] {chunk}" if first else chunk
 
     def _note(self) -> str:
         n = self.checklist.note()
@@ -1192,6 +1198,7 @@ class CallSession:
             buf = ""
             sent_any = False
             screening, held = True, False   # leading "notes to self" must never reach the voice
+            said_all = False
             async for d in deltas:
                 buf += d
                 self.reply_text += d
@@ -1214,12 +1221,19 @@ class CallSession:
                             continue
                         screening = False
                         continue
-                    cut = _chunk_point(buf, first=not sent_any)
+                    cut = _chunk_point(buf, first=not sent_any and not self.expressive)
                     if cut:
-                        await tts.feed(self._voice_out(buf[:cut], first=not sent_any), flush=True)
+                        await tts.feed(self._voice_out(buf[:cut], first=not sent_any), flush=not self.expressive)
                         buf = buf[cut:]
                         sent_any = True
                     break
+                if self.expressive and getattr(res, "say_done", False) and not said_all:
+                    said_all = True                      # the spoken part is complete: speak it now,
+                    if buf.strip() and not screening:    # don't wait for the tool call to finish
+                        await tts.feed(self._voice_out(buf, first=not sent_any), flush=True)
+                        buf, sent_any = "", True
+                    elif sent_any:
+                        await tts.flush()
             if buf.strip() and screening and not sent_any and _is_meta(buf):
                 self._ev("meta_dropped", text=buf.strip())
                 self.reply_text = self.reply_text.replace(buf, "", 1)

@@ -1,24 +1,36 @@
-"""Tone easing: a strong tone never snaps back to normal.
+"""Tone easing: a strong tone never snaps in or back.
 
-Sam (the model) tags the reply where the mood changes. Each reply is voiced on its own, so
-without help the next reply would be back at neutral: three warm words, then business. This
-ladder decides the tag that is actually voiced, reply by reply:
+What the voice engine does (ElevenLabs, confirmed 2026-12-17): an audio tag is local. It colours
+about 4-5 words, then the voice drifts back to its normal delivery. So a tone is SUSTAINED by
+repeating the tag on every sentence, and it FADES by tagging only the first sentence of a reply
+and letting the rest decay.
 
-    bad news    [concerned]/[empathetic]  ->  same tone once more  ->  [calm]  ->  normal
-    good news   [cheerful]/[relieved]     ->  [warm]                           ->  normal
+Sam (the model) tags the reply where the mood changes. This ladder then plans the tone of that
+reply and the next ones as (tag, every_sentence):
 
-Pushback or a grave topic ([matter-of-fact], [neutral], [serious]) ends the easing at once:
-a soft voice on a challenge is worse than a quick change.
+    bad news   [concerned]/[empathetic]/[sympathetic]  every sentence
+               -> [gentle] every sentence  ->  [calm] first sentence only  ->  normal
+    grave      [serious]                               every sentence
+               -> [calm] first sentence only                                ->  normal
+    good news  [cheerful]/[relieved]                   every sentence
+               -> [warm] first sentence only                                ->  normal
+
+Pushback ([matter-of-fact], [neutral]) ends the easing at once: a soft voice on a challenge is
+worse than a quick change.
 """
 from __future__ import annotations
 
 import re
 
-SAD = {"concerned", "empathetic"}
+SAD = {"concerned", "empathetic", "sympathetic"}
+GRAVE = {"serious"}
 HAPPY = {"cheerful", "relieved"}
-PLAIN = {"matter-of-fact", "neutral", "serious"}
-BRIDGE = {"sad": "calm", "happy": "warm"}
+PLAIN = {"matter-of-fact", "neutral"}
+# after the reply where the mood changed: the eased replies, in order, as (tag, every_sentence)
+STEPS = {"sad": [("gentle", True), ("calm", False)], "grave": [("calm", False)], "happy": [("warm", False)]}
 LEAD_TAG_RX = re.compile(r"^\s*\[([^\]\n]{1,40})\]\s*")
+SENT_RX = re.compile(r"(?<=[.?!…])\s+(?=\S)")
+KEEP_INLINE = {"short pause", "pause"}
 
 
 def split_lead_tag(text: str) -> tuple[str | None, str]:
@@ -27,31 +39,35 @@ def split_lead_tag(text: str) -> tuple[str | None, str]:
     return (m.group(1).strip().lower(), text[m.end():]) if m else (None, text)
 
 
+def tag_sentences(text: str, tag: str) -> str:
+    """Put `tag` in front of every sentence of `text` (the engine forgets it after a few words)."""
+    parts = SENT_RX.split(text)
+    lead = text[: len(text) - len(text.lstrip())]
+    out = []
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        t, rest = split_lead_tag(p)
+        out.append(p if t in KEEP_INLINE else f"[{tag}] {rest}")
+    return lead + " ".join(out) + (" " if text.endswith((" ", "\n")) else "")
+
+
 class ToneLadder:
     def __init__(self) -> None:
-        self.family: str | None = None
-        self.tone: str | None = None
-        self.left = 0            # eased replies still to come
+        self.steps: list[tuple[str, bool]] = []     # eased replies still to come
 
-    def _reset(self) -> None:
-        self.family, self.tone, self.left = None, None, 0
-
-    def next(self, tag: str | None) -> str | None:
-        """`tag` is what Sam chose for this reply (None = none). Returns the tag to voice."""
+    def next(self, tag: str | None) -> tuple[str | None, bool]:
+        """`tag` is what Sam chose for this reply (None = none).
+        Returns (tag to voice, repeat it on every sentence?)."""
         t = (tag or "").strip().lower() or None
-        if t in SAD or t in HAPPY:                 # the mood changes here (or is renewed)
-            self.family = "sad" if t in SAD else "happy"
-            self.tone, self.left = t, (2 if t in SAD else 1)
-            return t
-        if not self.left:
-            return t
-        if t in PLAIN:                             # the seller moved on, sharply
-            self._reset()
-            return t
-        self.left -= 1
-        if self.family == "sad" and self.left == 1:
-            return self.tone                       # hold the sympathy one more reply
-        out = BRIDGE[self.family or "sad"]
-        if self.left == 0:
-            self._reset()
-        return out
+        fam = "sad" if t in SAD else "grave" if t in GRAVE else "happy" if t in HAPPY else None
+        if fam:                                     # the mood changes here (or is renewed)
+            self.steps = list(STEPS[fam])
+            return t, True
+        if not self.steps:
+            return t, False
+        if t in PLAIN:                              # the seller moved on, sharply
+            self.steps = []
+            return t, False
+        return self.steps.pop(0)
