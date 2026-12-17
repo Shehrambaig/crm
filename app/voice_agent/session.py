@@ -341,6 +341,7 @@ class CallSession:
     async def on_start(self, stream_sid: str, call_sid: str, send_json) -> None:
         self.call_sid = self.call_sid or call_sid  # the SID we dialled wins over the socket's claim
         self.playout = Playout(send_json)
+        self.playout.on_stall = lambda ms, speaking: self._ev("clock_late", ms=ms, speaking=speaking)
         self.playout.start(stream_sid)
         self.stt = self._new_stt()
         await self.stt.connect()

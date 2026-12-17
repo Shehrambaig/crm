@@ -161,6 +161,7 @@ class RealtimeCallSession:
             log.exception("realtime connect failed")
             self.outcome = {"outcome": "error", "reason": f"realtime connect failed: {e}"[:300]}
             self.playout = Playout(send_json)
+            self.playout.on_stall = lambda ms, speaking: self._ev("clock_late", ms=ms, speaking=speaking)
             self.playout.start(stream_sid)
             await self._shutdown("realtime_connect_failed")
             return

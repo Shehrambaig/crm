@@ -27,6 +27,7 @@ from .tts import pcm16k_to_8k
 
 log = logging.getLogger("voice_agent.playout")
 
+STALL_SECS = 0.12   # the 20 ms audio clock waking this late is audible
 LEAD_FRAMES = 4  # ~80 ms queued at Twilio: small enough for instant barge-in, big enough for jitter
 AMBIENCE_DBFS = float(os.environ.get("VOICE_AGENT_AMBIENCE_DBFS", "-46"))  # the faint floor of a normal call
 
@@ -237,6 +238,7 @@ class Playout:
 
     async def _run(self) -> None:
         self.t0 = time.monotonic()
+        self.stalls: list[tuple[float, int]] = []
         fb = g711.FRAME_BYTES
         try:
             while True:
@@ -272,6 +274,14 @@ class Playout:
                     self.frames_sent += 1
                 nxt = self.t0 + (self.frames_sent - LEAD_FRAMES + 1) * 0.02
                 await asyncio.sleep(max(0.0, nxt - time.monotonic()))
+                late = time.monotonic() - nxt
+                if late > STALL_SECS:
+                    # The server was busy and this loop ran late: the caller hears a gap of about
+                    # this length, but the recording (counted in frames) shows none.
+                    self.stalls.append((round(time.monotonic() - self.t0, 2), round(late * 1000)))
+                    cb = getattr(self, "on_stall", None)
+                    if cb:
+                        cb(round(late * 1000), bool(self.voice))
         except asyncio.CancelledError:
             pass
         except Exception:  # noqa: BLE001 - socket gone
