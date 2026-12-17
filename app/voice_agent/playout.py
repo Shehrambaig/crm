@@ -118,21 +118,32 @@ TYPING_GAIN = float(os.environ.get("VOICE_AGENT_TYPING_GAIN", "4.0"))
 
 
 def typing_clip(seconds: float = 1.6) -> bytes:
-    """A burst of keyboard typing (synthesised: short decaying noise clicks), mu-law 8 kHz.
-    Played while a reply is slow, so the seller hears a rep typing instead of dead air."""
+    """A burst of typing on a mechanical keyboard, mu-law 8 kHz (synthesised). Each key is a
+    sharp click as the switch goes down, a low "thock" as the key bottoms out, and a softer
+    click as it comes back up; now and then a deeper space bar. Played while a reply is slow."""
     global _TYPING
     if _TYPING is None:
-        rnd = random.Random(7)
+        rnd = random.Random(11)
         n = int(8000 * seconds)
-        pcm = array.array("h", [0] * n)
-        t = int(8000 * 0.05)
-        while t < n - 200:
-            amp = rnd.uniform(1800, 3500) * TYPING_GAIN
-            length = rnd.randint(60, 120)            # 7-15 ms key press: long enough to survive a phone line
-            for i in range(length):
-                pcm[t + i] = max(-32000, min(32000, int(amp * math.exp(-i / (length / 4)) * rnd.uniform(-1, 1))))
-            t += int(8000 * rnd.choice((0.09, 0.11, 0.13, 0.16, 0.2, 0.28)))
-        _TYPING = g711.pcm_to_ulaw(pcm)
+        pcm = [0.0] * n
+
+        def add(t0: int, length: int, amp: float, freq: float, decay: float, noise: float) -> None:
+            ph = rnd.uniform(0, math.pi)
+            for i in range(min(length, n - t0)):
+                env = math.exp(-i / decay)
+                pcm[t0 + i] += amp * env * ((1 - noise) * math.sin(2 * math.pi * freq * i / 8000 + ph) + noise * rnd.uniform(-1, 1))
+
+        t = int(8000 * 0.04)
+        while t < n - 900:
+            g = TYPING_GAIN * rnd.uniform(0.75, 1.15)
+            space = rnd.random() < 0.14
+            add(t, 40, 1500 * g, rnd.uniform(2600, 3400), 7, 0.75)                                     # switch click
+            add(t + 16, 480 if space else 300, (2300 if space else 1700) * g,
+                rnd.uniform(110, 150) if space else rnd.uniform(170, 260), 75 if space else 42, 0.12)   # thock
+            add(t + 16, 120, 700 * g, rnd.uniform(900, 1400), 18, 0.35)                                # case resonance
+            add(t + rnd.randint(520, 760), 36, 650 * g, rnd.uniform(2800, 3600), 6, 0.8)               # key coming up
+            t += int(8000 * rnd.choice((0.085, 0.10, 0.11, 0.13, 0.15, 0.19, 0.27, 0.36)))             # uneven, like real typing
+        _TYPING = g711.pcm_to_ulaw(array.array("h", [max(-32000, min(32000, int(v))) for v in pcm]))
     return _TYPING
 
 
@@ -141,9 +152,12 @@ class SilenceCap:
     between two sentences (a short first sentence voiced as its own piece). Only true silence is
     shortened; quiet sounds such as a breath are left alone. Works on whole 20 ms frames."""
 
-    def __init__(self, max_ms: int = 260, floor_dbfs: float = -50.0):
+    def __init__(self, max_ms: int = 260, floor_dbfs: float = -50.0, below_peak: float = 32.0):
         self.keep = max(1, max_ms // 20)
         self.floor = floor_dbfs
+        self.below_peak = below_peak     # the voice service's "silence" is not digital silence:
+        self.peak = -90.0                # judge it against how loud this reply's speech is
+        self.lowest = 0.0
         self.buf = b""
         self.run = 0
         self.dropped = 0
@@ -154,7 +168,11 @@ class SilenceCap:
         n = len(self.buf) - len(self.buf) % g711.FRAME_BYTES
         for i in range(0, n, g711.FRAME_BYTES):
             fr = self.buf[i:i + g711.FRAME_BYTES]
-            if g711.rms_dbfs(fr) < self.floor:
+            lv = g711.rms_dbfs(fr)
+            self.peak = max(self.peak, lv)
+            self.lowest = min(self.lowest, lv)
+            limit = max(self.floor, self.peak - self.below_peak) if self.peak > -30 else self.floor
+            if lv < limit:
                 self.run += 1
                 if self.run > self.keep:
                     self.dropped += 1

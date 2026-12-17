@@ -1428,7 +1428,7 @@ def test_typing_clip_is_audible_and_short():
     c = playout.typing_clip()
     assert 8000 <= len(c) <= 16000
     loud = max(g711.rms_dbfs(c[i:i + 160]) for i in range(0, len(c) - 160, 160))
-    assert -34 < loud < -12      # clearly audible on a phone line, still under Sam's voice
+    assert -34 < loud < -10      # clearly audible on a phone line, still under Sam's voice
 
 
 def test_company_name():
@@ -1736,3 +1736,27 @@ def test_postcall_skips_short_calls_and_missing_recordings(monkeypatch):
     postcall.start("x", None, 300)          # no recording
     postcall.start("x", "/tmp/x.wav", 5)    # a hang-up
     assert not started
+
+
+def test_echo_bridge_text_only_for_short_plain_facts():
+    from app.voice_agent.session import echo_bridge_text as e
+    assert e("Uh, two months ago.") == "Two months ago, okay…"
+    assert e("It's vacant.") == "Vacant, okay…"
+    assert e("173,000 dollars.") == "173,000 dollars, okay…"
+    assert e("Uh, it's a seven.") == "A seven, okay…"
+    for bad in ("Correct.", "Yeah.", "No.", "Who is this?", "I bought it, man.", "My husband died last year.",
+                "Impending foreclosure on 12th of January.", "Yeah, driveway needs some work and so does the garage and plumbing.", ""):
+        assert e(bad) == "", bad
+
+
+def test_leading_echo_is_stripped_after_the_bridge():
+    from app.voice_agent.session import strip_leading_echo as s
+    assert s("A seven, nice. What makes it a seven and not a ten?", "A seven, okay…") == "What makes it a seven and not a ten?"
+    assert s("[calm] Two months back, got it. On a scale of one to ten", "Two months ago, okay…") == "[calm] On a scale of one to ten"
+    assert s("And who's living there right now?", "Vacant, okay…") == "And who's living there right now?"
+
+
+def test_noise_words_are_not_speech():
+    from app.voice_agent.session import NOISE_RX
+    assert all(NOISE_RX.match(w) for w in ("shh", "sh", "shhh", "psst", "hmm"))
+    assert not any(NOISE_RX.match(w) for w in ("she", "sure", "ship", "yes", "hi"))

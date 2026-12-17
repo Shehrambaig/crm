@@ -67,7 +67,7 @@ CONTINUATION_HOLD = 2.20 * _E    # trailing "and/so/like/I" or a comma: a senten
 HARD_CAP = 2.50 * _E             # never wait longer than this once speech stops
 BARGE_IGNORE_START = 0.30      # ignore the first 300 ms of each Sam reply (echo/clicks)
 BARGE_LONG_WORD_MS = 600       # 1 non-backchannel word counts if speech ran this long
-FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "2.0"))  # a short spoken holding phrase over the keyboard sound when a reply is this slow; 0 = off (user, 2026-12-18: fill the wait while Claude is slow)
+FILLER_AFTER = float(os.environ.get("VOICE_AGENT_FILLER_AFTER", "2.3"))  # a short spoken holding phrase over the keyboard sound when a reply is this slow; 0 = off (user, 2026-12-18: fill the wait while Claude is slow)
 TAG_RX = re.compile(r"\[[^\]\n]{1,40}\]\s*")   # square-bracket audio tags
 HELLO_AFTER = 3.0              # "Hello?" into silence after pickup
 RING_GAP_MAX = 4.6             # the ringing tone is 2 s on / 4 s off: quieter than this long means it stopped
@@ -81,7 +81,7 @@ CUTIN_HOLD = 10.0              # ceiling: a rant cut-in keeps the floor until it
 FILLER_ONLY = {"uh", "um", "er", "erm", "hmm", "mm", "ah", "eh"}
 RANT_CHECK_SECS = float(os.environ.get("VOICE_AGENT_RANT_CHECK_SECS", "30"))  # plain off-topic talk may be cut in on from here
 RANT_FIRST_SECS = float(os.environ.get("VOICE_AGENT_RANT_FIRST_SECS", "18"))  # first look: Oscar wants 15-20 s on the 1-10 question and on condition talk
-TYPING_AFTER = float(os.environ.get("VOICE_AGENT_TYPING_AFTER", "1.2"))  # soft keyboard sound when a reply is this slow (0 = off)
+TYPING_AFTER = float(os.environ.get("VOICE_AGENT_TYPING_AFTER", "1.7"))  # soft keyboard sound when a reply is this slow (0 = off)
 SHORT_STREAK = 4               # this many bare yeah/no answers in a row -> Sam calls it out (Oscar, call 9)
 # The opener ends in a yes/no question, and the first reply of a call is the slow one on Claude's
 # side (2.8 s on call 17, on an open connection). So that reply is written while the opener
@@ -89,6 +89,46 @@ SHORT_STREAK = 4               # this many bare yeah/no answers in a row -> Sam 
 MIN_FIRST_SEND = int(os.environ.get("VOICE_AGENT_MIN_FIRST_SEND", "60"))   # characters; ElevenLabs: a shorter first piece is voiced alone, then a long pause
 SILENCE_CAP_MS = int(os.environ.get("VOICE_AGENT_SILENCE_CAP_MS", "260"))   # longest silence left inside a reply; 0 = off
 TAG_EVERY_SENTENCE = os.environ.get("VOICE_AGENT_TAG_EVERY_SENTENCE", "0") == "1"   # ElevenLabs 2026-12-18: a tag per sentence can add breaths
+ONE_QUESTION_CUT = os.environ.get("VOICE_AGENT_ONE_QUESTION_CUT", "0") == "1"   # off: Sam re-asked every question that was cut (call 19)
+# A noise the transcriber writes as a word ("Shh." three times on call 19). Never a turn or an interruption.
+NOISE_RX = re.compile(r"^(?:s+h+|shh+|ssh+|psst|tsk|ts+|pff+|hm+|ph+)$")
+# Bridging a slow reply by saying the seller's short answer back ("Two months ago, okay…").
+ECHO_BRIDGE = os.environ.get("VOICE_AGENT_ECHO_BRIDGE", "1") != "0"
+ECHO_LEAD_RX = re.compile(r"^(?:(?:uh+|um+|er+|ah+|oh|well|so|like|yeah|yes|yep|no|nope|okay|ok|it's|its|it is|that's|that is|that would be|about|around|i think|i'd say|i would say|probably|maybe)[, ]+)+", re.I)
+ECHO_BAD_RX = re.compile(r"\b(?:i|i'm|i've|i'd|i'll|my|me|mine|we|we're|our|us|you|your|you're|he|she|his|her|they|their|died|dead|death|passed|cancer|sick|hospital|divorce|foreclos\w*|auction|lost|funeral)\b", re.I)
+
+
+def echo_bridge_text(seller: str) -> str:
+    """The seller's short factual answer, ready to say back, or "" when saying it back would be
+    wrong: a yes/no, a question, anything personal or painful, anything long."""
+    t = (seller or "").strip()
+    if not t or "?" in t:
+        return ""
+    core = ECHO_LEAD_RX.sub("", t).strip(" .,!…-")
+    core = re.sub(r"[, ]+(?:man|sir|ma'?am|dude|bro|i think|i guess|or so)$", "", core, flags=re.I).strip(" .,")
+    ws = _words(core)
+    if not (1 <= len(ws) <= 6) or ECHO_BAD_RX.search(core):
+        return ""
+    if all(w in BARE_ANSWER or w in FILLER_ONLY for w in ws) or is_plain_yes(core):
+        return ""
+    if len(ws) == 1 and not re.search(r"\d", core) and len(core) < 5:
+        return ""
+    return core[0].upper() + core[1:] + ", okay…"
+
+
+def strip_leading_echo(reply: str, echoed: str) -> str:
+    """Sam has just said the seller's answer back as a bridge: drop the same echo from the
+    start of the model's reply ("A seven, nice. What makes it…" -> "What makes it…")."""
+    m = re.match(r"\s*(\[[^\]]*\]\s*)?([^.?!…]{1,80}[.!…])\s+", reply)
+    if not m:
+        return reply
+    a = {w for w in _words(m.group(2)) if len(w) > 2}
+    b = {w for w in _words(echoed) if len(w) > 2 and w != "okay"}
+    if b and len(a & b) >= max(1, (len(b) + 1) // 2) and "?" not in m.group(2):
+        return (m.group(1) or "") + reply[m.end():]
+    return reply
+
+
 PRE_DRAFT = os.environ.get("VOICE_AGENT_PRE_DRAFT", "1") != "0"
 PRE_DRAFT_TEXT = "Yeah."
 AFFIRM_RX = re.compile(
@@ -988,7 +1028,7 @@ class CallSession:
         sam_words = " ".join(_words(self.reply_text))
         if len(words) >= 3 and " ".join(words) in sam_words:
             return  # our own voice echoing back
-        real = [w for w in words if w not in BACKCHANNEL and len(w) > 1]  # a lone letter is noise
+        real = [w for w in words if w not in BACKCHANNEL and len(w) > 1 and not NOISE_RX.match(w)]  # a lone letter or a hiss is noise
         long_burst = ((self._voice_now(now) if self.svad else self.vad_speech)
                       and (now - self.speech_onset) * 1000 >= BARGE_LONG_WORD_MS)
         if self._paused_at:
@@ -1077,6 +1117,10 @@ class CallSession:
     async def _end_turn(self, text: str, *, cutin: bool = False, floor: float = 0.0) -> None:
         await self._commit_turn()
         self._reset_turn()
+        nw = _words(text)
+        if nw and not cutin and all(NOISE_RX.match(w) for w in nw):
+            self._ev("noise_dropped", text=text)     # a hiss or a breath written down as a word
+            return
         self.floor_start = 0.0
         self.nudges = 0
         self._unanswered_at = 0.0
@@ -1139,6 +1183,18 @@ class CallSession:
             self._drop_spec()
         self.spec = None
         self._ev("draft", used=bool(spec), **({"pre": True} if used_pre else {}))
+        self._echo_clip, self._echo_said = None, ""
+        et = echo_bridge_text(text) if (ECHO_BRIDGE and not cutin and not note_extra) else ""
+        tone = getattr(self, "_tone", None)
+        if et and not (tone and tone.steps):
+            async def render_echo(txt=et, turn_no=self.reply_turn):
+                try:
+                    raw = await self.tts.render(txt)
+                    if self.reply_turn == turn_no + 1 or self.reply_turn == turn_no:   # still this turn's reply
+                        self._echo_clip = (txt, AudioConverter(self.conv_fmt).convert(raw))
+                except Exception as e:  # noqa: BLE001 - the plain holding phrase is used instead
+                    log.info("echo bridge render failed: %s", e)
+            asyncio.get_running_loop().call_later(0.05, lambda: asyncio.create_task(render_echo()))   # after the reply has taken the warm voice socket
         if BG_TRACKER and not cutin and text.strip():
             t = asyncio.create_task(self._track(self.last_sam_text, text))
             self._track_tasks.add(t)
@@ -1207,6 +1263,7 @@ class CallSession:
         self.reply_text = ""
         self.reply_marks = []
         self._reply_has_audio = False
+        self._voice_text_sent = False
         res = spec["res"] if spec else TurnResult()
         tts = await self.tts.take()
         conv = AudioConverter(self.conv_fmt)
@@ -1240,8 +1297,8 @@ class CallSession:
                 if tail:
                     total += len(tail)
                     self.playout.enqueue(tail, stream=True)
-                if cap and cap.dropped:
-                    self._ev("silence_trimmed", ms=cap.dropped * 20)
+                if cap:
+                    self._ev("silence_trimmed", ms=cap.dropped * 20, floor=round(cap.lowest), peak=round(cap.peak))
                 self.playout.end_stream()
             return total
 
@@ -1273,10 +1330,14 @@ class CallSession:
                         typing_on = False
                     k = clips[turn % len(clips)]
                     clip = self.pre[k]
+                    echo = getattr(self, "_echo_clip", None)
+                    if echo and not asked and not getattr(self, "_voice_text_sent", False):
+                        k, clip = "echo", echo[1]         # say their answer back instead of "Okaaay…"
+                        self._echo_said = echo[0]
                     bed = typing_clip() * (len(clip) // len(typing_clip()) + 1)
                     self.playout.enqueue(g711.mix_ulaw(clip, bed[:len(clip)]))   # the phrase, with typing under it
                     filler_played = True
-                    self._ev("filler", clip=k)
+                    self._ev("filler", clip=k, **({"text": self._echo_said} if k == "echo" else {}))
                 elif self.playout and not self.playout.speaking and not first_audio.is_set():
                     self.playout.enqueue(typing_clip())    # keep typing instead
                     typing_on = True
@@ -1333,10 +1394,13 @@ class CallSession:
                         cut = _grow_first_send(buf, cut, MIN_FIRST_SEND)   # 0 = wait for more text
                     if cut:
                         piece = buf[:cut]
+                        if not sent_any and getattr(self, "_echo_said", ""):
+                            piece = strip_leading_echo(piece, self._echo_said)   # he has just said it
+                        self._voice_text_sent = True
                         await tts.feed(self._voice_out(piece, first=not sent_any), flush=not self.expressive)
                         buf = buf[cut:]
                         sent_any = True
-                        asked = "?" in TAG_RX.sub("", piece)
+                        asked = ONE_QUESTION_CUT and "?" in TAG_RX.sub("", piece)
                     break
                 if self.expressive and getattr(res, "say_done", False) and not said_all:
                     said_all = True                      # the spoken part is complete: speak it now,
