@@ -1564,6 +1564,8 @@ def test_tone_ladder_eases_bad_and_good_news_back_to_normal():
 
 
 def test_voice_out_applies_the_ladder_only_in_expressive_mode(monkeypatch):
+    import app.voice_agent.session as _sess
+    monkeypatch.setattr(_sess, "TAG_EVERY_SENTENCE", True)   # the per-sentence mode is off by default since 2026-12-18
     from app.voice_agent.session import CallSession
     s = CallSession.__new__(CallSession); s._ev = lambda *a, **k: None
     monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "0")
@@ -1675,3 +1677,44 @@ def test_plain_yes_matcher():
         assert is_plain_yes(t), t
     for t in ("Who is this?", "Yeah, who's calling?", "No.", "Yes but I already sold it.", "Correct, what offer?", "", "Hello?", "Right now is not a good time."):
         assert not is_plain_yes(t), t
+
+
+def test_first_send_is_never_a_short_sentence_alone():
+    from app.voice_agent.session import _grow_first_send, _chunk_point
+    buf = "Thanks for confirming. This first part is pretty basic, I just want to learn a bit about the house. "
+    cut = _chunk_point(buf, first=False)
+    assert buf[:cut] == "Thanks for confirming."
+    grown = _grow_first_send(buf, cut, 60)
+    assert buf[:grown].endswith("about the house.") and grown >= 60
+    assert _grow_first_send("Thanks for confirming. This first part", 22, 60) == 0      # wait for more text
+    assert _grow_first_send(buf, 99, 60) == 99                                          # long enough already
+
+
+def test_silence_cap_shortens_only_true_silence():
+    from app.voice_agent import g711
+    from app.voice_agent.playout import SilenceCap
+    import array, math
+    sil = bytes([g711.MULAW_SILENCE]) * 160
+    tone = g711.pcm_to_ulaw(array.array("h", [int(8000 * math.sin(2 * math.pi * 300 * i / 8000)) for i in range(160)]))
+    quiet = g711.pcm_to_ulaw(array.array("h", [int(300 * math.sin(2 * math.pi * 300 * i / 8000)) for i in range(160)]))   # a breath
+    cap = SilenceCap(260)
+    out = cap.feed(tone * 10 + sil * 60 + tone * 10) + cap.flush()        # 1.2 s of silence between speech
+    assert len(out) == (10 + 13 + 10) * 160 and cap.dropped == 47
+    cap = SilenceCap(260)
+    out = cap.feed(tone * 5 + quiet * 40 + tone * 5 + b"\xff" * 7) + cap.flush()
+    assert len(out) == 50 * 160 + 7 and cap.dropped == 0                  # quiet sound and a partial frame are kept
+
+
+def test_reply_tools_have_no_answer_saving():
+    from app.voice_agent import llm
+    assert llm.BG_TRACKER and "record_answers" not in [t["name"] for t in llm.REPLY_TOOLS]
+    assert {"end_call", "voicemail_detected"} <= {t["name"] for t in llm.REPLY_TOOLS}
+    txt = " ".join(b.get("text", "") for b in llm.build_system({}))
+    assert "record_answers" not in txt
+
+
+def test_tone_tag_once_per_reply_by_default(monkeypatch):
+    from app.voice_agent.session import CallSession
+    s = CallSession.__new__(CallSession); s._ev = lambda *a, **k: None
+    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "1")
+    assert s._voice_out("[concerned] Oh no. I'm so sorry.", first=True) == "[concerned] Oh no. I'm so sorry."

@@ -240,7 +240,7 @@ class Checklist:
     def note(self) -> str:
         have = [f"{k}={v}" for k, v in self.slots.items()]
         miss = self.missing()
-        lines = ["CALL STATE (system note, never read aloud; built from what you saved with record_answers):"]
+        lines = ["CALL STATE (system note, never read aloud; kept for you by the system from what the seller has said; it can be one turn behind):"]
         if have:
             lines.append("Already answered (don't re-ask; confirm briefly only if needed): " + "; ".join(have))
         if self.core_only:
@@ -257,7 +257,7 @@ class Checklist:
                          "Still missing after that: " + (", ".join(miss[1:]) or "nothing"))
         else:
             lines.append("Every tracked field is answered.")
-        lines.append("If you heard a fact that is not under \"Already answered\", save it now with record_answers.")
+        lines.append("A fact the seller gave in their very last turn may not be listed yet: trust what you heard.")
         fresh = [msg for key, msg in self._checks() if self._seen.get(key, 0) < 2]
         if fresh:
             lines.append("Clarify gently, ONE at a time, before the pass-off: " + " | ".join(fresh))

@@ -136,6 +136,40 @@ def typing_clip(seconds: float = 1.6) -> bytes:
     return _TYPING
 
 
+class SilenceCap:
+    """Shortens silent stretches in a streamed reply. The voice service sometimes leaves 0.9-1.5 s
+    between two sentences (a short first sentence voiced as its own piece). Only true silence is
+    shortened; quiet sounds such as a breath are left alone. Works on whole 20 ms frames."""
+
+    def __init__(self, max_ms: int = 260, floor_dbfs: float = -50.0):
+        self.keep = max(1, max_ms // 20)
+        self.floor = floor_dbfs
+        self.buf = b""
+        self.run = 0
+        self.dropped = 0
+
+    def feed(self, ulaw: bytes) -> bytes:
+        self.buf += ulaw
+        out = bytearray()
+        n = len(self.buf) - len(self.buf) % g711.FRAME_BYTES
+        for i in range(0, n, g711.FRAME_BYTES):
+            fr = self.buf[i:i + g711.FRAME_BYTES]
+            if g711.rms_dbfs(fr) < self.floor:
+                self.run += 1
+                if self.run > self.keep:
+                    self.dropped += 1
+                    continue
+            else:
+                self.run = 0
+            out += fr
+        self.buf = self.buf[n:]
+        return bytes(out)
+
+    def flush(self) -> bytes:
+        b, self.buf = self.buf, b""
+        return b
+
+
 class AudioConverter:
     """TTS output chunks (pcm_16000 / pcm_8000 / ulaw_8000) -> mu-law bytes."""
 

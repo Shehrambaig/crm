@@ -268,6 +268,51 @@ class SayGate:
         return ""
 
 
+# Answers are tracked in the background (user decision 2026-12-18). Saving them through a tool
+# inside the spoken reply left Sam silent when the model wrote only the tool call (5.5 s on
+# call 18) and made the reply after each save 0.3-0.5 s slower to start. 0 = old behaviour.
+BG_TRACKER = os.environ.get("VOICE_AGENT_BG_TRACKER", "1") != "0"
+REPLY_TOOLS = [t for t in TOOLS if t["name"] != "record_answers"]
+TRACK_SCHEMA = {
+    "type": "object",
+    "properties": {k: {"type": "string", "description": d} for k, d in SLOT_DESCRIPTIONS.items()},
+    "additionalProperties": False,
+}
+TRACK_SYSTEM = (
+    "You keep the notes for a phone call between a rep and a home seller. You get the rep's last line, what the "
+    "seller just said, and the notes so far. Return ONLY the fields the seller stated or corrected in what they "
+    "just said, in the seller's own terms and as short as possible (condition_1_10: \"6\"). Money in digits "
+    "(total_owed: \"150000\"). Use \"declined\" if they refused to answer the rep's question, \"n/a\" if it "
+    "plainly does not apply. Never guess, never copy a value that is already in the notes unchanged, never take a "
+    "fact from the rep's line unless the seller confirmed it. If nothing new was said, return {}.")
+
+
+async def track_answers(client: AsyncAnthropic, model: str, last_sam: str, seller: str, known: dict,
+                        timeout: float = 8.0) -> dict | None:
+    """New or corrected answers in the seller's last turn, or None on timeout/error."""
+    try:
+        r = await asyncio.wait_for(client.messages.create(
+            model=model,
+            max_tokens=600,
+            thinking={"type": "disabled"},
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": TRACK_SCHEMA}},
+            system=TRACK_SYSTEM,
+            messages=[{"role": "user", "content":
+                       f"Notes so far: {json.dumps(known) if known else '(none)'}\n\n"
+                       f"Rep's last line: {last_sam or '(none)'}\n\nSeller just said: {seller[-3000:]}"}],
+        ), timeout=timeout)
+        if r.stop_reason != "end_turn":
+            return None
+        out = json.loads(next((b.text for b in r.content if b.type == "text"), "") or "{}")
+        return {k: str(v).strip() for k, v in out.items() if k in SLOT_DESCRIPTIONS and str(v).strip()}
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001 - a missed note is caught by the after-call extraction
+        log.warning("answer tracking failed: %s", e)
+        return None
+
+
+
 @dataclass
 class TurnResult:
     unspoken: str = ""   # what the model wrote outside <say>: never voiced, logged
@@ -303,13 +348,16 @@ class Brain:
             model=self.model,
             max_tokens=max_tokens,
             system=self.system,
-            tools=TOOLS,
+            tools=self.reply_tools(),
             messages=messages,
             thinking={"type": "between_tools"},
             output_config={"effort": EFFORT},
             betas=[FALLBACK_BETA],
             fallbacks="default",
         )
+
+    def reply_tools(self) -> list:
+        return REPLY_TOOLS if BG_TRACKER else TOOLS
 
     async def keep_warm(self) -> None:
         """Keep the connection to Claude open for the whole call with a free request every

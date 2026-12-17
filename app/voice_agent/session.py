@@ -35,10 +35,10 @@ from collections import deque
 
 from . import ears, g711, judge
 from .checklist import Checklist
-from .llm import Brain, TurnResult, expressive_mode, free_mode, judge_monologue
+from .llm import BG_TRACKER, Brain, TurnResult, expressive_mode, free_mode, judge_monologue, track_answers
 from .tone import ToneLadder, split_lead_tag, tag_sentences
 from .ringback import RingDetector
-from .playout import typing_clip
+from .playout import SilenceCap, typing_clip
 from .playout import AudioConverter, Playout
 from .stt import ScribeStream
 from .tts import TTSPool
@@ -86,6 +86,9 @@ SHORT_STREAK = 4               # this many bare yeah/no answers in a row -> Sam 
 # The opener ends in a yes/no question, and the first reply of a call is the slow one on Claude's
 # side (2.8 s on call 17, on an open connection). So that reply is written while the opener
 # plays, for a plain "Yeah.", and used if the seller's answer is a plain yes. 0 = off.
+MIN_FIRST_SEND = int(os.environ.get("VOICE_AGENT_MIN_FIRST_SEND", "60"))   # characters; ElevenLabs: a shorter first piece is voiced alone, then a long pause
+SILENCE_CAP_MS = int(os.environ.get("VOICE_AGENT_SILENCE_CAP_MS", "260"))   # longest silence left inside a reply; 0 = off
+TAG_EVERY_SENTENCE = os.environ.get("VOICE_AGENT_TAG_EVERY_SENTENCE", "0") == "1"   # ElevenLabs 2026-12-18: a tag per sentence can add breaths
 PRE_DRAFT = os.environ.get("VOICE_AGENT_PRE_DRAFT", "1") != "0"
 PRE_DRAFT_TEXT = "Yeah."
 AFFIRM_RX = re.compile(
@@ -259,6 +262,7 @@ class CallSession:
         self.last_sam_text = ""
         self.spec: dict | None = None   # speculative draft {key, task, queue, result}
         self.pre_draft: dict | None = None   # the first reply, written while the opener plays
+        self._track_tasks: set = set()       # background answer tracking, one per seller turn
         self.cutins = 0
         self.badline_uses = 0
         self.barge_hold_until = 0.0
@@ -604,7 +608,7 @@ class CallSession:
         tag, every = getattr(self, "_reply_tone", (None, False))
         if not tag:
             return chunk
-        if every:
+        if every and TAG_EVERY_SENTENCE:
             return tag_sentences(chunk, tag)
         return f"[{tag}] {chunk}" if first else chunk
 
@@ -1102,9 +1106,9 @@ class CallSession:
                    "condition": "The seller is going into house-condition detail at the wrong point of the call. "}.get(
                        self.rant_reason, "")
             how = {"scale": "Under ~15 words: tell them you've got all that noted, then ask for THEIR one number, one to ten. "
-                            "Never suggest or offer a number or a range. Save what they said about the condition with record_answers.]",
+                            "Never suggest or offer a number or a range.]",
                    "condition": "Under ~18 words: tell them you've noted it and the specialist will go over the condition with them, "
-                                "then ask the next unanswered script question. Save what they said with record_answers.]"}.get(self.rant_reason)
+                                "then ask the next unanswered script question.]"}.get(self.rant_reason)
             note_extra = (f"\n[SYSTEM: the seller has been talking for about {int(floor)} seconds without answering. {why}"
                           f"You are cutting in NOW (cut-in #{self.cutins}). "
                           + (f"\"{name}…\" has ALREADY been said to get their attention; do not say the name again. " if name and "name" in self.pre else "")
@@ -1135,6 +1139,10 @@ class CallSession:
             self._drop_spec()
         self.spec = None
         self._ev("draft", used=bool(spec), **({"pre": True} if used_pre else {}))
+        if BG_TRACKER and not cutin and text.strip():
+            t = asyncio.create_task(self._track(self.last_sam_text, text))
+            self._track_tasks.add(t)
+            t.add_done_callback(self._track_tasks.discard)
         self.brain.add_user(user)
         self.reply_task = asyncio.create_task(self._reply(spec, note_extra))
 
@@ -1169,6 +1177,17 @@ class CallSession:
             self.brain.add_assistant(RECOVER_TEXT)
             self.last_sam_text = RECOVER_TEXT
 
+    async def _track(self, last_sam: str, seller: str) -> None:
+        """Background: note what the seller just said. Never delays Sam's reply; the checklist
+        he sees is updated for the next turn."""
+        t0 = time.monotonic()
+        got = await track_answers(self.brain.client, self.judge_model, last_sam, seller, dict(self.checklist.slots))
+        if not got or self.ended.is_set():
+            return
+        changed = self.checklist.record(got)
+        if changed:
+            self._ev("answers", saved={k: self.checklist.slots[k] for k in changed}, tracker_ms=round((time.monotonic() - t0) * 1000))
+
     def _apply_answers(self, res: TurnResult) -> None:
         """Save record_answers as soon as the model has finished writing, so a barge-in
         during playback can't lose them."""
@@ -1197,8 +1216,11 @@ class CallSession:
         async def pump_audio():
             n = 0
             total = 0
+            cap = SilenceCap(SILENCE_CAP_MS) if SILENCE_CAP_MS > 0 else None
             async for raw in tts.audio():
                 ul = conv.convert(raw)
+                if ul and cap:
+                    ul = cap.feed(ul)
                 if not ul:
                     continue
                 n += 1
@@ -1214,6 +1236,12 @@ class CallSession:
                 self.reply_marks.append((label, total))  # mu-law bytes of this reply up to this mark
                 self.playout.enqueue(ul, mark=label, stream=True)
             if self.playout:      # gone if the call ended inside this reply
+                tail = cap.flush() if cap else b""
+                if tail:
+                    total += len(tail)
+                    self.playout.enqueue(tail, stream=True)
+                if cap and cap.dropped:
+                    self._ev("silence_trimmed", ms=cap.dropped * 20)
                 self.playout.end_stream()
             return total
 
@@ -1267,6 +1295,15 @@ class CallSession:
             sent_any = False
             screening, held = True, False   # leading "notes to self" must never reach the voice
             said_all = False
+            asked = False                   # a question has gone to the voice: anything after it waits
+
+            def after_question(rest: str) -> str:
+                """Text that follows Sam's question. A second question is dropped (one per reply)."""
+                if asked and "?" in rest:
+                    self._ev("second_question_dropped", text=rest.strip()[:160])
+                    self.reply_text = self.reply_text.replace(rest, "", 1).rstrip() + " "
+                    return ""
+                return rest
             async for d in deltas:
                 buf += d
                 self.reply_text += d
@@ -1289,14 +1326,21 @@ class CallSession:
                             continue
                         screening = False
                         continue
+                    if asked:
+                        break                             # held until the reply is complete
                     cut = _chunk_point(buf, first=not sent_any and not self.expressive)
+                    if cut and not sent_any:
+                        cut = _grow_first_send(buf, cut, MIN_FIRST_SEND)   # 0 = wait for more text
                     if cut:
-                        await tts.feed(self._voice_out(buf[:cut], first=not sent_any), flush=not self.expressive)
+                        piece = buf[:cut]
+                        await tts.feed(self._voice_out(piece, first=not sent_any), flush=not self.expressive)
                         buf = buf[cut:]
                         sent_any = True
+                        asked = "?" in TAG_RX.sub("", piece)
                     break
                 if self.expressive and getattr(res, "say_done", False) and not said_all:
                     said_all = True                      # the spoken part is complete: speak it now,
+                    buf = after_question(buf)
                     if buf.strip() and not screening:    # don't wait for the tool call to finish
                         await tts.feed(self._voice_out(buf, first=not sent_any), flush=True)
                         buf, sent_any = "", True
@@ -1306,8 +1350,11 @@ class CallSession:
                 self._ev("meta_dropped", text=buf.strip())
                 self.reply_text = self.reply_text.replace(buf, "", 1)
                 buf = ""
+            buf = after_question(buf)
             if buf.strip():
                 await tts.feed(self._voice_out(buf, first=not sent_any), flush=True)
+            elif sent_any and asked:
+                await tts.flush()
             # The model is done: its tool calls are known before the audio finishes playing.
             if getattr(res, "unspoken", ""):
                 self._ev("note_unspoken", text=res.unspoken[:300])   # written outside <say>: never voiced
@@ -1401,6 +1448,8 @@ class CallSession:
         self._ev("end", why=why, gated_ms=self.gated_frames * 20)
         self._drop_spec()
         self._drop_pre_draft()
+        for t in list(self._track_tasks):
+            t.cancel()
         if getattr(self, "_warm_task", None):
             self._warm_task.cancel()
         if self._st_task and not self._st_task.done():
@@ -1466,6 +1515,18 @@ def _sentence_end(buf: str) -> int:
             continue
         return m.end()
     return 0
+
+
+def _grow_first_send(buf: str, cut: int, minimum: int) -> int:
+    """The first piece sent to the voice must be at least `minimum` characters, or the voice
+    service speaks it as a separate utterance with a long pause after it. Extends `cut` to a
+    later sentence end; 0 means no boundary is far enough yet (wait for more text)."""
+    while cut < minimum:
+        nxt = _chunk_point(buf[cut:], first=False)
+        if not nxt:
+            return 0
+        cut += nxt
+    return cut
 
 
 def _chunk_point(buf: str, *, first: bool) -> int:
