@@ -241,6 +241,7 @@ async def main() -> None:
     ap.add_argument("comm")
     ap.add_argument("--secs", type=float, default=600)
     ap.add_argument("--set", default=str(ROOT / "docs/ai-voice-research/accuracy-test/passoff-set"))
+    ap.add_argument("--voice", default="", choices=["", "bland"])
     ap.add_argument("--mode", default="script", choices=["script", "free", "realtime", "realtime-script"])
     a = ap.parse_args()
     set_dir = Path(a.set)
@@ -254,7 +255,7 @@ async def main() -> None:
 
     sess = (RealtimeCallSession if a.mode.startswith("realtime") else CallSession)(Lead(to="+15555550100", vars={
         "seller_first_name": persona.get("first_name") or "", "street": persona.get("street") or "",
-        "lead_channel": "reached out to us", "hbs_name": "Mike", "call_direction": "outbound", "mode": a.mode}))
+        "lead_channel": "reached out to us", "hbs_name": "Mike", "call_direction": "outbound", "mode": a.mode, "voice": a.voice}))
     tw = FakeTwilio(sess)
     sess.prepare()
     await asyncio.sleep(3.0)

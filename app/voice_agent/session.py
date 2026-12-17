@@ -40,6 +40,7 @@ from .playout import typing_clip
 from .playout import AudioConverter, Playout
 from .stt import ScribeStream
 from .tts import TTSPool
+from .tts_bland import BlandPool, use_bland
 
 log = logging.getLogger("voice_agent.session")
 
@@ -199,7 +200,7 @@ class CallSession:
         self._openers: list[str] = []   # how Sam's last replies began
         self._short_streak = 0
         self._short_cooldown = 0
-        self.tts = TTSPool()
+        self.tts = BlandPool() if use_bland(lead.vars) else TTSPool()   # Sam's voice: ElevenLabs (default) or Bland
         self.conv_fmt = self.tts.format
         self.playout: Playout | None = None
         self.stt: ScribeStream | None = None
