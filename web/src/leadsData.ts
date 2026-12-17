@@ -60,7 +60,8 @@ export const DEFAULT_QUERY: LeadsQuery = {
 const stubMode = () => {
   if (!import.meta.env.DEV || typeof location === "undefined") return false;
   const p = new URLSearchParams(location.search);
-  return p.has("leadsui") || p.has("devui");
+  // `agendasui` drives the agenda builder's live facets/counts off the same stub.
+  return p.has("leadsui") || p.has("devui") || p.has("agendasui");
 };
 
 export async function searchLeads(qy: LeadsQuery): Promise<LeadsResult> {

@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.voice_agent import routes as voice_agent_routes
-from app import ai, auth, coach, compliance, crm_store, mirror, phone_admin, phone_settings, podio_comms, presence, reconcile, reports, slack, strategy, tasks, team, telephony, transcribe, twilio_routes, twilio_telephony, webhooks
+from app import agendas, ai, auth, live_calls, coach, compliance, crm_store, handoff, lead_full, mirror, number_admin, phone_admin, phone_settings, playlists, podio_comms, presence, reconcile, reports, slack, slack_routes, strategy, tasks, team, telephony, transcribe, twilio_routes, twilio_telephony, vcard_routes, webhooks
 from app import calendar as gcal
 
 COOKIE = "crm_session"
@@ -157,20 +157,47 @@ async def _hook_health_loop(interval: int) -> None:
         await asyncio.sleep(interval)
 
 
+async def _number_intel_loop(interval: int) -> None:
+    """Keep the Numbers Hub caches warm: per-number usage costs (Twilio prices its
+    records asynchronously, so each pass re-walks the last couple of days) and the
+    Trust Hub / A2P registration statuses. All free read-only Twilio GETs; the /admin
+    UI also has explicit refresh buttons that run the same functions on demand."""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            await number_admin.sync_costs()
+        except Exception:  # noqa: BLE001 - a failed sweep must not kill the loop
+            log.exception("number cost sync failed")
+        try:
+            await number_admin.refresh_trust_cache()
+        except Exception:  # noqa: BLE001
+            log.exception("number trust refresh failed")
+        await asyncio.sleep(interval)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_pool()
     async with pool().acquire() as conn:  # idempotent — keeps crm.* schema self-applying
         await conn.execute(crm_store.DDL)
+        # v2 layered model: wrap legacy filter+strategy rows into playlists once.
+        migrated = await playlists.migrate_legacy_agendas(conn)
+        if migrated:
+            log.info("migrated %d legacy saved filters into playlists", migrated)
     s = get_settings()
     refresh_task: asyncio.Task | None = None
     reconcile_task: asyncio.Task | None = None
     hook_task: asyncio.Task | None = None
+    number_task: asyncio.Task | None = None
     podio_creds = bool(s.podio_username or s.podio_transactions_app_token)
     if podio_creds and s.crm_reconcile_secs > 0:
         reconcile_task = asyncio.create_task(_reconcile_loop(s.crm_reconcile_secs))
     if podio_creds and s.crm_hook_health_secs > 0:
         hook_task = asyncio.create_task(_hook_health_loop(s.crm_hook_health_secs))
+    if twilio_telephony.rest_configured():
+        number_task = asyncio.create_task(_number_intel_loop(6 * 3600))
+    # power dialer: wire the compliance gate + persistence, restore live sessions
+    await twilio_routes.pd_startup()
     if s.crm_mirror_enabled:
         # Build + warm the mirrors once on startup so reads hit the fast crm.*_mv path
         # immediately; fall back to public.* (MIRROR_READY stays False) if it can't.
@@ -188,7 +215,7 @@ async def lifespan(app: FastAPI):
             log.exception("mirror setup failed; falling back to public.* live reads")
         refresh_task = asyncio.create_task(_mirror_refresh_loop(s.crm_mirror_refresh_secs))
     yield
-    for t in (refresh_task, reconcile_task, hook_task):
+    for t in (refresh_task, reconcile_task, hook_task, number_task):
         if t is not None:
             t.cancel()
             try:
@@ -196,6 +223,8 @@ async def lifespan(app: FastAPI):
             except asyncio.CancelledError:
                 pass
     await podio_service.close_podio()
+    await twilio_routes.pd_shutdown()  # flush PD session snapshots before the pool closes
+    await twilio_telephony.aclose()
     await close_pool()
 
 
@@ -212,8 +241,12 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.include_router(webhooks.router)
 app.include_router(twilio_routes.router)
 app.include_router(phone_admin.admin_router)   # /api/admin/* — CRM_ADMIN_EMAILS only
+app.include_router(number_admin.router)        # /api/admin/numbers/* Numbers Hub — admins only
 app.include_router(phone_admin.agent_router)   # /api/inbox/* + /api/monitor/* — any signed-in agent
 app.include_router(team.router)                # /api/team/* + /api/chat/* — presence, metrics, chat
+app.include_router(handoff.router)             # /api/calls/handoff/* + its Twilio hooks — pass-offs
+app.include_router(slack_routes.router)        # /api/slack/* — per-agent Slack bridge (OAuth + events)
+app.include_router(vcard_routes.router)        # /api/vcard/send — Podio-button MMS of the team card
 app.include_router(voice_agent_routes.router)  # /api/voice-agent/* — our own Sam (raw ElevenLabs APIs), test-only
 
 # --- Session gate: every /api/* route needs a valid login EXCEPT the auth handshake
@@ -221,6 +254,8 @@ app.include_router(voice_agent_routes.router)  # /api/voice-agent/* — our own 
 # the lead data would be readable by anyone once the dashboard is publicly served.
 _OPEN_EXACT = {
     "/api/auth/login", "/api/auth/me", "/api/auth/logout", "/api/auth/dev-login",
+    "/api/slack/events",   # Slack Events API verifies X-Slack-Signature instead of the cookie
+    "/api/vcard/send",     # Podio GlobiFlow button — verifies CRM_VCARD_SECRET token, no cookie
     "/api/voice-agent/status",  # Twilio status callback — verifies X-Twilio-Signature instead
 }
 _OPEN_PREFIX = (
@@ -295,6 +330,10 @@ async def auth_callback(code: str | None = None, error: str | None = None) -> Re
             user = await auth.map_employee(
                 conn, ref.get("id") or prof.get("podio_user_id"), prof.get("email"), prof.get("name")
             )
+        if not user:
+            # Authenticated with Podio, but not on the employee roster — deny.
+            # (Add them to the `employees` table to grant access.)
+            return RedirectResponse(f"{s.crm_app_url}/?auth_error=unauthorized")
         session = auth.issue_jwt(user)
     except Exception:
         return RedirectResponse(f"{s.crm_app_url}/?auth_error=1")
@@ -306,7 +345,7 @@ async def auth_callback(code: str | None = None, error: str | None = None) -> Re
 
 @app.get("/api/auth/me")
 async def auth_me(crm_session: str | None = Cookie(default=None)) -> dict:
-    user = auth.verify_jwt(crm_session)
+    user = await _session_user(crm_session)
     if not user:
         raise HTTPException(401, "not authenticated")
     return {**user, "is_admin": phone_admin.is_admin(user)}
@@ -320,12 +359,18 @@ async def auth_logout(response: Response) -> dict:
 
 @app.get("/api/auth/dev-login")
 async def auth_dev_login(name: str = Query(...)) -> RedirectResponse:
-    """Dev-only: log in as an employee by name (CRM_DEV_AUTH=1). Real auth = Podio."""
+    """Dev-only: log in as an employee by name (CRM_DEV_AUTH=1). Real auth = Podio.
+
+    Hard prod-safety: refuses unless the app is served over plain HTTP (i.e. a local
+    dev origin). Even if CRM_DEV_AUTH is accidentally left on in production, the
+    https app URL there disables this credential-less login path."""
     s = get_settings()
-    if not s.crm_dev_auth:
+    if not s.crm_dev_auth or s.crm_app_url.startswith("https"):
         raise HTTPException(403, "dev auth disabled")
     async with pool().acquire() as conn:
         user = await auth.map_employee(conn, None, None, name)
+    if not user:
+        raise HTTPException(404, "unknown employee")
     resp = RedirectResponse(s.crm_app_url)
     resp.set_cookie(COOKIE, auth.issue_jwt(user), httponly=True, samesite="lax",
                     secure=False, max_age=auth.SESSION_DAYS * 86400, path="/")
@@ -473,10 +518,12 @@ async def _leads_universe() -> list[dict]:
     today = datetime.now(timezone.utc).date()
     closed = [x.lower() for x in CLOSED_STATUSES]
     async with pool().acquire() as conn:
+        # Synthetic test leads (podio_item_id >= 9999999000) are INCLUDED here on
+        # purpose: the Leads Database + playlist resolution all read this universe,
+        # and dial-test-mode smoke runs build playlists over the test numbers.
         rows = await conn.fetch(
             f"SELECT {LIST_COLS_TRIMMED} FROM crm.items WHERE app_id=$1 AND NOT deleted "
-            "AND (lead_status IS NULL OR lower(lead_status) <> ALL($2::text[])) "
-            "AND podio_item_id < 9999999000",
+            "AND (lead_status IS NULL OR lower(lead_status) <> ALL($2::text[]))",
             s.app_seller_leads,
             closed,
         )
@@ -637,6 +684,97 @@ async def lead_detail(podio_item_id: int) -> dict:
     return project_lead(dict(row))
 
 
+@app.get("/api/leads/{podio_item_id}/full")
+async def lead_full_detail(podio_item_id: int) -> dict:
+    """The whole Podio item, reconstructed into template-ordered sections for the
+    Lead Workspace (every field the Podio item view shows, typed + editable)."""
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow(
+            f"SELECT {DETAIL_COLS}, app_id, follow_up FROM crm.items WHERE podio_item_id=$1 AND NOT deleted",
+            podio_item_id,
+        )
+        supp = await compliance.suppressed_set(conn)
+    if not row:
+        raise HTTPException(404, "lead not found")
+    d = dict(row)
+    template = await lead_full.get_app_template(d["app_id"]) if d.get("app_id") else None
+    lead = project_lead(d)
+    lead["compliance"] = compliance.evaluate(lead.get("phones") or [], lead.get("market_state"), supp)
+    today = datetime.now(timezone.utc).date()
+    fu = d.get("follow_up")
+    lead["bucket"] = (
+        "none" if fu is None else "past_due" if fu < today else "today" if fu == today else "future"
+    )
+    return {"lead": lead, **lead_full.project_full(d, template)}
+
+
+class FieldWriteIn(BaseModel):
+    external_id: str
+    value: Any = None
+
+
+@app.post("/api/leads/{podio_item_id}/field")
+async def lead_field_write(podio_item_id: int, body: FieldWriteIn) -> dict:
+    """Edit one Podio field from the Lead Workspace: write through to Podio, then
+    patch the local mirror (fields_json / slim / lead_status / follow_up) so the
+    CRM reflects the change instantly (the item webhook re-syncs the truth later)."""
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT app_id, fields_json, slim FROM crm.items WHERE podio_item_id=$1 AND NOT deleted",
+            podio_item_id,
+        )
+    if not row:
+        raise HTTPException(404, "lead not found")
+    d = dict(row)
+    fdef = await lead_full.find_field_def(d["app_id"], d, body.external_id)
+    if not fdef:
+        raise HTTPException(404, f"unknown field {body.external_id!r}")
+    try:
+        payload = lead_full.build_podio_payload(fdef["type"], fdef.get("multiple", False), body.value)
+    except lead_full.FieldWriteError as e:
+        raise HTTPException(400, str(e)) from e
+
+    try:  # write through to Podio FIRST — the mirror only changes if Podio accepted it
+        if payload is None:
+            c = await podio_service.get_podio()
+            await c.request("DELETE", f"/item/{podio_item_id}/value/{body.external_id}")
+        else:
+            await podio_service.set_field(podio_item_id, body.external_id, payload)
+    except Exception as e:  # noqa: BLE001 — surface the Podio failure to the UI
+        raise HTTPException(502, f"Podio rejected the update: {str(e)[:300]}") from e
+
+    values = lead_full.stored_values(fdef["type"], payload, fdef.get("options"))
+    fields_json = lead_full.patch_fields_json(d.get("fields_json"), fdef, values)
+    slim = lead_full.patch_slim(d.get("slim"), body.external_id, values)
+    lead_status = None
+    if body.external_id == "lead-status":
+        lead_status = values[0]["value"]["text"] if values else None
+    follow_up = None
+    if body.external_id == "task":
+        follow_up = date.fromisoformat(values[0]["start_date"]) if values else None
+    async with pool().acquire() as conn:
+        # NB: the pool's jsonb codec already json.dumps-encodes params — pass the
+        # raw objects (json.dumps here would double-encode the column into a string)
+        await conn.execute(
+            "UPDATE crm.items SET fields_json=$2, slim=$3, "
+            "lead_status=CASE WHEN $4 THEN $5 ELSE lead_status END, "
+            "follow_up=CASE WHEN $6 THEN $7 ELSE follow_up END, synced_at=now() "
+            "WHERE podio_item_id=$1",
+            podio_item_id,
+            fields_json,
+            slim,
+            body.external_id == "lead-status", lead_status,
+            body.external_id == "task", follow_up,
+        )
+    return {
+        "ok": True,
+        "field": {
+            "ext": body.external_id,
+            "value": lead_full.extract_value(fdef["type"], values),
+        },
+    }
+
+
 @app.get("/api/leads/{podio_item_id}/communications")
 async def lead_communications(podio_item_id: int) -> dict:
     """Call/SMS/voicemail history for a lead, matched by phone number."""
@@ -672,6 +810,63 @@ async def lead_communications(podio_item_id: int) -> dict:
                 list(phones),
             )
         return {"communications": [_clean(dict(r)) for r in rows]}
+
+
+# Oscar's comment-prefix system on Podio item comments: AN (closers), LN (follow-up
+# specialists), FN (4-days-no-answer — the only note smrtPhone shows while dialing).
+_NOTE_PREFIX = re.compile(r"^\s*(AN|LN|FN)\s*[-–—:]\s*", re.IGNORECASE)
+
+
+def _project_comment(c: dict) -> dict:
+    text = strip_html(c.get("rich_value") or c.get("value") or "") or ""
+    m = _NOTE_PREFIX.match(text)
+    return {
+        "id": c.get("comment_id"),
+        "who": (c.get("created_by") or {}).get("name"),
+        "when": c.get("created_on"),
+        "prefix": m.group(1).upper() if m else None,
+        "text": text[m.end():].strip() if m else text,
+    }
+
+
+@app.get("/api/leads/{podio_item_id}/comments")
+async def lead_comments(podio_item_id: int) -> dict:
+    """The lead's Podio comment stream (newest first) — where the AN/LN/FN call
+    notes live. Read straight from Podio; comments aren't mirrored locally."""
+    try:
+        c = await podio_service.get_podio()
+        comments = await c.get(f"/comment/item/{podio_item_id}")
+    except Exception as e:  # noqa: BLE001 — surface the Podio failure to the UI
+        raise HTTPException(502, f"Podio comments unavailable: {str(e)[:200]}") from e
+    out = [_project_comment(x) for x in (comments or []) if isinstance(x, dict)]
+    out.sort(key=lambda x: x.get("when") or "", reverse=True)
+    return {"comments": out}
+
+
+class CommentIn(BaseModel):
+    text: str
+    prefix: str | None = None  # AN | LN | FN
+    agent: str | None = None  # attribution suffix — Podio shows the integration user
+
+
+@app.post("/api/leads/{podio_item_id}/comment")
+async def lead_comment_write(podio_item_id: int, body: CommentIn) -> dict:
+    """Post an AN/LN/FN-prefixed call note as a real Podio item comment (what
+    smrtPhone + the team's Podio views read today)."""
+    text = (body.text or "").strip()
+    if not text:
+        raise HTTPException(400, "empty comment")
+    prefix = (body.prefix or "").strip().upper()
+    if prefix and prefix not in ("AN", "LN", "FN"):
+        raise HTTPException(400, "prefix must be AN, LN or FN")
+    full = f"{prefix} - {text}" if prefix else text
+    if body.agent:
+        full += f" — {body.agent}"
+    try:
+        created = await podio_service.add_comment(podio_item_id, full)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Podio rejected the comment: {str(e)[:200]}") from e
+    return {"ok": True, "comment": _project_comment(created if isinstance(created, dict) else {})}
 
 
 class AiIn(BaseModel):
@@ -1021,6 +1216,8 @@ class StrategyIn(BaseModel):
     sms_before_call: bool = False
     sms_before_delay_sec: int = 10
     vm_recording_id: int | None = None
+    parallel_lines: int = 1        # 1 = sequential; 2..4 = multi-line PD run
+    caller_numbers: list[str] = [] # outbound caller-ID pool (rotates per call)
 
 
 @app.get("/api/strategies")
@@ -1153,6 +1350,616 @@ async def mark_notifications_read_ep(body: NotifReadIn, crm_session: str | None 
     return {"ok": True, "marked": n}
 
 
+# ============================ MANAGE AGENDAS ============================
+# Saved lead filters (+ dial strategy) -> reusable week patterns -> a published
+# per-agent weekly plan. Materialization reuses the SAME lead universe + filter
+# predicate as /api/leads/search, so a saved agenda dials exactly what the builder
+# previewed. Every /api/* route here is already login-gated by require_session;
+# identity for created_by / notifications is read from the session cookie.
+_DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+class AgendaFilterIn(BaseModel):
+    q: str = ""
+    statuses: list[str] = Field(default_factory=list)
+    temps: list[str] = Field(default_factory=list)
+    states: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+    buckets: list[str] = Field(default_factory=list)
+    assigned: list[str] = Field(default_factory=list)
+    attempts: str = "any"
+    contacted: str = "any"
+
+
+class AgendaIn(BaseModel):
+    name: str
+    filter: AgendaFilterIn = Field(default_factory=AgendaFilterIn)
+    strategy_id: int | None = None
+    color: str | None = None
+    group_name: str | None = None
+    assignees: list[str] = Field(default_factory=list)   # emails; empty = global
+
+
+def _visible_rows(rows: list[dict], user: dict) -> list[dict]:
+    """Managers see everything; others see global + assigned-to-me + created-by-me.
+    Assignee tokens are emails when the employee has one, else lowercased names
+    (some employees rows have no email)."""
+    if user.get("is_manager"):
+        return rows
+    email = (user.get("email") or "").lower()
+    name = user.get("name") or ""
+    lname = name.lower()
+    def mine(r: dict) -> bool:
+        ass = r.get("assignees") or []
+        return not ass or (email and email in ass) or (lname and lname in ass) or r.get("created_by") == name
+    return [r for r in rows if mine(r)]
+
+
+def _scoped_assignees(user: dict, assignees: list[str]) -> list[str]:
+    """Non-managers can't publish global or assign others — their items are personal."""
+    if user.get("is_manager"):
+        return assignees
+    token = (user.get("email") or user.get("name") or "").lower()
+    return [token] if token else []
+
+
+async def _session_user(crm_session: str | None) -> dict:
+    """JWT for identity, DB for authorization: the session token lives for days,
+    so is_manager/team frozen inside it can go stale (bit the Admin account
+    2026-07-14). Re-map against the employees table; fall back to the token
+    payload on a DB blip."""
+    user = auth.verify_jwt(crm_session)
+    if not user:
+        return {}
+    try:
+        async with pool().acquire() as conn:
+            fresh = await auth.map_employee(conn, user.get("podio_user_id"), user.get("email"), user.get("name"))
+        if fresh:
+            return fresh
+    except Exception:  # noqa: BLE001 - degrade to the token payload, never 500 auth
+        pass
+    return user
+
+
+class PatternSlotIn(BaseModel):
+    day: int
+    slot: str
+    agenda_id: int
+    position: int = 0
+
+
+class PatternIn(BaseModel):
+    name: str
+    slots: list[PatternSlotIn] = Field(default_factory=list)
+
+
+class AgendaCellIn(BaseModel):
+    member_email: str | None = None
+    member_name: str
+    day: int
+    slot: str
+    agenda_id: int
+    pattern_id: int | None = None
+    scope_to_member: bool = False   # also require lead.assigned_to == member (per-agent scoping)
+
+
+class PlanIn(BaseModel):
+    week_start: str
+    cells: list[AgendaCellIn] = Field(default_factory=list)
+
+
+class PublishIn(BaseModel):
+    week_start: str
+    cells: list[AgendaCellIn] = Field(default_factory=list)
+    resolution: str = "proceed"   # proceed = keep overlaps | dedupe = a lead lands in its first block only
+
+
+class AssignmentEditIn(BaseModel):
+    agenda_id: int | None = None
+    status: str | None = None
+
+
+@app.get("/api/agendas")
+async def list_agendas_ep(crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    async with pool().acquire() as conn:
+        rows = await agendas.list_agendas(conn)
+    return {"agendas": _visible_rows(rows, user)}
+
+
+@app.post("/api/agendas")
+async def create_agenda_ep(body: AgendaIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    data = body.model_dump()
+    data["created_by"] = user.get("name")
+    data["assignees"] = _scoped_assignees(user, data.get("assignees") or [])
+    try:
+        async with pool().acquire() as conn:
+            return await agendas.create_agenda(conn, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/agendas/{aid}")
+async def update_agenda_ep(aid: int, body: AgendaIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    data = body.model_dump()
+    data["assignees"] = _scoped_assignees(user, data.get("assignees") or [])
+    try:
+        async with pool().acquire() as conn:
+            existing = await agendas.get_agenda(conn, aid)
+            if not existing:
+                raise HTTPException(404, "agenda not found")
+            if not user.get("is_manager") and existing.get("created_by") != user.get("name"):
+                raise HTTPException(403, "not your filter")
+            updated = await agendas.update_agenda(conn, aid, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not updated:
+        raise HTTPException(404, "agenda not found")
+    return updated
+
+
+@app.delete("/api/agendas/{aid}")
+async def delete_agenda_ep(aid: int, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    async with pool().acquire() as conn:
+        existing = await agendas.get_agenda(conn, aid)
+        if not existing:
+            raise HTTPException(404, "agenda not found")
+        if not user.get("is_manager") and existing.get("created_by") != user.get("name"):
+            raise HTTPException(403, "not your filter")
+        ok = await agendas.delete_agenda(conn, aid)
+    if not ok:
+        raise HTTPException(404, "agenda not found")
+    return {"ok": True}
+
+
+@app.post("/api/agendas/preview")
+async def preview_agenda_ep(body: AgendaFilterIn) -> dict:
+    """Live match count for an agenda filter (drives the Agenda Library cards)."""
+    universe = await _leads_universe()
+    today = datetime.now(timezone.utc).date()
+    filt = body.model_dump()
+    n = sum(1 for l in universe if agendas.matches(l, filt, today))
+    return {"count": n, "universe": len(universe)}
+
+
+# ---- Playlists (ordered filters + ONE dialing pattern) & Agenda plans ------- #
+class PlaylistIn(BaseModel):
+    name: str
+    filter_ids: list[int] = Field(default_factory=list)
+    strategy_id: int | None = None
+    # per-filter pattern overrides {"<filter_id>": strategy_id}; missing = playlist default
+    filter_patterns: dict[str, int] = Field(default_factory=dict)
+    color: str | None = None
+    group_name: str | None = None
+    assignees: list[str] = Field(default_factory=list)
+
+
+class PlaylistPreviewIn(BaseModel):
+    filter_ids: list[int] = Field(default_factory=list)
+
+
+class AgendaPlanIn(BaseModel):
+    name: str
+    playlist_ids: list[int] = Field(default_factory=list)
+    assignees: list[str] = Field(default_factory=list)
+
+
+@app.get("/api/playlists")
+async def list_playlists_ep(crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    async with pool().acquire() as conn:
+        rows = await playlists.list_playlists(conn)
+    return {"playlists": _visible_rows(rows, user)}
+
+
+@app.post("/api/playlists")
+async def create_playlist_ep(body: PlaylistIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    data = body.model_dump()
+    data["created_by"] = user.get("name")
+    data["assignees"] = _scoped_assignees(user, data.get("assignees") or [])
+    try:
+        async with pool().acquire() as conn:
+            return await playlists.create_playlist(conn, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/playlists/{pid}")
+async def update_playlist_ep(pid: int, body: PlaylistIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    data = body.model_dump()
+    data["assignees"] = _scoped_assignees(user, data.get("assignees") or [])
+    try:
+        async with pool().acquire() as conn:
+            existing = await playlists.get_playlist(conn, pid)
+            if not existing:
+                raise HTTPException(404, "playlist not found")
+            if not user.get("is_manager") and existing.get("created_by") != user.get("name"):
+                raise HTTPException(403, "not your playlist")
+            updated = await playlists.update_playlist(conn, pid, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not updated:
+        raise HTTPException(404, "playlist not found")
+    return updated
+
+
+@app.delete("/api/playlists/{pid}")
+async def delete_playlist_ep(pid: int, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    async with pool().acquire() as conn:
+        existing = await playlists.get_playlist(conn, pid)
+        if not existing:
+            raise HTTPException(404, "playlist not found")
+        if not user.get("is_manager") and existing.get("created_by") != user.get("name"):
+            raise HTTPException(403, "not your playlist")
+        ok = await playlists.delete_playlist(conn, pid)
+    if not ok:
+        raise HTTPException(404, "playlist not found")
+    return {"ok": True}
+
+
+@app.post("/api/playlists/preview")
+async def preview_playlist_ep(body: PlaylistPreviewIn) -> dict:
+    """Live union count for an ordered filter set (playlist cards + builder)."""
+    universe = await _leads_universe()
+    today = datetime.now(timezone.utc).date()
+    async with pool().acquire() as conn:
+        ids, _ = await playlists.resolve_playlist(conn, {"filter_ids": body.filter_ids}, universe, today)
+    return {"count": len(ids), "universe": len(universe)}
+
+
+@app.post("/api/playlists/{pid}/play")
+async def play_playlist_ep(pid: int, crm_session: str | None = Cookie(default=None)) -> dict:
+    """Materialize a FRESH run of this playlist for the caller: resolve the
+    filters live, create a crm.tasks row (leads + strategy), return its id —
+    the frontend then drives the existing openTask flow."""
+    user = await _session_user(crm_session)
+    if not user.get("name"):
+        raise HTTPException(401, "login required")
+    async with pool().acquire() as conn:
+        pl = await playlists.get_playlist(conn, pid)
+        if not pl:
+            raise HTTPException(404, "playlist not found")
+        if not user.get("is_manager") and not playlists.visible_to(pl, user.get("email"), user.get("name")) and pl.get("created_by") != user.get("name"):
+            raise HTTPException(403, "not your playlist")
+        universe = await _leads_universe()
+        today = datetime.now(timezone.utc).date()
+        lead_ids, lead_strats = await playlists.resolve_playlist(conn, pl, universe, today)
+        if not lead_ids:
+            return {"task_id": 0, "count": 0}
+        t = await tasks.create_task(
+            conn, name=pl["name"], strategy_id=pl.get("strategy_id"),
+            assignee=user["name"], created_by=user["name"], lead_ids=lead_ids,
+            lead_strategies=lead_strats,
+        )
+    return {"task_id": t["id"], "count": len(lead_ids)}
+
+
+@app.get("/api/agenda-plans")
+async def list_plans_ep(crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    async with pool().acquire() as conn:
+        rows = await playlists.list_plans(conn)
+    return {"plans": _visible_rows(rows, user)}
+
+
+@app.post("/api/agenda-plans")
+async def create_plan_ep(body: AgendaPlanIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    data = body.model_dump()
+    data["created_by"] = user.get("name")
+    data["assignees"] = _scoped_assignees(user, data.get("assignees") or [])
+    try:
+        async with pool().acquire() as conn:
+            return await playlists.create_plan(conn, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/agenda-plans/{pid}")
+async def update_plan_ep(pid: int, body: AgendaPlanIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    data = body.model_dump()
+    data["assignees"] = _scoped_assignees(user, data.get("assignees") or [])
+    try:
+        async with pool().acquire() as conn:
+            updated = await playlists.update_plan(conn, pid, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not updated:
+        raise HTTPException(404, "agenda not found")
+    return updated
+
+
+@app.delete("/api/agenda-plans/{pid}")
+async def delete_plan_ep(pid: int, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    if not user.get("is_manager"):
+        raise HTTPException(403, "managers only")
+    async with pool().acquire() as conn:
+        ok = await playlists.delete_plan(conn, pid)
+    if not ok:
+        raise HTTPException(404, "agenda not found")
+    return {"ok": True}
+
+
+# --- Weekly assignment grid ("Assigned Agendas" tab) ------------------------
+class ScheduleCellIn(BaseModel):
+    week_start: str
+    member_email: str
+    member_name: str | None = None
+    day: int
+    plan_id: int | None = None  # None clears the cell
+
+
+class ScheduleCopyIn(BaseModel):
+    from_week: str
+    to_week: str
+
+
+@app.get("/api/agenda-schedule")
+async def get_schedule_ep(week_start: str, crm_session: str | None = Cookie(default=None)) -> dict:
+    await _session_user(crm_session)
+    try:
+        wk = date.fromisoformat(week_start)
+    except ValueError:
+        raise HTTPException(400, "bad week_start (want YYYY-MM-DD)")
+    async with pool().acquire() as conn:
+        cells = await playlists.list_schedule(conn, wk)
+    return {"week_start": week_start, "cells": cells}
+
+
+@app.put("/api/agenda-schedule/cell")
+async def set_schedule_cell_ep(body: ScheduleCellIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    if not user.get("is_manager"):
+        raise HTTPException(403, "managers only")
+    try:
+        wk = date.fromisoformat(body.week_start)
+    except ValueError:
+        raise HTTPException(400, "bad week_start (want YYYY-MM-DD)")
+    if not 0 <= body.day <= 4:
+        raise HTTPException(400, "day must be 0..4 (Mon..Fri)")
+    member_email = (body.member_email or "").strip().lower()
+    if not member_email:
+        raise HTTPException(400, "member_email required")
+    async with pool().acquire() as conn:
+        if body.plan_id is None:
+            await playlists.clear_schedule_cell(conn, week_start=wk, member_email=member_email, day=body.day)
+        else:
+            if not await playlists.plan_exists(conn, body.plan_id):
+                raise HTTPException(404, "agenda not found")
+            await playlists.set_schedule_cell(
+                conn, week_start=wk, member_email=member_email,
+                member_name=(body.member_name or "").strip() or None,
+                day=body.day, plan_id=body.plan_id, created_by=user.get("name"),
+            )
+    return {"ok": True}
+
+
+@app.post("/api/agenda-schedule/copy")
+async def copy_schedule_ep(body: ScheduleCopyIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = await _session_user(crm_session)
+    if not user.get("is_manager"):
+        raise HTTPException(403, "managers only")
+    try:
+        fw = date.fromisoformat(body.from_week)
+        tw = date.fromisoformat(body.to_week)
+    except ValueError:
+        raise HTTPException(400, "bad week (want YYYY-MM-DD)")
+    async with pool().acquire() as conn:
+        n = await playlists.copy_schedule_week(conn, from_week=fw, to_week=tw, created_by=user.get("name"))
+    return {"ok": True, "copied": n}
+
+
+@app.get("/api/agenda-patterns")
+async def list_patterns_ep() -> dict:
+    async with pool().acquire() as conn:
+        return {"patterns": await agendas.list_patterns(conn)}
+
+
+@app.post("/api/agenda-patterns")
+async def create_pattern_ep(body: PatternIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = auth.verify_jwt(crm_session) or {}
+    try:
+        async with pool().acquire() as conn:
+            return await agendas.create_pattern(
+                conn, name=body.name, slots=[s.model_dump() for s in body.slots],
+                created_by=user.get("name"),
+            )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/agenda-patterns/{pid}")
+async def update_pattern_ep(pid: int, body: PatternIn) -> dict:
+    try:
+        async with pool().acquire() as conn:
+            updated = await agendas.update_pattern(
+                conn, pid, name=body.name, slots=[s.model_dump() for s in body.slots],
+            )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not updated:
+        raise HTTPException(404, "pattern not found")
+    return updated
+
+
+@app.delete("/api/agenda-patterns/{pid}")
+async def delete_pattern_ep(pid: int) -> dict:
+    async with pool().acquire() as conn:
+        ok = await agendas.delete_pattern(conn, pid)
+    if not ok:
+        raise HTTPException(404, "pattern not found")
+    return {"ok": True}
+
+
+async def _materialize_cells(conn, cells: list[AgendaCellIn]):
+    """Resolve each cell's agenda filter against the lead universe -> per-cell
+    lead-id lists + cross-cell collisions (a lead landing in more than one block).
+    Returns (per_cell_ids, collisions, leads_by_id)."""
+    universe = await _leads_universe()
+    today = datetime.now(timezone.utc).date()
+    by_id = {l["podio_item_id"]: l for l in universe}
+    ag_cache: dict[int, dict | None] = {}
+    for c in cells:
+        if c.agenda_id not in ag_cache:
+            ag_cache[c.agenda_id] = await agendas.get_agenda(conn, c.agenda_id)
+    per_cell: list[list[int]] = []
+    for c in cells:
+        a = ag_cache.get(c.agenda_id)
+        if not a:
+            per_cell.append([])
+            continue
+        filt = a.get("filter") or {}
+        ids = []
+        for l in universe:
+            if not agendas.matches(l, filt, today):
+                continue
+            if c.scope_to_member and (l.get("assigned_to") or {}).get("title") != c.member_name:
+                continue
+            ids.append(l["podio_item_id"])
+        per_cell.append(ids)
+    owner: dict[int, list[int]] = {}
+    for idx, ids in enumerate(per_cell):
+        for lid in ids:
+            owner.setdefault(lid, []).append(idx)
+    collisions = []
+    for lid, idxs in owner.items():
+        if len(idxs) > 1:
+            l = by_id.get(lid) or {}
+            collisions.append({
+                "lead_id": lid,
+                "name": l.get("full_name") or l.get("title") or f"#{lid}",
+                "cells": [{
+                    "member_name": cells[i].member_name, "day": cells[i].day,
+                    "slot": cells[i].slot, "agenda_id": cells[i].agenda_id,
+                } for i in idxs],
+            })
+    collisions.sort(key=lambda x: x["name"].lower())
+    return per_cell, collisions, by_id
+
+
+@app.post("/api/agenda-assignments/plan")
+async def plan_assignments_ep(body: PlanIn) -> dict:
+    """Dry run: materialize the proposed cells and report collisions WITHOUT
+    persisting. Drives the 'these leads are already assigned to X' modal."""
+    async with pool().acquire() as conn:
+        per_cell, collisions, _ = await _materialize_cells(conn, body.cells)
+    cells_out = [
+        {**c.model_dump(), "lead_ids": ids, "count": len(ids)}
+        for c, ids in zip(body.cells, per_cell)
+    ]
+    return {"cells": cells_out, "collisions": collisions, "collision_count": len(collisions)}
+
+
+@app.post("/api/agenda-assignments/publish")
+async def publish_assignments_ep(body: PublishIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    """Persist the week's plan: materialize -> (optionally dedupe) -> one crm.tasks
+    row per non-empty block (that's what surfaces on the agent's Playlist page) ->
+    a per-member 'agenda assigned' bell notification."""
+    user = auth.verify_jwt(crm_session) or {}
+    creator = user.get("name") or "Unknown"
+    try:
+        week = date.fromisoformat(body.week_start)
+    except ValueError:
+        raise HTTPException(400, "invalid week_start (want YYYY-MM-DD)")
+    async with pool().acquire() as conn:
+        per_cell, _, _ = await _materialize_cells(conn, body.cells)
+        if body.resolution == "dedupe":
+            seen: set[int] = set()
+            deduped: list[list[int]] = []
+            for ids in per_cell:
+                keep = [lid for lid in ids if lid not in seen]
+                seen.update(keep)
+                deduped.append(keep)
+            per_cell = deduped
+        rows = []
+        summary: dict[str, dict] = {}
+        for c, ids in zip(body.cells, per_cell):
+            a = await agendas.get_agenda(conn, c.agenda_id)
+            aname = a["name"] if a else "Agenda"
+            strat = a["strategy_id"] if a else None
+            task_id = None
+            if ids:
+                dname = _DOW[c.day] if 0 <= c.day < len(_DOW) else f"Day {c.day}"
+                t = await tasks.create_task(
+                    conn, name=f"{aname} — {dname} {c.slot.capitalize()}",
+                    strategy_id=strat, assignee=c.member_name, created_by=creator, lead_ids=ids,
+                )
+                task_id = t["id"]
+            rows.append({
+                "member_email": c.member_email, "member_name": c.member_name,
+                "day": c.day, "slot": c.slot, "agenda_id": c.agenda_id,
+                "pattern_id": c.pattern_id, "lead_ids": ids, "task_id": task_id,
+            })
+            s = summary.setdefault(c.member_name, {"blocks": 0, "leads": 0})
+            s["blocks"] += 1
+            s["leads"] += len(ids)
+        await agendas.replace_week(conn, week, rows, creator)
+        for member, s in summary.items():
+            await tasks.notify(conn, member, "agenda_assigned", {
+                "week_start": body.week_start, "blocks": s["blocks"],
+                "leads": s["leads"], "from": creator,
+            })
+    return {"published": len(rows), "week_start": body.week_start}
+
+
+@app.get("/api/agenda-assignments")
+async def week_assignments_ep(week_start: str) -> dict:
+    try:
+        week = date.fromisoformat(week_start)
+    except ValueError:
+        raise HTTPException(400, "invalid week_start (want YYYY-MM-DD)")
+    async with pool().acquire() as conn:
+        return {"week_start": week_start, "assignments": await agendas.assignments_for_week(conn, week)}
+
+
+@app.get("/api/agenda-assignments/mine")
+async def my_assignments_ep(week_start: str, crm_session: str | None = Cookie(default=None)) -> dict:
+    user = auth.verify_jwt(crm_session) or {}
+    try:
+        week = date.fromisoformat(week_start)
+    except ValueError:
+        raise HTTPException(400, "invalid week_start (want YYYY-MM-DD)")
+    async with pool().acquire() as conn:
+        rows = await agendas.assignments_for_member(
+            conn, week, user.get("name") or "", user.get("email") or "",
+        )
+    return {"week_start": week_start, "assignments": rows}
+
+
+@app.put("/api/agenda-assignments/{aid}")
+async def edit_assignment_ep(aid: int, body: AssignmentEditIn) -> dict:
+    """Let the assignee swap the agenda in one of their blocks (re-materializes the
+    block's leads) or mark it done."""
+    async with pool().acquire() as conn:
+        current = await agendas.get_assignment(conn, aid)
+        if not current:
+            raise HTTPException(404, "assignment not found")
+        new_ids = None
+        if body.agenda_id is not None and body.agenda_id != current["agenda_id"]:
+            a = await agendas.get_agenda(conn, body.agenda_id)
+            if not a:
+                raise HTTPException(404, "agenda not found")
+            today = datetime.now(timezone.utc).date()
+            new_ids = [
+                l["podio_item_id"] for l in await _leads_universe()
+                if agendas.matches(l, a.get("filter") or {}, today)
+            ]
+        updated = await agendas.update_assignment(
+            conn, aid, agenda_id=body.agenda_id, lead_ids=new_ids, status=body.status,
+        )
+    if not updated:
+        raise HTTPException(404, "assignment not found")
+    return updated
+
+
 @app.get("/api/sms/templates")
 async def sms_templates() -> dict:
     """First-party SMS templates (crm.sms_templates, managed in /admin) for the
@@ -1272,6 +2079,7 @@ class DialerTokenIn(BaseModel):
     to: str
     callerid: str | None = None
     podio_item_id: int | None = None
+    state: str | None = None  # property state — calling-window / state-rule fallback
     contact_id: str | None = None
     contact_type: str | None = None
 
@@ -1281,8 +2089,15 @@ async def dialer_token(body: DialerTokenIn, crm_session: str | None = Cookie(def
     """Per-call params the browser passes to device.connect(). The allowlist gates
     HERE — and on the Twilio path the voice webhook re-checks server-side too (the
     connect params are client-controlled, so the browser is never the trust boundary)."""
-    if _test_blocked(body.to):
-        return {"ok": False, "blocked": True, "reasons": [_TEST_REASON]}
+    # Full hard gate (test allowlist, DNC, calling window in every possible zone,
+    # FL/OK/MD rules, per-day attempt caps). The voice webhook re-runs it.
+    try:
+        reasons = await twilio_routes.compliance_gate(body.to, body.state)
+    except Exception:  # noqa: BLE001 — a compliance check that can't run blocks
+        log.exception("dialer token compliance gate failed")
+        reasons = ["the compliance check is unavailable — try again shortly"]
+    if reasons:
+        return {"ok": False, "blocked": True, "reasons": reasons}
     callerid = body.callerid
     if not callerid:  # default to the agent's assigned caller ID (admin Users page)
         user = auth.verify_jwt(crm_session) or {}
@@ -1294,6 +2109,8 @@ async def dialer_token(body: DialerTokenIn, crm_session: str | None = Cookie(def
     params: dict[str, str | None] = {"To": twilio_telephony.normalize_e164(body.to), "CallerId": caller}
     if body.podio_item_id is not None:
         params["PodioItemId"] = str(body.podio_item_id)
+    if body.state:
+        params["LeadState"] = body.state
     return {"ok": True, "params": params}
 
 
@@ -1301,19 +2118,45 @@ class HangupIn(BaseModel):
     call_sid: str | None = None  # None => end EVERY live call on the account
 
 
+async def _call_belongs_to(call: dict, ident: str) -> bool:
+    """A browser leg is the user's when its from/to is client:<their identity>."""
+    me = f"client:{ident}"
+    return me in (call.get("from"), call.get("to"))
+
+
 @app.post("/api/dialer/hangup")
-async def dialer_hangup(body: HangupIn) -> dict:
-    """Kill switch. With a sid: end that call AND its child legs (conference lead
-    legs ride as children of the browser leg). Without a sid: end every
-    in-progress/ringing/queued call on the account — the orphan/runaway-dialer
-    stop that guarantees no process can keep dialing once an agent hits End."""
+async def dialer_hangup(body: HangupIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    """Kill switch. With a sid: end that call, its child legs, AND — for a manual
+    call — the REST-originated seller leg (it is NOT a Twilio child of the agent
+    leg, so ParentCallSid never finds it). Only the caller's own legs (managers:
+    any). Without a sid: end every live call on the account — managers only."""
+    user = await _session_user(crm_session)
+    ident = twilio_telephony.identity_for(user)
+    manager = bool(user.get("is_manager"))
     targets: list[str] = []
     try:
         if body.call_sid:
+            if not manager:
+                try:
+                    call = await twilio_telephony.fetch_call(body.call_sid)
+                    parent = call.get("parent_call_sid")
+                    mine = await _call_belongs_to(call, ident) or (
+                        bool(parent) and await _call_belongs_to(await twilio_telephony.fetch_call(parent), ident)
+                    )
+                except twilio_telephony.TwilioError:
+                    mine = False
+                if not mine:
+                    raise HTTPException(403, "that call is not yours")
             targets.append(body.call_sid)
             for c in await twilio_telephony.list_calls({"ParentCallSid": body.call_sid}):
                 targets.append(c["sid"])
+            lead_sid = await twilio_routes.cancel_manual_lead_leg(body.call_sid)
+            entry = live_calls.get(f"call-{body.call_sid}")
+            if entry and entry.lead_call_sid and entry.lead_call_sid != lead_sid:
+                targets.append(entry.lead_call_sid)  # bridged seller leg
         else:
+            if not manager:
+                raise HTTPException(403, "ending every call on the account is manager-only")
             for status in ("in-progress", "ringing", "queued"):
                 for c in await twilio_telephony.list_calls({"Status": status}):
                     targets.append(c["sid"])
@@ -1583,9 +2426,9 @@ async def transfer_call_ep(body: TransferIn) -> dict:
     if _test_blocked(body.to_number):
         return {"ok": False, "blocked": True, "reasons": [_TEST_REASON]}
     # Blind transfer: live-redirect the PSTN child leg (the lead) to dial the target;
-    # the agent's browser leg drops. Warm transfer needs a conference rebuild — TODO.
+    # the agent's browser leg drops. Warm transfer is the pass-off flow (app/handoff.py).
     if body.warm:
-        return {"ok": False, "error": "warm transfer isn't supported yet — use blind"}
+        return {"ok": False, "error": "use the Add call pass-off for a warm transfer"}
     try:
         kids = await twilio_telephony.child_calls(body.call_sid)
         live = next((c for c in kids if c.get("status") == "in-progress"), None)

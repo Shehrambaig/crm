@@ -31,9 +31,16 @@ export function InboxView(props: { onOpenLead: (id: number) => void }) {
   const [selected, setSelected] = useState<string | null>(null); // phone10
   const [vms, setVms] = useState<Voicemail[] | null>(null);
   const [vmUnread, setVmUnread] = useState(0);
+  // non-admin mailbox scope: the assigned numbers this inbox is limited to
+  const [scope, setScope] = useState<{ numbers: string[] } | null>(null);
 
   const loadThreads = useCallback(() => {
-    fetchThreads().then((d) => setThreads(d.threads)).catch(() => setThreads([]));
+    fetchThreads()
+      .then((d) => {
+        setThreads(d.threads);
+        setScope(d.scope ?? null);
+      })
+      .catch(() => setThreads([]));
   }, []);
   const loadVms = useCallback(() => {
     fetchVoicemails().then((d) => { setVms(d.voicemails); setVmUnread(d.unread); }).catch(() => setVms([]));
@@ -76,6 +83,13 @@ export function InboxView(props: { onOpenLead: (id: number) => void }) {
                 </button>
               ))}
             </div>
+            {scope && (
+              <p className="m-0 mt-2 px-1 text-[10px] leading-snug text-gray-400">
+                {scope.numbers.length
+                  ? `Your numbers: ${scope.numbers.map(fmtPhone).join(", ")}`
+                  : "No numbers assigned to you yet — an admin can assign one in Twilio → Assign & Route."}
+              </p>
+            )}
           </div>
 
           <div className="scroll min-h-0 flex-1 overflow-y-auto">

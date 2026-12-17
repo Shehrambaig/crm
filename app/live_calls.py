@@ -35,6 +35,7 @@ class LiveCall:
     status: str = "dialing"       # dialing | ringing | live | done
     started_at: float = field(default_factory=time.time)
     answered_at: float | None = None
+    agent_gone: bool = False      # the agent's leg ended (manual: never bridge after this)
 
 
 _calls: dict[str, LiveCall] = {}

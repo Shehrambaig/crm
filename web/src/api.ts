@@ -4,6 +4,14 @@ import { useEffect, useRef, useState } from "react";
 // call must carry that prefix. Vite injects BASE_URL ("/crm/" in prod, "/" in dev).
 export const API_BASE = (import.meta.env.BASE_URL || "/").replace(/\/$/, "");
 
+/** On-Call cockpit DEMO mode (`?oncalldemo`) — a live-box-safe way to show the
+ *  multi-line call cockpit to the team. Works in production (NOT dev-gated). Reads
+ *  still hit the backend (log in to see full lead data — point it at the test lead,
+ *  never a real seller), but every WRITE no-ops so nothing touches Podio and no real
+ *  call/SMS is ever placed. */
+export const onCallDemo = (): boolean =>
+  typeof location !== "undefined" && new URLSearchParams(location.search).has("oncalldemo");
+
 export type Bucket = "past_due" | "today" | "future" | "none";
 
 export interface Address {
@@ -90,6 +98,7 @@ export function postDisposition(
   id: number,
   body: { disposition: string; note?: string; follow_up?: string; agent?: string },
 ): Promise<{ ok: boolean; auto_text?: { sent: boolean; phone?: string; reason?: string } | null }> {
+  if (onCallDemo()) return Promise.resolve({ ok: true, auto_text: null });
   return postJSON(`/api/leads/${id}/disposition`, body);
 }
 export function postCall(id: number, phone: string): Promise<{ ok: boolean; tel?: string }> {
@@ -113,6 +122,10 @@ export interface Strategy {
   sms_before_call: boolean;
   sms_before_delay_sec: number;
   vm_recording_id: number | null;
+  /** 1 = sequential; 2..4 = the run goes through the multi-line Power Dialer */
+  parallel_lines: number;
+  /** outbound caller-ID pool — calls rotate through it (empty = dialer's own pick) */
+  caller_numbers: string[];
 }
 export type StrategyInput = Omit<Strategy, "id">;
 export interface SmsTemplate {
@@ -128,6 +141,38 @@ export async function fetchStrategies(): Promise<Strategy[]> {
 export async function fetchTemplates(): Promise<SmsTemplate[]> {
   const r = await fetch(API_BASE + "/api/sms/templates");
   return r.ok ? (await r.json()).templates : [];
+}
+
+// Full template rows + CRUD for the Set Strategy page's inline manager — templates
+// are team-shared assets like VM drop clips, so this is agent-level, not /admin.
+export interface ManagedSmsTemplate {
+  id: number;
+  name: string;
+  body: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+export async function fetchManagedTemplates(): Promise<ManagedSmsTemplate[]> {
+  const r = await fetch(API_BASE + "/api/sms/templates/manage");
+  return r.ok ? (await r.json()).templates : [];
+}
+export async function saveManagedTemplate(t: {
+  id?: number;
+  name: string;
+  body: string;
+  enabled: boolean;
+}): Promise<void> {
+  const r = await fetch(API_BASE + (t.id ? `/api/sms/templates/${t.id}` : "/api/sms/templates"), {
+    method: t.id ? "PUT" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: t.name, body: t.body, enabled: t.enabled }),
+  });
+  if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail || `save ${r.status}`);
+}
+export async function deleteManagedTemplate(id: number): Promise<void> {
+  const r = await fetch(API_BASE + `/api/sms/templates/${id}`, { method: "DELETE" });
+  if (!r.ok) throw new Error(`delete ${r.status}`);
 }
 export async function createStrategy(body: StrategyInput): Promise<Strategy> {
   const r = await fetch(API_BASE + "/api/strategies", {
@@ -228,7 +273,9 @@ export async function fetchVmRecordings(): Promise<VmRecording[]> {
 export async function uploadVmRecording(name: string, blob: Blob): Promise<{ ok: boolean; id?: number }> {
   const fd = new FormData();
   fd.append("name", name);
-  fd.append("file", blob, "vm.webm");
+  // the server stores the part's content type as the clip mime — name the file to match
+  const ext = blob.type.includes("wav") ? "wav" : blob.type.includes("mpeg") || blob.type.includes("mp3") ? "mp3" : "webm";
+  fd.append("file", blob, `vm.${ext}`);
   const r = await fetch(API_BASE + "/api/vm/recordings", { method: "POST", body: fd });
   return r.ok ? r.json() : { ok: false };
 }
@@ -283,8 +330,9 @@ export function fetchDialerToken(
   to: string,
   podio_item_id?: number,
   callerid?: string,
+  state?: string | null,
 ): Promise<DialerTokenResult> {
-  return postJSON("/api/dialer/token", { to, podio_item_id, callerid }) as Promise<DialerTokenResult>;
+  return postJSON("/api/dialer/token", { to, podio_item_id, callerid, state: state || undefined }) as Promise<DialerTokenResult>;
 }
 
 // Lead lookup for the Manual Dialer's search box (name / phone / address).
@@ -354,6 +402,8 @@ export interface TwilioPdSnapshot {
     humans_abandoned: number;
     abandon_rate: number;
     vm_dropped: number;
+    /** text-first SMS actually sent (pre-dial blast) */
+    texted?: number;
     completed: number;
   };
   legs: TwilioPdLeg[];
@@ -371,13 +421,24 @@ export function twilioPdStart(body: {
   leads: { lead_id: string; phone: string; name?: string; state?: string | null }[];
   lines?: number;
   caller_id?: string;
+  caller_numbers?: string[]; // pattern's outbound pool — dials rotate through it
   vm_clip_id?: number | null;
-  surplus_policy?: "hangup" | "message";
+  surplus_policy?: "message";
   surplus_clip_id?: number | null;
   sms_template_id?: number | null;
   sms_wait_secs?: number;
 }): Promise<TwilioPdStartResult> {
   return postJSONOrThrow("/api/twilio/pd/start", body);
+}
+export async function twilioPdActive(): Promise<{
+  session_id: string | null;
+  state?: string;
+  queued?: number;
+  completed?: number;
+  connect_params?: Record<string, string>;
+}> {
+  const r = await fetch(API_BASE + "/api/twilio/pd/active");
+  return r.ok ? r.json() : { session_id: null };
 }
 export async function twilioPdState(sessionId: string): Promise<TwilioPdSnapshot> {
   const r = await fetch(API_BASE + `/api/twilio/pd/${encodeURIComponent(sessionId)}/state`);
@@ -423,6 +484,8 @@ export interface AiPrep {
   model: string;
 }
 export async function postAi(id: number, kind: AiKind): Promise<AiPrep> {
+  if (onCallDemo())
+    return { kind, model: "demo", content: "**Demo mode** — live AI call-prep is off in the cockpit demo.\n\nOn a real call this returns a grounded NEPQ opener, the likely objections, and the next-best action for this seller." };
   const r = await fetch(API_BASE + `/api/leads/${id}/ai`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -494,6 +557,20 @@ export interface ChatMessage {
   mentions: string[];
   created_at: string;
 }
+
+export interface SlackMessage {
+  id: number;
+  channel_id: string;
+  channel_name: string | null;
+  slack_ts: string;
+  thread_ts: string | null;
+  slack_user_id: string | null;
+  author_name: string | null;
+  author_email: string | null;
+  body: string;
+  direction: "in" | "out";
+  created_at: string;
+}
 async function getTeamJSON<T>(url: string): Promise<T> {
   const res = await fetch(API_BASE + url);
   if (!res.ok) throw new Error(`${url} ${res.status}`);
@@ -501,10 +578,17 @@ async function getTeamJSON<T>(url: string): Promise<T> {
 }
 export const fetchTeamPresence = () => getTeamJSON<{ agents: PresenceAgent[] }>(`/api/team/presence`);
 export const fetchTeamMetrics = () => getTeamJSON<TeamMetrics>(`/api/team/metrics`);
-export const fetchChat = (beforeId?: number) =>
-  getTeamJSON<{ messages: ChatMessage[]; last_read_id: number; roster: { email: string; name: string }[] }>(
-    `/api/chat/messages${beforeId ? `?before_id=${beforeId}` : ""}`,
+export const fetchChat = (opts: { beforeId?: number; q?: string; since?: string; limit?: number } = {}) => {
+  const p = new URLSearchParams();
+  if (opts.beforeId) p.set("before_id", String(opts.beforeId));
+  if (opts.q) p.set("q", opts.q);
+  if (opts.since) p.set("since", opts.since);
+  if (opts.limit) p.set("limit", String(opts.limit));
+  const qs = p.toString();
+  return getTeamJSON<{ messages: ChatMessage[]; last_read_id: number; roster: { email: string; name: string }[] }>(
+    `/api/chat/messages${qs ? `?${qs}` : ""}`,
   );
+};
 export const postChat = (body: string): Promise<{ ok: boolean; message?: ChatMessage }> =>
   postJSON(`/api/chat/messages`, { body });
 export const postChatRead = (lastId: number) => postJSON(`/api/chat/read`, { last_id: lastId });
@@ -586,6 +670,108 @@ export function invalidateComms(id: number): void {
   commsCache.delete(id);
 }
 
+/* ----- Lead Workspace: the FULL Podio item, template-ordered sections of typed
+   fields (every field the Podio item view shows), plus per-field write-back. */
+export interface FieldOption {
+  id: number;
+  text: string;
+  color?: string | null;
+}
+export interface CatValue {
+  id: number;
+  text?: string | null;
+  color?: string | null;
+}
+export interface LeadField {
+  ext: string;
+  fid?: number | null;
+  label: string;
+  type: string;
+  help?: string | null;
+  value: unknown;
+  options?: FieldOption[] | null;
+  multiple?: boolean;
+  editable: boolean;
+  rich?: boolean;
+}
+export interface LeadSection {
+  key: string;
+  title: string;
+  fields: LeadField[];
+}
+export interface LeadFull {
+  lead: Lead;
+  sections: LeadSection[];
+  /** false = Podio app template unreachable; only fields with values are shown */
+  template: boolean;
+}
+export async function fetchLeadFull(id: number): Promise<LeadFull> {
+  const r = await fetch(API_BASE + `/api/leads/${id}/full`);
+  if (!r.ok) throw new Error(`lead ${r.status}`);
+  return r.json();
+}
+export async function saveLeadField(
+  id: number,
+  external_id: string,
+  value: unknown,
+): Promise<{ ok: boolean; field?: { ext: string; value: unknown }; error?: string }> {
+  if (onCallDemo()) return { ok: true, field: { ext: external_id, value } };
+  const r = await fetch(API_BASE + `/api/leads/${id}/field`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ external_id, value }),
+  });
+  if (!r.ok) {
+    let msg = `save failed (${r.status})`;
+    try {
+      msg = (await r.json()).detail || msg;
+    } catch {
+      /* keep the status message */
+    }
+    return { ok: false, error: msg };
+  }
+  return r.json();
+}
+
+/* ----- Podio item comments — the AN/LN/FN call-note stream (On-Call Workspace). */
+export interface LeadComment {
+  id: number | null;
+  who: string | null;
+  when: string | null;
+  /** AN = closers · LN = follow-up specialists · FN = 4-days-no-answer */
+  prefix: "AN" | "LN" | "FN" | null;
+  text: string;
+}
+export async function fetchLeadComments(id: number): Promise<LeadComment[]> {
+  const r = await fetch(API_BASE + `/api/leads/${id}/comments`);
+  if (!r.ok) throw new Error(`comments ${r.status}`);
+  return (await r.json()).comments ?? [];
+}
+export async function postLeadComment(
+  id: number,
+  text: string,
+  prefix?: string | null,
+  agent?: string | null,
+): Promise<{ ok: boolean; comment?: LeadComment; error?: string }> {
+  if (onCallDemo())
+    return { ok: true, comment: { id: Date.now(), who: agent ?? "You", when: new Date().toISOString(), prefix: (prefix as LeadComment["prefix"]) ?? null, text } };
+  const r = await fetch(API_BASE + `/api/leads/${id}/comment`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, prefix: prefix || null, agent: agent || null }),
+  });
+  if (!r.ok) {
+    let msg = `comment failed (${r.status})`;
+    try {
+      msg = (await r.json()).detail || msg;
+    } catch {
+      /* keep the status message */
+    }
+    return { ok: false, error: msg };
+  }
+  return r.json();
+}
+
 /** One agenda-projected lead, or null if it no longer belongs in the agenda (deleted /
  *  closed / not a seller lead). Used to patch a single SSE-changed row in place. */
 export async function fetchAgendaItem(id: number): Promise<Lead | null> {
@@ -648,6 +834,8 @@ export interface CrmTask {
   completed_at: string | null;
   leads?: Lead[]; // GET /api/tasks/{id} only
   strategy?: Strategy | null; // GET /api/tasks/{id} only
+  /** per-lead pattern map from a mixed-pattern playlist run: {"<podio_item_id>": strategy_id} */
+  lead_strategies?: Record<string, number>;
 }
 export interface CrmNotification {
   id: number;
@@ -712,7 +900,7 @@ export interface StreamEvent {
   status?: string;
   user?: string; // "notification": recipient name
   notification?: CrmNotification;
-  message?: ChatMessage; // "chat": a new team-chat message
+  message?: ChatMessage | SlackMessage; // "chat" | "slack": a new message
   agent?: PresenceAgent; // "presence": an agent's status/online changed
 }
 

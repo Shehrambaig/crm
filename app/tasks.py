@@ -29,6 +29,7 @@ def _task_row(r: asyncpg.Record) -> dict:
         "id": r["id"],
         "name": r["name"],
         "strategy_id": r["strategy_id"],
+        "lead_strategies": dict(r["lead_strategies"] or {}),
         "assignee": r["assignee"],
         "created_by": r["created_by"],
         "lead_ids": lead_ids,
@@ -55,11 +56,13 @@ def _notif_row(r: asyncpg.Record) -> dict:
 async def create_task(
     conn: asyncpg.Connection, *, name: str, strategy_id: int | None,
     assignee: str, created_by: str, lead_ids: list[int],
+    lead_strategies: dict[str, int] | None = None,
 ) -> dict:
     r = await conn.fetchrow(
-        "INSERT INTO crm.tasks(name, strategy_id, assignee, created_by, lead_ids) "
-        "VALUES($1,$2,$3,$4,$5) RETURNING *",
+        "INSERT INTO crm.tasks(name, strategy_id, assignee, created_by, lead_ids, lead_strategies) "
+        "VALUES($1,$2,$3,$4,$5,$6) RETURNING *",
         name, strategy_id, assignee, created_by, list(dict.fromkeys(lead_ids)),
+        lead_strategies or {},
     )
     return _task_row(r)
 

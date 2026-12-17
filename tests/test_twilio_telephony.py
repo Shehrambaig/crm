@@ -114,6 +114,27 @@ def test_identity_sanitization():
         == tt.identity_for_email("oscar.m@360homeoffers.com")
 
 
+def test_rest_encoding_preserves_list_params():
+    """Guards the pass-off add-teammate 400 (first live exercise 2026-07-21):
+    _rest used to str() every param, so add_participant's
+    StatusCallbackEvent=["answered", "completed"] reached Twilio as the literal
+    text "['answered', 'completed']" -> 400 code 16002 and the teammate was
+    never dialed. Lists must survive as string-lists (httpx -> repeated keys)."""
+    out = tt._encode({
+        "To": "+16623995216",
+        "Timeout": 25,
+        "Beep": "false",
+        "Label": None,
+        "StatusCallback": "https://crm.test/hook",
+        "StatusCallbackMethod": "POST",
+        "StatusCallbackEvent": ["answered", "completed"],
+    })
+    assert out["StatusCallbackEvent"] == ["answered", "completed"]
+    assert out["Timeout"] == "25"
+    assert "Label" not in out  # Nones dropped
+    assert tt._encode(None) == {} and tt._encode({}) == {}
+
+
 def test_twiml_escaping_and_shape():
     xml = tt.twiml(tt.verb_say('Hi "there" & <friends>'), tt.verb_hangup())
     assert xml.startswith('<?xml version="1.0" encoding="UTF-8"?><Response>')

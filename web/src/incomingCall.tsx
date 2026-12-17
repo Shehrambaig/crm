@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Phone, PhoneIncoming, PhoneSlash } from "@phosphor-icons/react";
 import { searchLeads, type LeadSearchHit } from "./api";
 import { useDialer } from "./dialer";
+import { fetchHandoffInvite, type HandoffInvite } from "./handoff";
 
 /* ============================================================================
  * Incoming-call banner — the browser-side answer surface for inbound calls.
@@ -39,12 +40,15 @@ function BannerCard({
   from,
   dialedLabel,
   lead,
+  passoff,
   onAnswer,
   onDecline,
 }: {
   from: string;
   dialedLabel?: string;
   lead: LeadSearchHit | null;
+  /** present when a teammate is pulling this agent into their live seller call */
+  passoff?: HandoffInvite | null;
   onAnswer: () => void;
   onDecline: () => void;
 }) {
@@ -55,23 +59,48 @@ function BannerCard({
         animate={{ opacity: 1, x: 0, scale: 1 }}
         exit={{ opacity: 0, x: 420, transition: { duration: 0.22, ease: [0.4, 0, 1, 1] } }}
         transition={{ type: "spring", stiffness: 320, damping: 27 }}
-        className="w-[360px] overflow-hidden rounded-[20px] border border-gray-200/80 bg-white shadow-[0_24px_64px_-16px_rgba(16,185,129,0.35),0_12px_32px_-8px_rgba(0,0,0,0.18)]"
+        className={
+          "w-[360px] overflow-hidden rounded-[20px] border border-gray-200/80 bg-white " +
+          (passoff
+            ? "shadow-[0_24px_64px_-16px_rgba(124,58,237,0.35),0_12px_32px_-8px_rgba(0,0,0,0.18)]"
+            : "shadow-[0_24px_64px_-16px_rgba(16,185,129,0.35),0_12px_32px_-8px_rgba(0,0,0,0.18)]")
+        }
       >
-        {/* emerald hairline — the card reads "live" before any text is parsed */}
-        <div className="h-[3px] bg-gradient-to-r from-emerald-500 via-emerald-400 to-teal-400" />
+        {/* hairline — the card reads "live" before any text is parsed */}
+        <div
+          className={
+            "h-[3px] " +
+            (passoff
+              ? "bg-gradient-to-r from-violet-500 via-violet-400 to-fuchsia-400"
+              : "bg-gradient-to-r from-emerald-500 via-emerald-400 to-teal-400")
+          }
+        />
 
         {/* header — direction + which of our numbers is ringing */}
         <div className="flex items-center gap-2 px-4 pb-1 pt-3">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold tracking-[0.08em] text-emerald-700">
-            <span className="pulse-ring h-[5px] w-[5px] rounded-full bg-emerald-600 text-emerald-600" />
-            INCOMING CALL
-          </span>
-          {dialedLabel && <span className="ml-auto text-[10px] font-semibold text-gray-400">to {dialedLabel}</span>}
+          {passoff ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-50 px-2.5 py-1 text-[10px] font-bold tracking-[0.08em] text-violet-700">
+              <span className="pulse-ring h-[5px] w-[5px] rounded-full bg-violet-600 text-violet-600" />
+              PASS-OFF · {(passoff.operator || "a teammate").toUpperCase()} NEEDS YOU
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold tracking-[0.08em] text-emerald-700">
+              <span className="pulse-ring h-[5px] w-[5px] rounded-full bg-emerald-600 text-emerald-600" />
+              INCOMING CALL
+            </span>
+          )}
+          {!passoff && dialedLabel && (
+            <span className="ml-auto text-[10px] font-semibold text-gray-400">to {dialedLabel}</span>
+          )}
         </div>
 
-        {/* caller — matched lead, or just the number */}
+        {/* caller — matched lead / pass-off seller, or just the number */}
         <div className="flex items-center gap-3 px-4 pb-1 pt-2">
-          {lead?.full_name ? (
+          {passoff ? (
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-gradient-to-br from-violet-500 to-fuchsia-600 text-[15px] font-bold text-white shadow-inner">
+              {passoff.seller_name ? initials(passoff.seller_name) : <PhoneIncoming size={20} weight="duotone" />}
+            </span>
+          ) : lead?.full_name ? (
             <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-[15px] font-bold text-white shadow-inner">
               {initials(lead.full_name)}
             </span>
@@ -82,10 +111,12 @@ function BannerCard({
           )}
           <div className="min-w-0 flex-1">
             <p className="m-0 truncate text-[15px] font-bold leading-tight text-gray-900">
-              {lead?.full_name || fmtPhone(from)}
+              {passoff ? passoff.seller_name || fmtPhone(passoff.seller_phone || "") || "Live seller call" : lead?.full_name || fmtPhone(from)}
             </p>
             <p className="m-0 truncate text-[12px] text-gray-500">
-              {lead ? (
+              {passoff ? (
+                <>They'll brief you privately — the seller is on hold{passoff.seller_phone && <> · {fmtPhone(passoff.seller_phone)}</>}</>
+              ) : lead ? (
                 <>
                   {fmtPhone(from)}
                   {lead.property_address?.formatted && <> · {lead.property_address.formatted}</>}
@@ -94,7 +125,7 @@ function BannerCard({
                 "No matching lead"
               )}
             </p>
-            {lead?.lead_status && (
+            {!passoff && lead?.lead_status && (
               <span className="mt-1 inline-flex rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-500">
                 {lead.lead_status}
               </span>
@@ -151,13 +182,37 @@ export function IncomingCallBanner({
   // Lookup result keyed by WHO it was for — a result for a previous caller never
   // bleeds onto the next call's banner, with no state reset needed per ring.
   const [lookup, setLookup] = useState<{ for: string; hit: LeadSearchHit | null } | null>(null);
+  const [invite, setInvite] = useState<{ for: string; ctx: HandoffInvite } | null>(null);
+
+  const from = incoming?.from ?? "";
+  // A client: caller is a teammate pulling us into their live seller call — the
+  // pass-off registry has the context (who, and which seller). One quick retry:
+  // the ring can beat the registry write by a beat.
+  const isPassoff = from.startsWith("client:");
+  useEffect(() => {
+    if (!from || !isPassoff) return;
+    let on = true;
+    const load = (attempt: number) =>
+      fetchHandoffInvite()
+        .then((ctx) => {
+          if (!on) return;
+          if (ctx.found) setInvite({ for: from, ctx });
+          else if (attempt < 3) setTimeout(() => load(attempt + 1), 700);
+        })
+        .catch(() => {
+          /* the banner still works without context */
+        });
+    load(0);
+    return () => {
+      on = false;
+    };
+  }, [from, isPassoff]);
 
   // Caller-ID lookup: match the caller's digits against the lead universe (the
   // /api/leads/search phone match is substring-on-digits, so the bare 10 digits hit
   // any stored format). Renders progressively — number first, name when it lands.
-  const from = incoming?.from ?? "";
   useEffect(() => {
-    if (!from) return;
+    if (!from || isPassoff) return;
     const d = from.replace(/\D/g, "");
     const q = d.length === 11 && d.startsWith("1") ? d.slice(1) : d;
     if (q.length < 7) return; // too short to be a searchable number
@@ -172,15 +227,21 @@ export function IncomingCallBanner({
     return () => {
       on = false;
     };
-  }, [from]);
+  }, [from, isPassoff]);
   const lead = lookup?.for === from ? lookup.hit : null;
+  const passoff = isPassoff ? (invite?.for === from ? invite.ctx : { found: false }) : null;
 
   const answer = () => {
     acceptIncoming({
-      name: lead?.full_name || undefined,
-      podioItemId: lead?.podio_item_id,
+      name: (passoff ? passoff.seller_name : lead?.full_name) || undefined,
+      podioItemId: (passoff ? passoff.podio_item_id : lead?.podio_item_id) || undefined,
     });
-    onAnswered?.(lead);
+    if (passoff?.podio_item_id) {
+      // screen-pop the seller the teammate is handing over
+      onAnswered?.({ podio_item_id: passoff.podio_item_id, full_name: passoff.seller_name } as LeadSearchHit);
+    } else {
+      onAnswered?.(lead);
+    }
   };
 
   return (
@@ -191,6 +252,7 @@ export function IncomingCallBanner({
           // which of our numbers they dialed (useful when the team runs several)
           dialedLabel={callerIds[incoming.to] || fmtPhone(incoming.to)}
           lead={lead}
+          passoff={passoff}
           onAnswer={answer}
           onDecline={rejectIncoming}
         />
@@ -211,15 +273,22 @@ const DEMO_HIT: LeadSearchHit = {
 
 export function IncomingCallPreview() {
   const [state, setState] = useState<"ringing" | "answered" | "declined">("ringing");
+  const [passoff, setPassoff] = useState(false);
   return (
     <div className="grid h-full place-items-center bg-gray-50">
       <div className="text-center text-sm text-gray-400">
         <p className="font-semibold">?ringui — incoming-call banner preview</p>
         <p>state: {state}</p>
+        <button
+          onClick={() => setPassoff((p) => !p)}
+          className="mt-2 rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-semibold text-gray-600"
+        >
+          {passoff ? "Show inbound variant" : "Show pass-off variant"}
+        </button>
         {state !== "ringing" && (
           <button
             onClick={() => setState("ringing")}
-            className="mt-2 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white"
+            className="ml-2 mt-2 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white"
           >
             Ring again
           </button>
@@ -228,9 +297,14 @@ export function IncomingCallPreview() {
       <AnimatePresence>
         {state === "ringing" && (
           <BannerCard
-            from="+16025033011"
+            from={passoff ? "client:agent_oscar" : "+16025033011"}
             dialedLabel="Main line"
-            lead={DEMO_HIT}
+            lead={passoff ? null : DEMO_HIT}
+            passoff={
+              passoff
+                ? { found: true, operator: "Oscar", seller_name: "Derrek Shipley", seller_phone: "+16025033011" }
+                : null
+            }
             onAnswer={() => setState("answered")}
             onDecline={() => setState("declined")}
           />

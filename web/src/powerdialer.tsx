@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchVmRecordings,
+  twilioPdActive,
   twilioPdStart,
   twilioPdState,
   twilioPdStop,
@@ -18,9 +19,10 @@ import {
   type TwilioPdSnapshot,
   type VmRecording,
 } from "./api";
-import { connectPdSession, hangup as dialerHangup } from "./dialer";
+import { connectPdSession, hangup as dialerHangup, useDialer } from "./dialer";
 import { CoachStack, CoachToggle, useCoach, useCoachEnabled } from "./coach";
 import { LiveCoachPanel } from "./coachPanel";
+import { OnCallWorkspace, type CockpitLine, type CockpitLineState } from "./onCallWorkspace";
 
 function Badge({ ok, children }: { ok: boolean; children: React.ReactNode }) {
   return (
@@ -37,24 +39,34 @@ function Badge({ ok, children }: { ok: boolean; children: React.ReactNode }) {
 
 /** Entry point — the CRM runs entirely on its own Twilio account now (the smrtPhone
  *  campaign-puppet board was removed 2026-07-02). */
-export function PowerDialerBoard({ leads, devStub = false, strategy = null }: { leads?: Lead[]; devStub?: boolean; strategy?: Strategy | null }) {
-  return <TwilioPowerDialerBoard leads={leads} devStub={devStub} strategy={strategy} />;
+export function PowerDialerBoard({ leads, devStub = false, strategy = null, agentName }: { leads?: Lead[]; devStub?: boolean; strategy?: Strategy | null; agentName?: string }) {
+  return <TwilioPowerDialerBoard leads={leads} devStub={devStub} strategy={strategy} agentName={agentName} />;
 }
 
 /** The CRM-owned Twilio multi-line dialer (real audio bridge, server-side VM drop). */
-function TwilioPowerDialerBoard({ leads, devStub = false, strategy = null }: { leads?: Lead[]; devStub?: boolean; strategy?: Strategy | null }) {
+function TwilioPowerDialerBoard({ leads, devStub = false, strategy = null, agentName }: { leads?: Lead[]; devStub?: boolean; strategy?: Strategy | null; agentName?: string }) {
   const pool = leads && leads.length ? leads : devStub ? STUB_LEADS : [];
-  const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [lines, setLines] = useState(4);
+  // a parallel-pattern handoff arrives ready to run: its leads pre-selected and
+  // its line count applied (the agent can still adjust before starting)
+  const fromPattern = !!strategy && strategy.parallel_lines > 1;
+  const [selected, setSelected] = useState<Set<number>>(
+    () => new Set(fromPattern ? (leads ?? []).map((l) => l.podio_item_id) : []),
+  );
+  const [lines, setLines] = useState(fromPattern ? strategy!.parallel_lines : 4);
   const [clips, setClips] = useState<VmRecording[]>([]);
   // An assigned task's strategy pre-seeds the board config (VM clip + SMS fallback);
   // the agent can still change anything before starting.
   const [clipId, setClipId] = useState<number | "">(strategy?.vm_recording_id ?? "");
-  const [surplusPolicy, setSurplusPolicy] = useState<"hangup" | "message">("hangup");
+  // Abandoned calls always get the identification + press-9 opt-out message
+  // (FCC 64.1200(a)(7)); only the optional custom intro clip is choosable.
+  const surplusPolicy = "message" as const;
   const [surplusClipId, setSurplusClipId] = useState<number | "">("");
   const [templates, setTemplates] = useState<SmsTemplate[]>([]);
-  const [smsTplId, setSmsTplId] = useState<number | "">(strategy?.sms_enabled ? strategy?.sms_template_id ?? "" : "");
-  const [smsWait, setSmsWait] = useState(60);
+  // text-first maps from the pattern's "text before calling" (or its no-answer text)
+  const [smsTplId, setSmsTplId] = useState<number | "">(
+    strategy && (strategy.sms_before_call || strategy.sms_enabled) ? strategy.sms_template_id ?? "" : "",
+  );
+  const [smsWait, setSmsWait] = useState(strategy?.sms_before_call ? strategy.sms_before_delay_sec || 10 : 60);
   const [busy, setBusy] = useState<null | "start" | "stop">(null);
   const [error, setError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -71,6 +83,22 @@ function TwilioPowerDialerBoard({ leads, devStub = false, strategy = null }: { l
   );
   const [coachOn, setCoachOn] = useCoachEnabled();
   const coachCards = useCoach({ active: !!bridgedLeg && coachOn, lead: coachLead, callSecs: bridgedLeg?.secs ?? 0 });
+
+  // On-Call Workspace cockpit: every live line is a tab; whoever picks up, the
+  // operator is auto-shifted onto that lead's page. The board stays reachable
+  // behind "⚙ Session setup" for config + the full session log.
+  const [cockpit, setCockpit] = useState(false);
+  const [activeLeadId, setActiveLeadId] = useState<number | null>(null);
+  useEffect(() => {
+    if (sessionId) setCockpit(true); // session starts → straight into the cockpit
+  }, [sessionId]);
+  useEffect(() => {
+    const n = Number(bridgedLeadId);
+    if (Number.isFinite(n) && n > 0) {
+      setActiveLeadId(n); // a human answered → auto-shift to that line's lead
+      setCockpit(true);
+    }
+  }, [bridgedLeadId]);
 
   useEffect(() => {
     fetchVmRecordings().then(setClips).catch(() => {});
@@ -110,6 +138,8 @@ function TwilioPowerDialerBoard({ leads, devStub = false, strategy = null }: { l
           state: l.market_state,
         })),
         lines,
+        // the pattern's caller pool — server rotates dials through it
+        caller_numbers: strategy?.caller_numbers?.length ? strategy.caller_numbers : undefined,
         vm_clip_id: clipId === "" ? null : clipId,
         surplus_policy: surplusPolicy,
         surplus_clip_id: surplusPolicy === "message" && surplusClipId !== "" ? surplusClipId : null,
@@ -126,6 +156,40 @@ function TwilioPowerDialerBoard({ leads, devStub = false, strategy = null }: { l
       setBusy(null);
     }
   };
+
+  // On mount: a LIVE session for this agent always wins — a reloaded/lost page
+  // REATTACHES to it (UI + audio leg) instead of double-dialing the same leads.
+  // Otherwise a parallel-pattern Play means "start dialing NOW": auto-start so the
+  // operator lands straight in the On-Call cockpit with lines ringing — the setup
+  // screen is only for manual board-driven sessions. Ref-guarded so a StrictMode
+  // double-invoke can never originate two sessions.
+  const dialerNow = useDialer(); // mount-time status: is our audio leg already up?
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (devStub || autoStarted.current) return;
+    autoStarted.current = true;
+    (async () => {
+      try {
+        const act = await twilioPdActive();
+        if (act.session_id) {
+          setSessionId(act.session_id);
+          setCockpit(true);
+          // hard refresh dropped the parked audio leg — re-park it; after a mere
+          // tab hop the leg is still live and must not be doubled
+          const legUp = ["connecting", "ringing", "oncall"].includes(dialerNow.status);
+          if (!legUp) {
+            connectPdSession(act.session_id, act.connect_params ?? { Mode: "pd", Session: act.session_id })
+              .catch((e) => setError("Rejoin failed: " + ((e as Error)?.message || e)));
+          }
+          return;
+        }
+      } catch {
+        /* active-session probe failed — fall through to a fresh start */
+      }
+      if (fromPattern && !sessionId && selected.size) onStart();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const onStop = async () => {
     setBusy("stop");
@@ -167,6 +231,107 @@ function TwilioPowerDialerBoard({ leads, devStub = false, strategy = null }: { l
   const running = snap?.state === "running" || snap?.state === "waiting_agent";
   const total = snap ? snap.queue_left + snap.counters.completed + active.length : 0;
   const progress = snap && total > 0 ? Math.round((snap.counters.completed / total) * 100) : 0;
+
+  // until someone answers, the cockpit shows the first live line's lead
+  useEffect(() => {
+    if (activeLeadId != null || !active.length) return;
+    const n = Number(active[0].lead_id);
+    if (Number.isFinite(n) && n > 0) setActiveLeadId(n);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the leg set, not the array identity
+  }, [active.map((l) => l.lead_id).join(","), activeLeadId]);
+
+  // A playlist Play (or a lost-page rejoin) is mid-start: hold a takeover until the
+  // cockpit has its first snapshot — the operator must never see the setup screen.
+  // On a start/rejoin error we DO fall through to setup, where the error banner shows.
+  if ((fromPattern || sessionId) && !devStub && !error && !(cockpit && sessionId && snap)) {
+    const rejoining = !!sessionId && !fromPattern;
+    return (
+      <div className="grid h-full place-items-center bg-gray-50">
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-gray-200 bg-white px-10 py-8 shadow-sm">
+          <span className="relative flex h-3 w-3">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+            <span className="relative inline-flex h-3 w-3 rounded-full bg-emerald-500" />
+          </span>
+          <p className="m-0 text-[15px] font-bold text-gray-900">
+            {rejoining ? "Rejoining your live session…" : "Starting your lines…"}
+          </p>
+          {!rejoining && (
+            <p className="m-0 text-[12px] text-gray-500">
+              {strategy?.name} · {lines} line{lines > 1 ? "s" : ""} · {selected.size} leads
+              {strategy?.caller_numbers?.length ? ` · rotating ${strategy.caller_numbers.length} caller IDs` : ""}
+            </p>
+          )}
+          <p className="m-0 text-[11px] text-gray-400">Joining call audio — the cockpit opens as soon as dialing begins.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (cockpit && sessionId && snap) {
+    const phaseToState = (p: string): CockpitLineState =>
+      p === "bridged" || p === "answered"
+        ? "connected"
+        : p === "ringing"
+        ? "ringing"
+        : p === "dialing"
+        ? "dialing"
+        : p === "vm_dropping" || p === "vm_dropped"
+        ? "vm"
+        : "ended";
+    const cockpitLines: CockpitLine[] = active.map((l) => ({
+      key: l.call_sid || l.lead_id,
+      podioItemId: Number(l.lead_id) || 0,
+      name: l.name,
+      phone: l.phone,
+      state: phaseToState(l.phase),
+      secs: l.secs,
+      callSid: l.call_sid,
+    }));
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <OnCallWorkspace
+          id={activeLeadId ?? 0}
+          lines={cockpitLines}
+          onSelectLine={(l) => l.podioItemId && setActiveLeadId(l.podioItemId)}
+          playlist={{
+            name: "POWER DIALER",
+            total,
+            dialed: snap.counters.completed,
+            picked: snap.counters.humans_bridged,
+            vm: snap.counters.vm_dropped,
+            texted: snap.counters.texted,
+          }}
+          pd={{
+            onEndLine: (l) => l.callSid && twilioPdLineHangup(sessionId, l.callSid).catch(() => {}),
+            onVmLine: (l) => l.callSid && twilioPdLineVm(sessionId, l.callSid).catch(() => {}),
+            onStopSession: onStop,
+            onBoard: () => setCockpit(false),
+            log: snap.actions,
+            // pass-off: the bridged seller is lifted out of the session conference;
+            // dialing pauses until the operator's Device reconnects (Resume)
+            sessionId,
+            paused: snap.state === "passing_off",
+            onResume: () =>
+              connectPdSession(sessionId, { Mode: "pd", Session: sessionId }).catch(() => {}),
+          }}
+          coachCards={coachCards}
+          coachOn={coachOn}
+          onCoachToggle={setCoachOn}
+          onOpenFullCoach={() => setCoachFull(true)}
+          agentName={agentName}
+        />
+        {coachFull && (
+          <LiveCoachPanel
+            cards={coachCards}
+            lead={coachLead}
+            callSecs={bridgedLeg?.secs ?? 0}
+            live={!!bridgedLeg && coachOn}
+            onClose={() => setCoachFull(false)}
+          />
+        )}
+      </div>
+    );
+  }
 
   const stat = (label: string, value: React.ReactNode, tone = "text-gray-900") => (
     <div className="flex items-baseline justify-between border-b border-gray-50 py-2 last:border-0">
@@ -214,6 +379,14 @@ function TwilioPowerDialerBoard({ leads, devStub = false, strategy = null }: { l
           <span className={`h-2 w-2 rounded-full ${running ? "bg-emerald-500 pulse-ring" : "bg-gray-300"}`} />
           {sessionId ? (snap?.state ?? "starting…") : "no session"}
         </span>
+        {sessionId && (
+          <button
+            onClick={() => setCockpit(true)}
+            className="rounded-full bg-gray-900 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-black"
+          >
+            Open cockpit →
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-3 gap-4">
@@ -391,28 +564,20 @@ function TwilioPowerDialerBoard({ leads, devStub = false, strategy = null }: { l
                   </select>
                 </label>
               )}
-              <label className="block text-[11px] font-semibold text-gray-500">
-                If a human answers while you're busy
-                <select
-                  value={surplusPolicy}
-                  onChange={(e) => setSurplusPolicy(e.target.value as "hangup" | "message")}
-                  disabled={!!sessionId}
-                  className="mt-1 w-full rounded-lg border border-gray-200 px-2.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-400"
-                >
-                  <option value="hangup">hang up (counts as abandoned)</option>
-                  <option value="message">play the operator-busy message</option>
-                </select>
-              </label>
+              <p className="text-[11px] leading-snug text-gray-500">
+                If someone answers while you're busy, they hear who's calling, a callback number, and
+                "press 9 to opt out" — never a silent hangup.
+              </p>
               {surplusPolicy === "message" && (
                 <label className="block text-[11px] font-semibold text-gray-500">
-                  Operator-busy clip
+                  Busy-message intro clip (no sales pitch)
                   <select
                     value={surplusClipId}
                     onChange={(e) => setSurplusClipId(e.target.value === "" ? "" : Number(e.target.value))}
                     disabled={!!sessionId}
                     className="mt-1 w-full rounded-lg border border-gray-200 px-2.5 py-2 text-xs text-gray-800 outline-none focus:border-blue-400"
                   >
-                    <option value="">same as the VM clip</option>
+                    <option value="">spoken identification (default)</option>
                     {clips.map((c) => (
                       <option key={c.id} value={c.id}>{c.name}</option>
                     ))}

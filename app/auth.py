@@ -73,9 +73,24 @@ async def fetch_podio_profile(access_token: str) -> dict:
     }
 
 
-async def map_employee(conn: asyncpg.Connection, podio_user_id, email, name) -> dict:
-    """Resolve a Podio identity to an employees row (by podio_user_id, then email,
-    then name). Unknown users are admitted as basic agents."""
+def _allowed_domains() -> set[str]:
+    raw = get_settings().crm_allowed_email_domains or ""
+    return {d.strip().lower().lstrip("@") for d in raw.split(",") if d.strip()}
+
+
+def email_domain_allowed(email: str | None) -> bool:
+    """True if the email is on an allowed company domain (verified by Podio at login)."""
+    if not email or "@" not in email:
+        return False
+    return email.rsplit("@", 1)[-1].lower() in _allowed_domains()
+
+
+async def map_employee(conn: asyncpg.Connection, podio_user_id, email, name) -> dict | None:
+    """Resolve a Podio identity to a CRM user. Admitted if it matches an employees
+    row (by podio_user_id, then email, then name) OR the email is on an allowed
+    company domain. Returns None otherwise — the caller MUST treat that as "not
+    authorized" and refuse the session. (Admitting *any* Podio login would let
+    anyone on the internet read the CRM.)"""
     row = None
     if podio_user_id:
         row = await conn.fetchrow("SELECT * FROM employees WHERE podio_user_id=$1 LIMIT 1", int(podio_user_id))
@@ -83,16 +98,20 @@ async def map_employee(conn: asyncpg.Connection, podio_user_id, email, name) -> 
         row = await conn.fetchrow("SELECT * FROM employees WHERE lower(email)=lower($1) LIMIT 1", email)
     if not row and name:
         row = await conn.fetchrow("SELECT * FROM employees WHERE lower(name)=lower($1) LIMIT 1", name)
-    if row:
-        team = (row["team"] or "").lower()
-        return {
-            "name": row["name"], "email": row["email"], "team": team, "role": row["role"],
-            "avatar": row["avatar_url"], "podio_user_id": row["podio_user_id"],
-            "employee_id": str(row["id"]), "is_manager": team in MANAGER_TEAMS,
-        }
+    if not row:
+        # Not on the roster — admit only a verified company-domain email, as a basic agent.
+        if email_domain_allowed(email):
+            return {
+                "name": name or email.split("@")[0], "email": email, "team": "unknown",
+                "role": None, "avatar": None, "podio_user_id": podio_user_id,
+                "employee_id": None, "is_manager": False,
+            }
+        return None
+    team = (row["team"] or "").lower()
     return {
-        "name": name or "User", "email": email, "team": "unknown", "role": None,
-        "avatar": None, "podio_user_id": podio_user_id, "employee_id": None, "is_manager": False,
+        "name": row["name"], "email": row["email"], "team": team, "role": row["role"],
+        "avatar": row["avatar_url"], "podio_user_id": row["podio_user_id"],
+        "employee_id": str(row["id"]), "is_manager": team in MANAGER_TEAMS,
     }
 
 

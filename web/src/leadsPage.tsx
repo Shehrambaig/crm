@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createTask, fetchStrategies, fetchTeamMembers, type Lead, type Strategy, type TeamMember } from "./api";
+import { createTask, fetchStrategies, fetchTeamMembers, postSms, type Lead, type Strategy, type TeamMember } from "./api";
 import { tempMeta } from "./lib";
 import {
   DEFAULT_QUERY,
@@ -7,6 +7,7 @@ import {
   type LeadsQuery,
   type LeadsResult,
 } from "./leadsData";
+import { fetchAgendas, type Agenda } from "./agendas";
 
 /* ============================================================================
  * Leads Database — the page where every synced Podio seller lead lands.
@@ -15,12 +16,12 @@ import {
  * playlists that feed the Power Dialer.
  * ========================================================================== */
 
-const Ic = ({ d, s = 15, sw = 1.8 }: { d: ReactNode; s?: number; sw?: number }) => (
+export const Ic = ({ d, s = 15, sw = 1.8 }: { d: ReactNode; s?: number; sw?: number }) => (
   <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" className="block shrink-0">
     {d}
   </svg>
 );
-const I = {
+export const I = {
   search: (<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.2-3.2" /></>),
   chevD: <path d="m6 9 6 6 6-6" />,
   chevL: <path d="m15 6-6 6 6 6" />,
@@ -28,8 +29,8 @@ const I = {
   x: <path d="M6 6l12 12M18 6 6 18" />,
   bolt: <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" />,
   plus: <path d="M12 5v14M5 12h14" />,
-  export: (<><path d="M12 15V3m0 0 4 4m-4-4L8 7" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></>),
   phone: <path d="M15.5 14.5 13 17a15 15 0 0 1-6-6l2.5-2.5L8 4H4a16 16 0 0 0 16 16v-4z" />,
+  chat: (<><path d="M21 11a8 8 0 0 1-8 8H4l1.5-3A8 8 0 1 1 21 11z" /><path d="M8.5 10h7M8.5 13h4" /></>),
   filter: <path d="M3 5h18l-7 8v6l-4-2v-4z" />,
   sortAsc: <path d="M12 5v14m0-14 4 4m-4-4-4 4" />,
   sortDesc: <path d="M12 19V5m0 14 4-4m-4 4-4-4" />,
@@ -37,7 +38,7 @@ const I = {
   check: <path d="M5 13l4 4L19 7" />,
 };
 
-const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(" ");
+export const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(" ");
 
 const fmtPhone = (p?: string | null) => {
   const d = (p || "").replace(/\D/g, "").replace(/^1/, "");
@@ -50,18 +51,18 @@ const fmtDay = (iso?: string | null) => {
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 };
 
-const BUCKET_LABEL: Record<string, string> = { past_due: "Past due", today: "Today", future: "Upcoming", none: "Unscheduled" };
-const BUCKET_DOT: Record<string, string> = { past_due: "bg-red-500", today: "bg-amber-400", future: "bg-blue-400", none: "bg-gray-300" };
+export const BUCKET_LABEL: Record<string, string> = { past_due: "Past due", today: "Today", future: "Upcoming", none: "Unscheduled" };
+export const BUCKET_DOT: Record<string, string> = { past_due: "bg-red-500", today: "bg-amber-400", future: "bg-blue-400", none: "bg-gray-300" };
 
 /* Frosted material system, ported from the perfect-pixels reference:
  * PANEL — the big translucent container the whole page nests inside;
  * CARD  — near-opaque inner surfaces (rail, table) floating within it. */
-const PANEL = "rounded-[32px] border border-white/40 bg-white/25 shadow-[0_20px_60px_-20px_rgba(60,60,120,0.25)] backdrop-blur-xl";
-const CARD = "rounded-[28px] bg-white/85 shadow-[0_10px_30px_-15px_rgba(30,40,80,0.15)] backdrop-blur-md";
+export const PANEL = "rounded-[32px] border border-white/40 bg-white/25 shadow-[0_20px_60px_-20px_rgba(60,60,120,0.25)] backdrop-blur-xl";
+export const CARD = "rounded-[28px] bg-white/85 shadow-[0_10px_30px_-15px_rgba(30,40,80,0.15)] backdrop-blur-md";
 
 /* ------------------------------------------------------------------ rail -- */
 
-function Section(props: { title: string; active?: number; onClear?: () => void; children: ReactNode; defaultOpen?: boolean }) {
+export function Section(props: { title: string; active?: number; onClear?: () => void; children: ReactNode; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(!!props.defaultOpen);
   return (
     <div className="border-b border-gray-100/70 last:border-0">
@@ -89,7 +90,7 @@ function Section(props: { title: string; active?: number; onClear?: () => void; 
   );
 }
 
-function FacetList(props: {
+export function FacetList(props: {
   options: { value: string; count: number }[];
   selected: string[];
   onToggle: (v: string) => void;
@@ -128,7 +129,7 @@ function FacetList(props: {
   );
 }
 
-function Radios<T extends string>(props: { options: [T, string][]; value: T; onChange: (v: T) => void }) {
+export function Radios<T extends string>(props: { options: [T, string][]; value: T; onChange: (v: T) => void }) {
   return (
     <div className="space-y-px">
       {props.options.map(([v, label]) => (
@@ -202,7 +203,7 @@ function TaskMenu(props: {
         className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full bg-gray-900 px-4 text-[12px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(16,24,40,0.5)] transition-colors hover:bg-black"
       >
         <Ic d={I.check} s={13} sw={2.4} />
-        Create a task
+        Create Playlist
         <Ic d={I.chevD} s={12} />
       </button>
       {open && (
@@ -218,7 +219,7 @@ function TaskMenu(props: {
           }}
         >
           <div>
-            <label className="mb-1 block text-[10.5px] font-bold uppercase tracking-wider text-gray-400">Task name</label>
+            <label className="mb-1 block text-[10.5px] font-bold uppercase tracking-wider text-gray-400">Playlist name</label>
             <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={suggested} className={field} />
           </div>
           <div>
@@ -245,7 +246,95 @@ function TaskMenu(props: {
             disabled={!assignee || busy}
             className="w-full rounded-lg bg-emerald-600 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
           >
-            {busy ? "Creating…" : `Create task with ${props.count} lead${props.count === 1 ? "" : "s"}`}
+            {busy ? "Creating…" : `Create playlist with ${props.count} lead${props.count === 1 ? "" : "s"}`}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+/* Quick text to the one marked lead — a popover right in the toolbar, sent
+ * through the compliance-gated /api/leads/{id}/sms (server appends the STOP
+ * footer and re-checks suppression at send time). */
+function SmsMenu(props: { lead: Lead | null; disabledReason: string | null; onToast: (s: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [phone, setPhone] = useState("");
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open]);
+  useEffect(() => {
+    if (!open) { setMsg(""); setBusy(false); return; }
+    setPhone(props.lead?.phones?.[0] || "");
+  }, [open, props.lead]);
+  const field = "w-full rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[12px] text-gray-800 outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100";
+  const phones = props.lead?.phones || [];
+  return (
+    <div ref={ref} className="relative">
+      <TBtn
+        onClick={() => !props.disabledReason && setOpen((o) => !o)}
+        disabled={!!props.disabledReason}
+        title={props.disabledReason ?? (props.lead ? `Text ${props.lead.full_name || props.lead.title || fmtPhone(phones[0])}` : undefined)}
+      >
+        <Ic d={I.chat} s={13} /> Text
+      </TBtn>
+      {open && props.lead && (
+        <form
+          className="absolute left-0 top-10 z-30 w-80 space-y-2.5 rounded-2xl bg-white p-3 shadow-[0_2px_4px_rgba(16,24,40,0.06),0_20px_48px_-12px_rgba(16,24,40,0.25)] ring-1 ring-gray-100"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!msg.trim() || !phone || busy) return;
+            setBusy(true);
+            const r = (await postSms(props.lead!.podio_item_id, phone, msg.trim())) as { ok?: boolean; status?: number };
+            setBusy(false);
+            if (r?.ok) {
+              props.onToast(`Text sent to ${fmtPhone(phone)}`);
+              setOpen(false);
+            } else {
+              props.onToast(r?.status === 409 ? "Text blocked by the compliance gate" : "Couldn’t send the text — try again");
+            }
+          }}
+        >
+          <div>
+            <label className="mb-1 block text-[10.5px] font-bold uppercase tracking-wider text-gray-400">
+              To · {props.lead.full_name || props.lead.title || "lead"}
+            </label>
+            {phones.length > 1 ? (
+              <select value={phone} onChange={(e) => setPhone(e.target.value)} className={field}>
+                {phones.map((p) => (
+                  <option key={p} value={p}>{fmtPhone(p)}</option>
+                ))}
+              </select>
+            ) : (
+              <div className="rounded-lg border border-gray-100 bg-gray-50 px-2.5 py-1.5 font-mono text-[12px] text-gray-600">{fmtPhone(phone)}</div>
+            )}
+          </div>
+          <div>
+            <label className="mb-1 block text-[10.5px] font-bold uppercase tracking-wider text-gray-400">Message</label>
+            <textarea
+              autoFocus
+              rows={3}
+              value={msg}
+              onChange={(e) => setMsg(e.target.value)}
+              placeholder="Type your text…"
+              className={cx(field, "resize-none")}
+            />
+            <p className="mt-1 text-[10.5px] text-gray-400">An opt-out footer is added automatically.</p>
+          </div>
+          <button
+            type="submit"
+            disabled={!msg.trim() || !phone || busy}
+            className="w-full rounded-lg bg-emerald-600 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {busy ? "Sending…" : "Send text"}
           </button>
         </form>
       )}
@@ -294,10 +383,10 @@ function Row(props: {
       )}
       onClick={props.onOpen}
     >
-      <td className="w-12 px-0 text-center" onClick={(e) => { e.stopPropagation(); props.onCheck((e as unknown as MouseEvent).shiftKey); }}>
+      <td className="w-12 min-w-[44px] py-[9px] pl-4 pr-2" onClick={(e) => { e.stopPropagation(); props.onCheck((e as unknown as MouseEvent).shiftKey); }}>
         <span
           className={cx(
-            "mx-auto grid h-[15px] w-[15px] place-items-center rounded-[5px] border transition-colors",
+            "grid h-[15px] w-[15px] place-items-center rounded-[5px] border transition-colors",
             props.checked
               ? "border-gray-900 bg-gray-900 text-white"
               : "border-gray-300 bg-white text-transparent hover:border-gray-400",
@@ -343,7 +432,11 @@ function Row(props: {
 
 /* ------------------------------------------------------------------ page -- */
 
-export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDialer?: (leads: Lead[]) => void }) {
+export function LeadsPage(props: {
+  onOpenLead: (id: number) => void;
+  onSendToDialer?: (leads: Lead[]) => void;
+  onCall?: (lead: Lead) => void;
+}) {
   const [qy, setQy] = useState<LeadsQuery>(DEFAULT_QUERY);
   const [res, setRes] = useState<LeadsResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -351,8 +444,18 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
   const [sel, setSel] = useState<Map<number, Lead>>(new Map());
   const [toast, setToast] = useState<string | null>(null);
   const [railOpen, setRailOpen] = useState(() => localStorage.getItem("crm.leads.filterRail") !== "0");
+  // Saved-filter views (global + assigned to me) from Manage Agendas — one-click apply.
+  const [views, setViews] = useState<Agenda[]>([]);
+  const [activeView, setActiveView] = useState<number | null>(null);
   const seq = useRef(0);
   const lastIdx = useRef<number | null>(null);
+
+  useEffect(() => { fetchAgendas().then(setViews).catch(() => {}); }, []);
+  const applyView = (a: Agenda) => {
+    if (activeView === a.id) { setActiveView(null); setQy(DEFAULT_QUERY); return; }
+    setActiveView(a.id);
+    setQy({ ...DEFAULT_QUERY, ...a.filter, page: 1 });
+  };
 
   const toggleRail = () =>
     setRailOpen((o) => {
@@ -391,7 +494,7 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
     return () => clearTimeout(t);
   }, [toast]);
 
-  const patch = (p: Partial<LeadsQuery>) => setQy((q) => ({ ...q, ...p, page: p.page ?? 1 }));
+  const patch = (p: Partial<LeadsQuery>) => { setActiveView(null); setQy((q) => ({ ...q, ...p, page: p.page ?? 1 })); };
   const toggle = (dim: "statuses" | "temps" | "states" | "sources" | "buckets" | "assigned") => (v: string) =>
     patch({ [dim]: qy[dim].includes(v) ? qy[dim].filter((x) => x !== v) : [...qy[dim], v] });
 
@@ -426,25 +529,13 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
   const sortBy = (col: string) =>
     patch({ sort: qy.sort === col ? `-${col}` : qy.sort === `-${col}` ? col : col === "name" || col === "status" || col === "source" ? col : `-${col}` });
 
-  const exportCsv = () => {
-    const rows = sel.size ? [...sel.values()] : leads;
-    const esc = (s: unknown) => `"${String(s ?? "").replace(/"/g, '""')}"`;
-    const csv = [
-      ["Name", "Property", "Phone", "Temp", "Status", "Follow-up", "Source", "Attempts", "Asking", "MAO", "Last contacted"].join(","),
-      ...rows.map((l) =>
-        [
-          esc(l.full_name || l.title), esc(l.property_address?.formatted), esc(l.phones?.[0]),
-          esc(l.lead_temperature), esc(l.lead_status), esc(l.follow_up_date), esc(l.lead_source),
-          l.attempt_count || 0, l.seller_asking || "", l.mao || "", esc(l.last_contacted),
-        ].join(","),
-      ),
-    ].join("\n");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    a.download = `leads-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
+  // Single-lead quick actions (Text / Call) light up when exactly one lead is marked.
+  const single = sel.size === 1 ? [...sel.values()][0] : null;
+  const singleBlocked = single?.compliance && !single.compliance.callable
+    ? `Blocked: ${single.compliance.reasons?.join(", ") || "compliance"}`
+    : null;
+  const quickReason =
+    sel.size !== 1 ? "Mark a single lead to text or call" : !single?.phones?.length ? "No phone number on this lead" : singleBlocked;
 
   const pages = Math.max(1, Math.ceil((res?.total || 0) / qy.pageSize));
   const from = res && res.total > 0 ? (qy.page - 1) * qy.pageSize + 1 : 0;
@@ -453,6 +544,27 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
   return (
     // one frosted mega-panel on the lavender canvas; toolbar + cards nest inside it
     <div className={cx(PANEL, "mx-4 mb-4 mt-1 flex min-h-0 flex-1 flex-col gap-2.5 p-3")}>
+      {/* ------------------------------------------------------ saved views */}
+      {views.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-1 pt-0.5">
+          <span className="mr-0.5 text-[10.5px] font-bold uppercase tracking-wider text-gray-400">Views</span>
+          {views.map((v) => (
+            <button
+              key={v.id}
+              onClick={() => applyView(v)}
+              title={activeView === v.id ? "Click to clear" : "Apply this saved filter"}
+              className={cx(
+                "inline-flex items-center rounded-full px-3 py-1 text-[12px] font-semibold transition-colors",
+                activeView === v.id
+                  ? "bg-gray-900 text-white shadow-sm"
+                  : "border border-white bg-white/70 text-gray-600 shadow-[0_1px_2px_rgba(16,24,40,0.05)] hover:bg-white",
+              )}
+            >
+              {v.name}
+            </button>
+          ))}
+        </div>
+      )}
       {/* ---------------------------------------------------------- toolbar */}
       <div className="flex h-10 shrink-0 items-center gap-2 px-1">
         {sel.size > 0 ? (
@@ -469,8 +581,8 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
               count={sel.size}
               onCreate={async (name, strategyId, assignee) => {
                 const t = await createTask({ name, strategy_id: strategyId, assignee, lead_ids: [...sel.keys()] });
-                if (!t) { setToast("Couldn’t create the task — try again"); return false; }
-                setToast(`Task “${t.name}” assigned to ${t.assignee}`);
+                if (!t) { setToast("Couldn’t create the playlist — try again"); return false; }
+                setToast(`Playlist “${t.name}” assigned to ${t.assignee}`);
                 setSel(new Map());
                 return true;
               }}
@@ -478,8 +590,15 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
             <TBtn onClick={() => props.onSendToDialer?.([...sel.values()])}>
               <Ic d={I.phone} s={13} /> Send to Power Dialer
             </TBtn>
-            <TBtn onClick={exportCsv}>
-              <Ic d={I.export} s={13} /> Export
+            <div className="mx-1 h-5 w-px bg-gray-300/60" />
+            <SmsMenu lead={single} disabledReason={quickReason} onToast={setToast} />
+            <TBtn
+              onClick={() => single && props.onCall?.(single)}
+              disabled={!!quickReason}
+              title={quickReason ?? `Call ${fmtPhone(single?.phones?.[0])}`}
+              primary={!quickReason}
+            >
+              <Ic d={I.phone} s={13} /> Call
             </TBtn>
           </>
         ) : (
@@ -501,9 +620,6 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
               </button>
             )}
             <div className="flex-1" />
-            <TBtn onClick={exportCsv} title="Export current page as CSV">
-              <Ic d={I.export} s={13} /> Export
-            </TBtn>
           </>
         )}
         {sel.size > 0 && <div className="flex-1" />}
@@ -636,8 +752,9 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
               <table className="w-full border-separate border-spacing-0">
                 <thead className="sticky top-0 z-10">
                   <tr className="bg-white/95 backdrop-blur">
-                    {/* w-12: keeps the checkbox clear of the card's 28px corner arc */}
-                    <th className="w-12 border-b border-gray-100 px-0 py-0 text-center">
+                    {/* pl-4 + min-w keep the checkbox inset from the card's 28px rounded
+                        corner even when the overflowing table squeezes this column */}
+                    <th className="w-12 min-w-[44px] border-b border-gray-100 py-0 pl-4 pr-2">
                       <span
                         role="checkbox"
                         aria-checked={pageAllChecked}
@@ -645,7 +762,7 @@ export function LeadsPage(props: { onOpenLead: (id: number) => void; onSendToDia
                         onClick={checkPage}
                         onKeyDown={(e) => e.key === "Enter" && checkPage()}
                         className={cx(
-                          "mx-auto grid h-[15px] w-[15px] cursor-pointer place-items-center rounded-[5px] border transition-colors",
+                          "grid h-[15px] w-[15px] cursor-pointer place-items-center rounded-[5px] border transition-colors",
                           pageAllChecked ? "border-gray-900 bg-gray-900 text-white" : "border-gray-300 bg-white text-transparent hover:border-gray-400",
                         )}
                       >

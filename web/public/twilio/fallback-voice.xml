@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Twilio VoiceFallbackUrl (method GET). Served STATICALLY by nginx, so it still
+     answers while the CRM app restarts or errors. The recording callback lands in
+     the app (/api/twilio/hooks/fallback-vm) once it is back; recordings also stay
+     in the Twilio account either way. -->
+<Response>
+  <Say voice="Polly.Matthew">Thanks for calling 360 Home Offers. We can't take your call right now. Please leave a message after the tone and we'll call you right back.</Say>
+  <Record maxLength="120" playBeep="true" action="fallback-done.xml" method="GET" recordingStatusCallback="/api/twilio/hooks/fallback-vm" recordingStatusCallbackMethod="POST"/>
+  <Say voice="Polly.Matthew">We didn't get a message. Goodbye.</Say>
+</Response>

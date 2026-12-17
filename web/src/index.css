@@ -109,4 +109,37 @@
     .call-ring, .call-wiggle { animation: none; }
     .call-ring { opacity: 0; }
   }
+  /* Login: staggered frosted-tile entrance + slow ambient wash drift */
+  .login-rise {
+    animation: login-rise 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  @keyframes login-rise {
+    from { opacity: 0; transform: translateY(16px) scale(0.985); }
+    to { opacity: 1; transform: none; }
+  }
+  .login-drift {
+    animation: login-drift 26s ease-in-out infinite alternate;
+  }
+  .login-drift--slow {
+    animation-duration: 38s;
+    animation-delay: -12s;
+  }
+  @keyframes login-drift {
+    from { transform: translate(-4%, -2%) scale(1); }
+    to { transform: translate(4%, 3%) scale(1.1); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .login-rise, .login-drift { animation: none; }
+  }
+  /* pass-off panel: anchored pop-in (transform-origin set inline per flip side) */
+  .handoff-pop {
+    animation: handoff-pop 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  @keyframes handoff-pop {
+    from { opacity: 0; transform: scale(0.96); }
+    to { opacity: 1; transform: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .handoff-pop { animation: none; }
+  }
 }

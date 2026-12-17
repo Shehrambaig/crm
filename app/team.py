@@ -184,22 +184,38 @@ class ReadIn(BaseModel):
     last_id: int
 
 
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 @router.get("/api/chat/messages")
 async def chat_messages(
     limit: int = 60, before_id: int | None = None,
+    q: str | None = None, since: str | None = None,
     crm_session: str | None = Cookie(default=None),
 ) -> dict:
+    """Team chat history. Optional filters: `q` (case-insensitive body search) and
+    `since` (YYYY-MM-DD, messages on/after that date) — both run server-side so the
+    chat-rail filter searches all stored history, not just the loaded window."""
     u = _user(crm_session)
     email = (u.get("email") or "").lower()
     limit = max(1, min(200, limit))
+    clauses: list[str] = []
+    args: list = []
+    if before_id:
+        args.append(before_id)
+        clauses.append(f"id < ${len(args)}")
+    if q and q.strip():
+        args.append(f"%{q.strip()}%")
+        clauses.append(f"body ILIKE ${len(args)}")
+    if since and _DATE_RE.match(since):
+        args.append(since)
+        clauses.append(f"created_at >= ${len(args)}::date")
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    args.append(limit)
     async with pool().acquire() as conn:
-        if before_id:
-            rows = await conn.fetch(
-                "SELECT * FROM crm.chat_messages WHERE id < $1 ORDER BY id DESC LIMIT $2",
-                before_id, limit,
-            )
-        else:
-            rows = await conn.fetch("SELECT * FROM crm.chat_messages ORDER BY id DESC LIMIT $1", limit)
+        rows = await conn.fetch(
+            f"SELECT * FROM crm.chat_messages{where} ORDER BY id DESC LIMIT ${len(args)}", *args
+        )
         last_read = await conn.fetchval(
             "SELECT last_read_id FROM crm.chat_reads WHERE email = $1", email
         )

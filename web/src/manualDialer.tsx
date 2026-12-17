@@ -5,8 +5,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDialer } from "./dialer";
 import { CallerIdPicker } from "./components";
+import { HandoffControls } from "./handoffControls";
 import { CoachCard, CoachToggle, type CoachCardData } from "./coach";
-import { searchLeads, type LeadSearchHit } from "./api";
+import { searchLeads, postSms, type LeadSearchHit } from "./api";
 
 const digits = (s: string) => s.replace(/\D/g, "");
 
@@ -20,11 +21,19 @@ interface Selected {
   phone: string;
   podioItemId?: number;
   sub?: string;
+  state?: string | null;
 }
 
 const phoneIcon = (
   <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
     <path d="M15.5 14.5 13 17a15 15 0 0 1-6-6l2.5-2.5L8 4H4a16 16 0 0 0 16 16v-4z" />
+  </svg>
+);
+
+const smsIcon = (
+  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M21 11a8 8 0 0 1-8 8H4l1.5-3A8 8 0 1 1 21 11z" />
+    <path d="M8.5 10h7M8.5 13h4" />
   </svg>
 );
 
@@ -50,11 +59,19 @@ export function ManualDialer({
   const [since, setSince] = useState<number | null>(null);
   const [, tick] = useState(0);
   const seq = useRef(0);
+  // SMS compose: "dial" shows the Call/Message split; "sms" swaps in the composer.
+  const [mode, setMode] = useState<"dial" | "sms">("dial");
+  const [smsMsg, setSmsMsg] = useState("");
+  const [smsState, setSmsState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [smsErr, setSmsErr] = useState<string | null>(null);
 
   const active =
     dialer.status === "connecting" || dialer.status === "ringing" || dialer.status === "oncall";
   const rawNumber = digits(query);
   const dialable = !!selected || rawNumber.length >= 10;
+  // Texting needs a real lead — every SMS route is compliance-logged to a Podio item,
+  // so a bare typed number (no picked contact) can't be texted.
+  const textable = !!selected?.podioItemId;
 
   useEffect(() => {
     if (!active) {
@@ -90,7 +107,7 @@ export function ManualDialer({
     const phone = (h.phones || [])[0] || "";
     const name = h.full_name || h.title || phone;
     const city = h.property_address?.formatted || h.market_state || "";
-    setSelected({ name, phone, podioItemId: h.podio_item_id, sub: [phone, city].filter(Boolean).join(" · ") });
+    setSelected({ name, phone, podioItemId: h.podio_item_id, sub: [phone, city].filter(Boolean).join(" · "), state: h.market_state });
     setQuery(name);
     setResults([]);
     setErr(null);
@@ -100,13 +117,39 @@ export function ManualDialer({
     setSelected(null);
     setQuery("");
     setResults([]);
+    setMode("dial");
   }, []);
+
+  const openSms = useCallback(() => {
+    if (!selected?.podioItemId) return;
+    const first = (selected.name || "").trim().split(" ")[0] || "there";
+    setSmsMsg(`Hi ${first}, this is 360HomeOffers following up about your property. Is now a good time to chat?`);
+    setSmsErr(null);
+    setSmsState("idle");
+    setMode("sms");
+  }, [selected]);
+
+  const sendSms = useCallback(() => {
+    if (!selected?.podioItemId || !smsMsg.trim()) return;
+    setSmsState("sending");
+    setSmsErr(null);
+    postSms(selected.podioItemId, selected.phone, smsMsg.trim())
+      .then((r) => {
+        const res = r as { ok?: boolean; status?: number };
+        if (res?.ok === false) {
+          throw new Error(res.status === 409 ? "Blocked by the compliance gate" : "Couldn’t send — try again");
+        }
+        setSmsState("sent");
+        setTimeout(() => { setMode("dial"); setSmsState("idle"); setSmsMsg(""); }, 1400);
+      })
+      .catch((e) => { setSmsState("error"); setSmsErr(String(e?.message || e)); });
+  }, [selected, smsMsg]);
 
   const call = useCallback(() => {
     setErr(null);
     if (selected) {
       dialer
-        .placeCall(selected.phone, { podioItemId: selected.podioItemId, name: selected.name })
+        .placeCall(selected.phone, { podioItemId: selected.podioItemId, name: selected.name, state: selected.state })
         .catch((e) => setErr(e?.message || String(e)));
     } else {
       const to = query.trim();
@@ -123,13 +166,23 @@ export function ManualDialer({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  // a live call always takes over the popup — never leave it in SMS-compose mode
+  useEffect(() => {
+    if (active) setMode("dial");
+  }, [active]);
+
   const timer = since ? mmss(Date.now() - since) : "0:00";
 
   return (
-    /* Docked, NON-modal: floats beside the rail's dialer button so the rest of
-       the app (dashboard, chat, leads) stays fully usable while it's open.
-       No backdrop, no click-outside close — only ✕, Esc, or the rail button. */
-    <div className="fixed left-[84px] top-[92px] z-[60] w-[400px] max-h-[calc(100vh-120px)] overflow-y-auto scroll">
+    /* Docked, NON-modal: floats beside the rail's Manual Dialer row so the rest
+       of the app (dashboard, chat, leads) stays fully usable while it's open.
+       No backdrop, no click-outside close — only ✕, Esc, or the rail row.
+       left = the live rail width (--railw, published by Sidebar — the rail is
+       collapsible to icons since 2026-07-13) + an 8px gutter. */
+    <div
+      className="fixed top-[92px] z-[60] w-[400px] max-h-[calc(100vh-120px)] overflow-y-auto scroll transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+      style={{ left: "calc(var(--railw, 224px) + 8px)" }}
+    >
       <div
         className="overflow-hidden rounded-[24px] border border-white bg-white/95 shadow-[0_24px_64px_-16px_rgba(30,40,80,0.4)] backdrop-blur-md"
       >
@@ -265,37 +318,91 @@ export function ManualDialer({
           )}
 
           {/* actions */}
-          <div className="mt-1 flex items-center gap-2">
-            {active ? (
-              <>
-                <button
-                  onClick={() => dialer.toggleMute()}
-                  className={`rounded-xl border px-4 py-3 text-sm font-medium transition-colors ${
-                    dialer.muted
-                      ? "border-amber-300 bg-amber-50 text-amber-700"
-                      : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
-                  }`}
-                >
-                  {dialer.muted ? "Unmute" : "Mute"}
-                </button>
-                <button
-                  onClick={() => dialer.hangup()}
-                  className="flex-1 rounded-xl bg-rose-600 py-3 text-sm font-semibold text-white transition-colors hover:bg-rose-700"
-                >
-                  End call
-                </button>
-              </>
-            ) : (
+          {active ? (
+            <div className="mt-1 flex items-center gap-2">
+              <button
+                onClick={() => dialer.toggleMute()}
+                className={`rounded-xl border px-4 py-3 text-sm font-medium transition-colors ${
+                  dialer.muted
+                    ? "border-amber-300 bg-amber-50 text-amber-700"
+                    : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                }`}
+              >
+                {dialer.muted ? "Unmute" : "Mute"}
+              </button>
+              {/* pass-off: hold the seller, ring a teammate in, hand the call off */}
+              {dialer.status === "oncall" && <HandoffControls />}
+              <button
+                onClick={() => dialer.hangup()}
+                className="flex-1 rounded-xl bg-rose-600 py-3 text-sm font-semibold text-white transition-colors hover:bg-rose-700"
+              >
+                End call
+              </button>
+            </div>
+          ) : mode === "sms" && selected ? (
+            /* ---- SMS composer (reached via the Message button) ---- */
+            <div className="mt-1 space-y-2.5">
+              {smsState === "sent" ? (
+                <p className="py-4 text-center text-sm font-semibold text-emerald-600">✓ Text sent</p>
+              ) : (
+                <>
+                  <textarea
+                    autoFocus
+                    rows={4}
+                    value={smsMsg}
+                    onChange={(e) => { setSmsMsg(e.target.value); setSmsErr(null); }}
+                    placeholder="Type your text…"
+                    className="w-full resize-none rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm text-gray-800 focus:border-blue-400 focus:bg-white focus:outline-none"
+                  />
+                  <p className="text-[10px] text-gray-400">Opt-out footer added automatically · compliance re-checked at send.</p>
+                  {smsErr && (
+                    <p className="rounded-lg bg-rose-50 px-3 py-1 text-[11px] font-medium text-rose-700">{smsErr}</p>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => { setMode("dial"); setSmsErr(null); }}
+                      className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50"
+                    >
+                      ← Back
+                    </button>
+                    <button
+                      onClick={sendSms}
+                      disabled={smsState === "sending" || !smsMsg.trim()}
+                      className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                    >
+                      {smsIcon}
+                      {smsState === "sending" ? "Sending…" : "Send text"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            /* ---- Call OR Message split ---- */
+            <div className="relative mt-1 flex items-stretch gap-px">
               <button
                 onClick={call}
                 disabled={!dialable}
-                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                className="flex flex-1 items-center justify-center gap-2 rounded-l-2xl bg-emerald-600 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-gray-300"
               >
                 {phoneIcon}
                 Call
               </button>
-            )}
-          </div>
+              <button
+                onClick={openSms}
+                disabled={!textable}
+                title={textable ? "Text this contact" : "Search and pick a contact to text"}
+                className="flex flex-1 items-center justify-center gap-2 rounded-r-2xl bg-blue-600 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+              >
+                Message
+                {smsIcon}
+              </button>
+              {/* the "or" chip straddling the seam, echoing the reference dialer */}
+              <span className="pointer-events-none absolute left-1/2 top-1/2 grid h-6 w-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-white text-[9px] font-bold uppercase tracking-wide text-gray-400 shadow-[0_1px_5px_rgba(16,24,40,0.25)]">
+                or
+              </span>
+            </div>
+          )}
         </div>
 
         {/* footer: which number to call FROM */}

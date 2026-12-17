@@ -160,6 +160,11 @@ CREATE TABLE IF NOT EXISTS crm.dial_strategies (
 ALTER TABLE crm.dial_strategies ADD COLUMN IF NOT EXISTS sms_before_call boolean NOT NULL DEFAULT false;
 ALTER TABLE crm.dial_strategies ADD COLUMN IF NOT EXISTS sms_before_delay_sec integer NOT NULL DEFAULT 10;
 ALTER TABLE crm.dial_strategies ADD COLUMN IF NOT EXISTS vm_recording_id bigint;
+-- Parallel dialing + outbound caller-ID pool added 2026-07-15: 1 line = sequential;
+-- 2..4 = the run goes through the multi-line Power Dialer. caller_numbers = E.164
+-- pool calls rotate through (empty = browser pick → agent assignment → TWILIO_FROM).
+ALTER TABLE crm.dial_strategies ADD COLUMN IF NOT EXISTS parallel_lines integer NOT NULL DEFAULT 1;
+ALTER TABLE crm.dial_strategies ADD COLUMN IF NOT EXISTS caller_numbers jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 -- Prerecorded voicemail-drop clips. The CALL stays on smrtPhone (Twilio Device); the
 -- agent injects one of these into the live call when they reach a lead's voicemail.
@@ -208,6 +213,22 @@ ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS transcript_status text;
 ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS transcript text;
 ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS ai_notes text;
 CREATE INDEX IF NOT EXISTS crm_call_logs_transcript_idx ON crm.call_logs(transcript_id);
+
+-- Power-dialer outcome per lead leg (bridged / abandoned / vm_dropped / done ...):
+-- the trailing-30-day abandonment rate (FCC 64.1200(a)(7), ≤3%) is computed from it.
+ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS pd_outcome text;
+CREATE INDEX IF NOT EXISTS crm_call_logs_pd_outcome_idx ON crm.call_logs(created_at) WHERE pd_outcome IS NOT NULL;
+-- Per-number daily attempt caps (FL/OK/MD) count lead legs to a number in 24h.
+CREATE INDEX IF NOT EXISTS crm_call_logs_to_created_idx ON crm.call_logs(to_phone, created_at);
+
+-- Power-dialer session snapshots (app/twilio_dialer.py persist/restore): a CRM
+-- restart restores live sessions instead of hanging up on whoever answers next.
+CREATE TABLE IF NOT EXISTS crm.pd_sessions (
+    id          text PRIMARY KEY,
+    state       text NOT NULL,
+    data        jsonb NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
 
 -- Voicemails left by inbound callers on the CRM's own Twilio numbers (recording
 -- stays on Twilio; we keep the URL + transcription).
@@ -290,6 +311,53 @@ CREATE TABLE IF NOT EXISTS crm.number_meta (
     notes      text,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+-- Twilio drops locality once a number is owned — capture it at purchase time.
+ALTER TABLE crm.number_meta ADD COLUMN IF NOT EXISTS locality text;
+ALTER TABLE crm.number_meta ADD COLUMN IF NOT EXISTS region   text;
+
+-- Twilio Management: what each owned number is routed to — an agent (email), a
+-- department queue, or a free-text campaign label. One assignment per number;
+-- inbound routing consults this and falls back to the full roster when unset.
+CREATE TABLE IF NOT EXISTS crm.number_assignments (
+    phone_number text PRIMARY KEY,          -- E.164
+    sid          text,
+    kind         text NOT NULL CHECK (kind IN ('agent','department','campaign')),
+    target       text NOT NULL,
+    assigned_by  text,
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+
+-- Per-number daily usage cache walked from Twilio's call/message records (each
+-- record carries its actual price) — powers the trailing-30-day cost column
+-- without a live Twilio walk per page load.
+CREATE TABLE IF NOT EXISTS crm.number_costs (
+    phone_number text NOT NULL,
+    day          date NOT NULL,
+    calls_out    integer NOT NULL DEFAULT 0,
+    calls_in     integer NOT NULL DEFAULT 0,
+    voice_secs   integer NOT NULL DEFAULT 0,
+    voice_cost   numeric(12,4) NOT NULL DEFAULT 0,
+    sms_out      integer NOT NULL DEFAULT 0,
+    sms_in       integer NOT NULL DEFAULT 0,
+    sms_cost     numeric(12,4) NOT NULL DEFAULT 0,
+    synced_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (phone_number, day)
+);
+
+-- Cached Trust Hub / A2P registration status per number. Twilio exposes no
+-- per-number carrier "spam score" API — spam_flagged is a manual admin flag.
+CREATE TABLE IF NOT EXISTS crm.number_trust (
+    sid             text PRIMARY KEY,       -- PN sid
+    phone_number    text,
+    shaken          text,
+    cnam            text,
+    voice_integrity text,
+    a2p_brand       text,
+    a2p_campaign    text,
+    spam_flagged    boolean NOT NULL DEFAULT false,
+    detail          jsonb,
+    checked_at      timestamptz
+);
 
 -- Manager-assigned call tasks: a lead list + dial strategy handed to an agent.
 -- worked_ids ⊆ lead_ids; the task auto-completes when every lead has a disposition
@@ -307,6 +375,9 @@ CREATE TABLE IF NOT EXISTS crm.tasks (
     completed_at  timestamptz
 );
 CREATE INDEX IF NOT EXISTS crm_tasks_assignee_idx ON crm.tasks(assignee) WHERE status = 'open';
+-- Per-lead pattern map for mixed-pattern playlist runs: {"<podio_item_id>": <strategy_id>}.
+-- Leads without an entry use the task-level strategy_id.
+ALTER TABLE crm.tasks ADD COLUMN IF NOT EXISTS lead_strategies jsonb NOT NULL DEFAULT '{}'::jsonb;
 
 -- In-app notifications (bell in the top nav). Delivered live over SSE when the
 -- recipient has the app open; persisted here so they survive until read.
@@ -338,6 +409,155 @@ CREATE TABLE IF NOT EXISTS crm.chat_reads (
     last_read_id bigint NOT NULL DEFAULT 0,
     updated_at   timestamptz NOT NULL DEFAULT now()
 );
+
+-- ============================ SLACK BRIDGE ============================
+-- Per-agent Slack OAuth (USER tokens) — replies post as the real agent, not a
+-- bot. token_enc is Fernet-encrypted at rest (app/slack_bridge.py). One row per
+-- agent who has connected their Slack account; "disconnect" deletes the row.
+CREATE TABLE IF NOT EXISTS crm.slack_accounts (
+    email          text PRIMARY KEY,          -- CRM agent (lowercased)
+    slack_user_id  text NOT NULL,
+    slack_team_id  text,
+    token_enc      text NOT NULL,             -- Fernet-encrypted xoxp user token
+    scopes         text,
+    connected_at   timestamptz NOT NULL DEFAULT now(),
+    revoked        boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS crm_slack_accounts_user_idx ON crm.slack_accounts(slack_user_id);
+
+-- Bridged channel messages, both directions. (channel_id, slack_ts) is UNIQUE:
+-- when an agent sends from the CRM we record the ts as 'out', so Slack redelivering
+-- that same message as an inbound event is a no-op (ON CONFLICT DO NOTHING). That
+-- is the echo-loop guard.
+CREATE TABLE IF NOT EXISTS crm.slack_channel_messages (
+    id            bigserial PRIMARY KEY,
+    channel_id    text NOT NULL,
+    channel_name  text,
+    slack_ts      text NOT NULL,
+    thread_ts     text,
+    slack_user_id text,
+    author_name   text,
+    author_email  text,                       -- mapped CRM agent, if known
+    body          text NOT NULL DEFAULT '',
+    direction     text NOT NULL DEFAULT 'in', -- 'in' (from Slack) | 'out' (from CRM)
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (channel_id, slack_ts)
+);
+CREATE INDEX IF NOT EXISTS crm_slack_msgs_channel_idx
+    ON crm.slack_channel_messages(channel_id, id DESC);
+
+-- ============================ MANAGE AGENDAS ============================
+-- An "agenda" = a saved Seller-Leads filter + an attached dial strategy. The
+-- manager builds these once (e.g. status=Untouched AND temp=ULTRA -> the strategy
+-- calls twice, drops a VM, texts on no-answer) and reuses them across the week.
+-- `filter` is a LeadsQuery subset {q,statuses,temps,states,sources,buckets,
+-- assigned,attempts,contacted}; bound as a raw dict (the pool's jsonb codec
+-- serializes it — never json.dumps here).
+CREATE TABLE IF NOT EXISTS crm.agendas (
+    id          bigserial PRIMARY KEY,
+    name        text NOT NULL,
+    filter      jsonb NOT NULL DEFAULT '{}'::jsonb,
+    strategy_id bigint,                    -- crm.dial_strategies.id (null = agent dials manually)
+    color       text,                      -- calendar chip accent (optional)
+    group_name  text,                      -- custom library group (null = ungrouped)
+    created_by  text,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE crm.agendas ADD COLUMN IF NOT EXISTS group_name text;
+
+-- A named weekly template: a grid of agendas across Mon-Fri x Morning/Noon/Afternoon.
+CREATE TABLE IF NOT EXISTS crm.agenda_patterns (
+    id          bigserial PRIMARY KEY,
+    name        text NOT NULL,
+    created_by  text,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- The cells of a template. day 0=Mon .. 4=Fri; slot in (morning|noon|afternoon).
+CREATE TABLE IF NOT EXISTS crm.agenda_pattern_slots (
+    id         bigserial PRIMARY KEY,
+    pattern_id bigint NOT NULL REFERENCES crm.agenda_patterns(id) ON DELETE CASCADE,
+    day        smallint NOT NULL,
+    slot       text NOT NULL,
+    agenda_id  bigint NOT NULL,
+    position   integer NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS crm_agenda_pattern_slots_pid_idx ON crm.agenda_pattern_slots(pattern_id);
+
+-- Published per-agent, per-week assignments. lead_ids is the materialized snapshot
+-- taken at publish time, so "already assigned to X" collisions are detectable and
+-- the agent's playlist is stable through the block. task_id links the crm.tasks
+-- row created on publish (that's what surfaces on the agent's Playlist page).
+CREATE TABLE IF NOT EXISTS crm.agenda_assignments (
+    id           bigserial PRIMARY KEY,
+    week_start   date NOT NULL,            -- Monday of the ISO week
+    member_email text,
+    member_name  text NOT NULL,           -- assignee, same convention as crm.tasks.assignee
+    day          smallint NOT NULL,
+    slot         text NOT NULL,
+    agenda_id    bigint NOT NULL,
+    pattern_id   bigint,
+    lead_ids     bigint[] NOT NULL DEFAULT '{}',
+    task_id      bigint,
+    status       text NOT NULL DEFAULT 'assigned',   -- assigned | in_progress | done
+    created_by   text,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS crm_agenda_assignments_week_idx ON crm.agenda_assignments(week_start);
+CREATE INDEX IF NOT EXISTS crm_agenda_assignments_member_idx ON crm.agenda_assignments(lower(member_name), week_start);
+
+-- ==================== PLAYLISTS & AGENDA PLANS (v2 model, 2026-07-14) ====================
+-- Layered model: a crm.agendas row is now a PURE saved filter ("Filter" tab); a
+-- *playlist* = ordered filters + ONE dialing pattern (crm.dial_strategies); an
+-- *agenda plan* = ordered playlists. Leads resolve LIVE at run time — no
+-- pre-materialized weekly snapshots (a crm.tasks row is created on Play).
+-- assignees: empty array = global (visible to everyone); else a list of emails.
+ALTER TABLE crm.agendas ADD COLUMN IF NOT EXISTS assignees text[] NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS crm.playlists (
+    id          bigserial PRIMARY KEY,
+    name        text NOT NULL,
+    filter_ids  bigint[] NOT NULL DEFAULT '{}',   -- ordered crm.agendas ids
+    strategy_id bigint,                           -- crm.dial_strategies.id (null = manual dialing)
+    color       text,
+    group_name  text,
+    assignees   text[] NOT NULL DEFAULT '{}',
+    created_by  text,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+-- Per-filter dialing-pattern overrides: {"<filter_id>": <strategy_id>}. A filter
+-- row without an entry falls back to the playlist-level strategy_id.
+ALTER TABLE crm.playlists ADD COLUMN IF NOT EXISTS filter_patterns jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE TABLE IF NOT EXISTS crm.agenda_plans (
+    id           bigserial PRIMARY KEY,
+    name         text NOT NULL,
+    playlist_ids bigint[] NOT NULL DEFAULT '{}',  -- ordered crm.playlists ids
+    assignees    text[] NOT NULL DEFAULT '{}',
+    created_by   text,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+
+-- Weekly assignment grid ("Assigned Agendas" tab): one agenda plan per
+-- (week, agent, weekday). Planning board only — it does NOT drive what a rep
+-- actually dials yet. PK enforces "one agenda per cell"; the FK cascades so a
+-- deleted plan drops its scheduled cells.
+CREATE TABLE IF NOT EXISTS crm.agenda_schedule (
+    week_start   date NOT NULL,          -- Monday of the ISO week
+    member_email text NOT NULL,          -- agent key (email, lowercased; name-fallback)
+    member_name  text,                   -- display name
+    day          smallint NOT NULL,      -- 0=Mon .. 4=Fri
+    plan_id      bigint NOT NULL REFERENCES crm.agenda_plans(id) ON DELETE CASCADE,
+    created_by   text,
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (week_start, member_email, day)
+);
+CREATE INDEX IF NOT EXISTS crm_agenda_schedule_week_idx ON crm.agenda_schedule(week_start);
 """
 
 SEED_FROM_PODIO_ITEMS = """

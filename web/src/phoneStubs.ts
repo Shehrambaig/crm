@@ -5,12 +5,113 @@
 
 const NOW = Date.now();
 const ago = (mins: number) => new Date(NOW - mins * 60_000).toISOString();
+const day = (daysBack: number) => new Date(NOW - daysBack * 86_400_000).toISOString().slice(0, 10);
+
+// Deterministic 30-day activity/cost series (no Math.random — screenshots stay stable).
+const SERIES = Array.from({ length: 30 }, (_, i) => {
+  const d = 29 - i;
+  const wave = 10 + Math.round(8 * Math.sin(i / 3)) + (i % 5);
+  return { day: day(d), calls: wave, sms: Math.round(wave / 2), voice_secs: wave * 52, cost: +(wave * 0.045).toFixed(2) };
+});
+
+const hubNumber = (o: Record<string, unknown>) => ({
+  capabilities: { voice: true, sms: true, mms: true },
+  voice_url: "https://crm.360homeoffers.com/api/twilio/hooks/inbound",
+  sms_url: "https://crm.360homeoffers.com/api/twilio/hooks/sms",
+  wired_to_crm: true, notes: null, assigned_agents: [], is_default_caller_id: false,
+  locality: null, region: "MS", emergency_status: "Active",
+  emergency_address_sid: "AD" + "e".repeat(32), assignment: null,
+  trust: {
+    shaken: "twilio-approved", cnam: "twilio-approved", voice_integrity: "twilio-approved",
+    a2p_brand: "APPROVED", a2p_campaign: "VERIFIED", spam_flagged: false, checked_at: ago(310),
+  },
+  monthly_cost: 1.15, usage_30d: 12.4, calls_30d: 310, sms_30d: 120, voice_secs_30d: 16_000,
+  costs_synced_at: ago(140),
+  ...o,
+});
 
 const STUBS: [string, unknown][] = [
+  ["/api/admin/numbers/overview", {
+    numbers: [
+      hubNumber({
+        sid: "PN" + "a".repeat(32), phone_number: "+16624304416", friendly_name: "Main · Shehram",
+        date_created: ago(60 * 24 * 240), notes: "Primary acquisition line", locality: "Greenville",
+        assigned_agents: ["dev@360homeoffers.com"], is_default_caller_id: true,
+        assignment: { kind: "agent", target: "dev@360homeoffers.com", assigned_by: "dev@360homeoffers.com", updated_at: ago(60 * 24 * 3) },
+        usage_30d: 21.87, calls_30d: 456, sms_30d: 166, voice_secs_30d: 39_480,
+      }),
+      hubNumber({
+        sid: "PN" + "b".repeat(32), phone_number: "+17275550123", friendly_name: "Tampa acquisitions",
+        date_created: ago(60 * 24 * 21), locality: "St Petersburg", region: "FL",
+        assignment: { kind: "department", target: "Acquisitions", assigned_by: "dev@360homeoffers.com", updated_at: ago(60 * 24 * 2) },
+        trust: { shaken: "in-review", cnam: "in-review", voice_integrity: null, a2p_brand: "PENDING", a2p_campaign: null, spam_flagged: false, checked_at: ago(310) },
+        usage_30d: 9.12, calls_30d: 240, sms_30d: 88, voice_secs_30d: 12_400,
+      }),
+      hubNumber({
+        sid: "PN" + "c".repeat(32), phone_number: "+17275550188", friendly_name: "July mailer",
+        date_created: ago(60 * 24 * 34), locality: "Clearwater", region: "FL",
+        assignment: { kind: "campaign", target: "July 2026 Mailer", assigned_by: "dev@360homeoffers.com", updated_at: ago(60 * 24 * 12) },
+        trust: { shaken: "twilio-approved", cnam: null, voice_integrity: null, a2p_brand: "APPROVED", a2p_campaign: "VERIFIED", spam_flagged: true, checked_at: ago(310) },
+        usage_30d: 38.61, calls_30d: 690, sms_30d: 520, voice_secs_30d: 21_000,
+      }),
+      hubNumber({
+        sid: "PN" + "d".repeat(32), phone_number: "+18885550166", friendly_name: "Toll-free dispo",
+        date_created: ago(60 * 24 * 60), region: null,
+        assignment: { kind: "department", target: "Disposition", assigned_by: "dev@360homeoffers.com", updated_at: ago(60 * 24 * 9) },
+        monthly_cost: 2.15, usage_30d: 4.05, calls_30d: 66, sms_30d: 12, voice_secs_30d: 5_900,
+      }),
+      hubNumber({
+        sid: "PN" + "f".repeat(32), phone_number: "+16015550142", friendly_name: "Jackson MS pool",
+        date_created: ago(60 * 24 * 4), voice_url: null, sms_url: null, wired_to_crm: false,
+        emergency_status: "Inactive", emergency_address_sid: null, trust: null,
+        usage_30d: 0.42, calls_30d: 12, sms_30d: 3, voice_secs_30d: 260, costs_synced_at: ago(140),
+      }),
+    ],
+  }],
+  ["/api/admin/numbers/telemetry", {
+    days: 30,
+    telemetry: {
+      "6624304416": { dials: 420, connected: 168, human: 96, screened: 210, acd_secs: 174, silent: 5, inbound_calls: 36, inbound_answered: 30, sms_sent: 130, sms_delivered: 121, sms_failed: 6, sms_filtered: 2, sms_in: 64, stops: 1, answer_pct: 40, human_pct: 46, silent_pct: 3, delivered_pct: 93, stop_pct: 0.8 },
+      "7275550123": { dials: 214, connected: 71, human: 38, screened: 102, acd_secs: 121, silent: 6, inbound_calls: 18, inbound_answered: 14, sms_sent: 74, sms_delivered: 66, sms_failed: 4, sms_filtered: 1, sms_in: 22, stops: 1, answer_pct: 33, human_pct: 37, silent_pct: 8, delivered_pct: 89, stop_pct: 1.4 },
+      "7275550188": { dials: 300, connected: 36, human: 9, screened: 180, acd_secs: 47, silent: 11, inbound_calls: 4, inbound_answered: 1, sms_sent: 500, sms_delivered: 350, sms_failed: 118, sms_filtered: 88, sms_in: 40, stops: 12, answer_pct: 12, human_pct: 5, silent_pct: 31, delivered_pct: 70, stop_pct: 2.4 },
+      "8885550166": { dials: 40, connected: 21, human: 12, screened: 18, acd_secs: 208, silent: 0, inbound_calls: 26, inbound_answered: 22, sms_sent: 10, sms_delivered: 10, sms_failed: 0, sms_filtered: 0, sms_in: 2, stops: 0, answer_pct: 52, human_pct: 67, silent_pct: 0, delivered_pct: 100, stop_pct: 0 },
+      "6015550142": { dials: 12, connected: 3, human: 1, screened: 4, acd_secs: 84, silent: 1, inbound_calls: 0, inbound_answered: 0, sms_sent: 3, sms_delivered: 2, sms_failed: 1, sms_filtered: 1, sms_in: 0, stops: 0, answer_pct: 25, human_pct: null, silent_pct: 33, delivered_pct: 67, stop_pct: 0 },
+    },
+  }],
+  ["/api/admin/numbers/targets", {
+    agents: [
+      { name: "Shehram Baig", email: "dev@360homeoffers.com", department: "Acquisitions" },
+      { name: "Oscar Armando", email: "oscar@360homeoffers.com", department: "Acquisitions" },
+      { name: "Libet Wright", email: "libet@360homeoffers.com", department: "Disposition" },
+      { name: "Tess Nguyen", email: "tess@360homeoffers.com", department: "Transaction Coordinator" },
+    ],
+    departments: ["Acquisitions", "Disposition", "Transaction Coordinator"],
+    campaigns: ["July 2026 Mailer", "Cold list — Tampa"],
+  }],
+  ["/api/admin/numbers/PN", {  // GET /api/admin/numbers/{sid}/insights (writes short-circuit)
+    sid: "PN" + "a".repeat(32),
+    phone_number: "+16624304416",
+    days: 30,
+    series: SERIES,
+    sms_errors: [
+      { code: "30007", label: "Carrier filtered (spam)", n: 88 },
+      { code: "30003", label: "Handset unreachable / off", n: 12 },
+      { code: "21610", label: "Recipient opted out (STOP)", n: 6 },
+      { code: "30006", label: "Landline or unreachable carrier", n: 4 },
+    ],
+    recent_calls: [
+      { direction: "outbound-pd", from_phone: "+16624304416", to_phone: "+16015550123", status: "completed", duration_secs: 312, answered_by: "human", agent: "Oscar Armando", created_at: ago(65) },
+      { direction: "outbound-pd", from_phone: "+16624304416", to_phone: "+19015550110", status: "completed", duration_secs: 4, answered_by: "machine_start", agent: "Oscar Armando", created_at: ago(80) },
+      { direction: "inbound", from_phone: "+16624015190", to_phone: "+16624304416", status: "completed", duration_secs: 128, answered_by: null, agent: null, created_at: ago(60 * 5) },
+      { direction: "outbound-client", from_phone: "+16624304416", to_phone: "+16624015190", status: "no-answer", duration_secs: 0, answered_by: null, agent: "Shehram Baig", created_at: ago(60 * 7) },
+    ],
+  }],
   ["/api/admin/settings", {
     settings: {
       record_calls: false, outbound_ring_secs: 30, pd_lines: 4,
-      pd_surplus_policy: "hangup", inbound_ring_secs: 20,
+      pd_surplus_policy: "message", pd_amd_mode: "async", company_name: "360 Home Offers",
+      recording_notice: true, recording_notice_text: "This call may be recorded for quality and training purposes.",
+      inbound_screen_forwards: true, inbound_ring_secs: 20,
       inbound_ring_numbers: "+16624304416",
       inbound_vm_greeting: "We're sorry we missed your call. Please leave a message after the tone.",
       monitor_enabled: true, sms_stop_footer: true,

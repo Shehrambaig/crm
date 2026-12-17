@@ -42,6 +42,11 @@ async def init_pool() -> asyncpg.Pool:
             statement_cache_size=0,
             min_size=1,
             max_size=8,
+            # A query on a NAT-dropped socket (laptop sleep, Neon idle-kill) otherwise
+            # hangs forever, pinning its pool slot until all 8 wedge and every
+            # endpoint stalls. Timeout → error → asyncpg discards the zombie conn.
+            command_timeout=60,
+            max_inactive_connection_lifetime=180,
             init=_init_conn,
         )
     return _pool

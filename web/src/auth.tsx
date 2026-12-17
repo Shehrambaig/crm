@@ -22,23 +22,41 @@ export function useAuth() {
 
 export function Login({ error }: { error?: boolean }) {
   return (
-    <div className="grid h-full place-items-center bg-gray-50">
-      <div className="w-[360px] rounded-2xl border border-gray-200 bg-white p-8 text-center shadow-sm">
-        <img src={logo360} alt="360 Home Offers" className="mx-auto mb-6 h-24 w-auto" />
-        <h1 className="text-lg font-semibold text-gray-900">Acquisitions Desk</h1>
-        <p className="mt-1 text-sm text-gray-500">Sign in to access the dialer.</p>
+    <div className="relative grid h-full place-items-center overflow-hidden bg-canvas">
+      {/* Ambient washes in the logo's palette give the glass something to frost. */}
+      <div aria-hidden className="pointer-events-none absolute inset-0">
+        <div className="login-drift absolute -left-[22%] -top-[28%] h-[48vmax] w-[48vmax] rounded-full bg-white/60 blur-[110px]" />
+        <div
+          className="login-drift absolute left-[24%] top-[34%] h-[38vmax] w-[38vmax] rounded-full bg-indigo-300/50 blur-[110px]"
+          style={{ animationDelay: "-20s" }}
+        />
+        <div className="login-drift login-drift--slow absolute -bottom-[24%] right-[4%] h-[46vmax] w-[46vmax] rounded-full bg-emerald-300/50 blur-[120px]" />
+        <div
+          className="login-drift absolute right-[22%] top-[6%] h-[24vmax] w-[24vmax] rounded-full bg-violet-300/40 blur-[100px]"
+          style={{ animationDelay: "-8s" }}
+        />
+      </div>
+
+      <div className="login-rise relative w-[min(400px,calc(100vw-48px))] rounded-[32px] border border-white/50 bg-gradient-to-b from-white/45 to-white/20 p-10 text-center shadow-[0_20px_60px_-20px_rgba(60,60,120,0.35),inset_0_1px_0_rgba(255,255,255,0.6)] backdrop-blur-xl">
+        <img
+          src={logo360}
+          alt="360 Home Offers"
+          draggable={false}
+          className="login-rise mx-auto h-24 w-auto select-none"
+          style={{ animationDelay: "0.08s" }}
+        />
         {error && (
-          <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600">
+          <p className="mt-6 rounded-2xl bg-red-50/80 px-3 py-2 text-xs font-semibold text-red-600">
             Sign-in failed — please try again.
           </p>
         )}
         <a
           href={`${API_BASE}/api/auth/login`}
-          className="mt-6 block rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+          className="login-rise mt-8 flex h-12 items-center justify-center rounded-full bg-gray-900 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(16,24,40,0.55)] transition-[background-color,transform] hover:bg-black active:scale-[0.98]"
+          style={{ animationDelay: "0.16s" }}
         >
           Sign in with Podio
         </a>
-        <p className="mt-4 text-[11px] text-gray-400">Uses your Podio account — no separate password.</p>
       </div>
     </div>
   );

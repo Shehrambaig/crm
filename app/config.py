@@ -81,6 +81,20 @@ class Settings(BaseSettings):
     # optional separate channel for agent clock-out posts; defaults to the tag channel
     slack_status_channel: str | None = Field(default=None, validation_alias="CRM_SLACK_STATUS_CHANNEL")
 
+    # --- Slack bridge (DEDICATED CRM Slack app; per-agent user-token OAuth so
+    # channel messages post as the real agent, not a bot). Separate from the shared
+    # Scout/Sentry bot creds above so event subscriptions here can't disturb them.
+    # See app/slack_bridge.py + app/slack_routes.py. ---
+    slack_client_id: str | None = Field(default=None, validation_alias="SLACK_CLIENT_ID")
+    slack_client_secret: str | None = Field(default=None, validation_alias="SLACK_CLIENT_SECRET")
+    slack_signing_secret: str | None = Field(default=None, validation_alias="SLACK_SIGNING_SECRET")
+    # optional explicit OAuth redirect (else derived from the request host); must be
+    # https + registered on the Slack app.
+    slack_redirect_uri: str | None = Field(default=None, validation_alias="SLACK_REDIRECT_URI")
+    # optional allowlist of channel IDs to surface (comma-sep); empty = every channel
+    # the app receives events for.
+    slack_bridge_channels: str | None = Field(default=None, validation_alias="CRM_SLACK_BRIDGE_CHANNELS")
+
     # --- Google Calendar (follow-up sync via the bots' domain-wide-delegation SA) ---
     google_service_account_file: str | None = Field(
         default=None, validation_alias="GOOGLE_SERVICE_ACCOUNT_FILE"
@@ -131,6 +145,13 @@ class Settings(BaseSettings):
     # the live-monitoring coach controls (listen/whisper/join). Empty = owner only.
     crm_admin_emails: str = Field(
         default="dev@360homeoffers.com", validation_alias="CRM_ADMIN_EMAILS"
+    )
+    # Login access: a Podio user is admitted if they match the employees roster OR
+    # their (verified) email is on one of these domains. Closes the "any Podio
+    # account" hole without locking out staff who aren't in `employees` yet.
+    # Comma-separated; defaulted in code so no box env change is needed.
+    crm_allowed_email_domains: str = Field(
+        default="360homeoffers.com", validation_alias="CRM_ALLOWED_EMAIL_DOMAINS"
     )
 
     # --- smrtPhone telephony (chromeapi: server-side calls + SMS + templates) ---
@@ -183,6 +204,10 @@ class Settings(BaseSettings):
 
     # --- CRM auth: Sign in with Podio (OAuth2 authorization-code) ---
     crm_jwt_secret: str | None = Field(default=None, validation_alias="CRM_JWT_SECRET")
+    # Shared secret gating the vcard MMS webhook (/api/vcard/send) that a Podio
+    # GlobiFlow button POSTs to. Every fire is a live, paid MMS — this token is the
+    # only thing between a button and real spend, so a missing secret = endpoint off.
+    crm_vcard_secret: str | None = Field(default=None, validation_alias="CRM_VCARD_SECRET")
     crm_redirect_uri: str = Field(
         default="http://localhost:5173/auth/callback", validation_alias="CRM_REDIRECT_URI"
     )

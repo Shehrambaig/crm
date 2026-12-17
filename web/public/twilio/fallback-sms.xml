@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Twilio SMS FallbackUrl (method GET): accept the message with no reply while
+     the app is down. Texts received during an outage stay in the Twilio message
+     log — run scripts/backfill_inbound_sms.py afterwards so a STOP is never lost. -->
+<Response/>

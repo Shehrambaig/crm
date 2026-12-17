@@ -80,11 +80,14 @@ def main() -> None:
         if existing:
             app_sid = existing[0]["sid"]
             rest(client, acct, "POST", f"/Applications/{app_sid}.json",
-                 {"VoiceUrl": voice_url, "VoiceMethod": "POST"})
+                 {"VoiceUrl": voice_url, "VoiceMethod": "POST",
+                  # agent-leg end -> CRM cancels a still-ringing manual seller leg
+                  "StatusCallback": f"{base}/api/twilio/hooks/status", "StatusCallbackMethod": "POST"})
             print(f"updated TwiML app {app_sid} -> {voice_url}")
         else:
             app = rest(client, acct, "POST", "/Applications.json",
-                       {"FriendlyName": APP_NAME, "VoiceUrl": voice_url, "VoiceMethod": "POST"})
+                       {"FriendlyName": APP_NAME, "VoiceUrl": voice_url, "VoiceMethod": "POST",
+                        "StatusCallback": f"{base}/api/twilio/hooks/status", "StatusCallbackMethod": "POST"})
             app_sid = app["sid"]
             print(f"created TwiML app {app_sid} -> {voice_url}")
 
@@ -104,6 +107,11 @@ def main() -> None:
                     "VoiceMethod": "POST",
                     "SmsUrl": f"{base}/api/twilio/hooks/sms",
                     "SmsMethod": "POST",
+                    # static TwiML nginx serves even while the app is down
+                    "VoiceFallbackUrl": f"{base}/twilio/fallback-voice.xml",
+                    "VoiceFallbackMethod": "GET",
+                    "SmsFallbackUrl": f"{base}/twilio/fallback-sms.xml",
+                    "SmsFallbackMethod": "GET",
                 })
                 first_number = first_number or n["phone_number"]
                 print(f"wired {n['phone_number']}: inbound voice + SMS -> CRM")

@@ -176,17 +176,29 @@ async def patch_number(sid: str, body: NumberPatch, user: dict = Depends(require
     return {"ok": True}
 
 
+_TYPE_PATHS = {"local": "Local", "tollfree": "TollFree", "mobile": "Mobile"}
+
+
 @admin_router.get("/api/admin/numbers/available")
 async def search_available(
     area_code: str | None = None,
     contains: str | None = None,
-    number_type: str = Query("local", pattern="^(local|tollfree)$"),
+    number_type: str = Query("local", pattern="^(local|tollfree|mobile)$"),
+    voice: bool = True,
+    sms: bool = True,
+    mms: bool = False,
+    fax: bool = False,
     user: dict = Depends(require_admin),
 ) -> dict:
-    """Search Twilio's available-number inventory (searching is free; buying isn't)."""
+    """Search Twilio's available-number inventory (searching is free; buying isn't).
+    Capability params are required-if-true filters; false means "don't care"."""
     _require_rest()
-    path = "/AvailablePhoneNumbers/US/" + ("TollFree" if number_type == "tollfree" else "Local") + ".json"
-    params: dict = {"PageSize": 30, "SmsEnabled": "true", "VoiceEnabled": "true"}
+    path = f"/AvailablePhoneNumbers/US/{_TYPE_PATHS[number_type]}.json"
+    params: dict = {"PageSize": 30}
+    for flag, key in ((voice, "VoiceEnabled"), (sms, "SmsEnabled"),
+                      (mms, "MmsEnabled"), (fax, "FaxEnabled")):
+        if flag:
+            params[key] = "true"
     if area_code and area_code.strip():
         if not re.fullmatch(r"\d{3}", area_code.strip()):
             raise HTTPException(400, "area code must be 3 digits")
@@ -212,6 +224,10 @@ async def search_available(
 class BuyIn(BaseModel):
     phone_number: str
     friendly_name: str | None = None
+    # from the search result row — Twilio drops locality once a number is owned,
+    # so this is the only moment the CRM can capture it
+    locality: str | None = None
+    region: str | None = None
 
 
 @admin_router.post("/api/admin/numbers/buy")
@@ -237,6 +253,15 @@ async def buy_number(body: BuyIn, user: dict = Depends(require_admin)) -> dict:
     except tw.TwilioError as e:
         raise HTTPException(502, str(e))
     tw._numbers_cache.clear()
+    if out.get("sid") and (body.locality or body.region):
+        async with pool().acquire() as conn:
+            await conn.execute(
+                "INSERT INTO crm.number_meta(sid, locality, region) VALUES($1,$2,$3) "
+                "ON CONFLICT (sid) DO UPDATE SET locality=EXCLUDED.locality, "
+                "region=EXCLUDED.region, updated_at=now()",
+                out["sid"], (body.locality or "").strip()[:64] or None,
+                (body.region or "").strip()[:32] or None,
+            )
     return {"ok": True, "sid": out.get("sid"), "phone_number": out.get("phone_number"),
             "wired_to_crm": "VoiceUrl" in payload}
 
@@ -453,6 +478,32 @@ async def delete_template(tid: int, user: dict = Depends(require_admin)) -> dict
     return {"ok": True}
 
 
+# Team-level template management (the Set Strategy page's inline editor).
+# Templates are shared team assets exactly like VM drop clips (/api/vm/recordings),
+# so any signed-in agent may manage them — deliberate opening 2026-07-11. Compliance
+# is unaffected: the STOP footer + suppression gates run at SEND time, not here.
+# The /api/admin/sms-templates routes stay for the /admin page; these delegate.
+
+@agent_router.get("/api/sms/templates/manage")
+async def team_list_templates() -> dict:
+    return await admin_list_templates(user={})
+
+
+@agent_router.post("/api/sms/templates")
+async def team_create_template(body: TemplateIn) -> dict:
+    return await create_template(body, user={})
+
+
+@agent_router.put("/api/sms/templates/{tid}")
+async def team_update_template(tid: int, body: TemplateIn) -> dict:
+    return await update_template(tid, body, user={})
+
+
+@agent_router.delete("/api/sms/templates/{tid}")
+async def team_delete_template(tid: int) -> dict:
+    return await delete_template(tid, user={})
+
+
 # ---------------------------------------------------------------------------
 # Inbox: unified SMS threads + voicemail read-state (agent-facing)
 # ---------------------------------------------------------------------------
@@ -460,22 +511,64 @@ async def delete_template(tid: int, user: dict = Depends(require_admin)) -> dict
 _P10 = r"right(regexp_replace(%s, '\D', '', 'g'), 10)"
 
 
+async def _visible_numbers(conn, user: dict | None) -> list[str] | None:
+    """Mailbox scope for this user: the E.164 numbers whose traffic they may see.
+
+    None  = unrestricted — admins (CRM_ADMIN_EMAILS) see the whole company inbox.
+    []    = nothing assigned — a non-admin with no numbers sees an empty inbox.
+    Scope = numbers assigned to them directly (kind='agent', target=email) plus
+    their department's numbers (kind='department', department from team_members).
+    Legacy rows whose receiving number was never recorded stay admin-only."""
+    if is_admin(user):
+        return None
+    email = str((user or {}).get("email") or "").strip().lower()
+    if not email:
+        return []
+    rows = await conn.fetch(
+        """
+        SELECT phone_number FROM crm.number_assignments
+         WHERE (kind = 'agent' AND lower(target) = $1)
+            OR (kind = 'department' AND lower(target) IN (
+                  SELECT lower(department) FROM crm.team_members
+                   WHERE lower(COALESCE(email, '')) = $1 AND COALESCE(department, '') <> ''))
+        """,
+        email,
+    )
+    return [r["phone_number"] for r in rows]
+
+
+def _last10s(numbers: list[str]) -> list[str]:
+    return [t for t in (compliance.last10(n) for n in numbers) if len(t) == 10]
+
+
 @agent_router.get("/api/inbox/threads")
-async def inbox_threads(limit: int = Query(50, le=100), offset: int = 0) -> dict:
+async def inbox_threads(
+    limit: int = Query(50, le=100), offset: int = 0,
+    crm_session: str | None = Cookie(default=None),
+) -> dict:
     """SMS conversations grouped by counterpart number (last-10), newest first,
-    with the linked seller lead when one of its phones matches."""
+    with the linked seller lead when one of its phones matches. Admins see the
+    whole company inbox; everyone else only threads on their assigned numbers."""
     async with pool().acquire() as conn:
+        nums = await _visible_numbers(conn, auth.verify_jwt(crm_session))
+        scoped = nums is not None
+        if scoped and not nums:
+            return {"threads": [], "scope": {"numbers": []}}
+        # our-number filter: inbound = the CRM number texted, outbound = the sender
+        in_f = f"AND {_P10 % 'to_phone'} = ANY($3::text[])" if scoped else ""
+        out_f = f"AND {_P10 % 'from_phone'} = ANY($3::text[])" if scoped else ""
+        args: list = [limit, offset] + ([_last10s(nums)] if scoped else [])
         rows = await conn.fetch(
             f"""
             WITH msgs AS (
                 SELECT {_P10 % 'from_phone'} AS p10, from_phone AS raw, body,
                        received_at AS at, 'in' AS dir, read_at
                   FROM crm.inbound_sms
-                 WHERE from_phone IS NOT NULL AND from_phone <> ''
+                 WHERE from_phone IS NOT NULL AND from_phone <> '' {in_f}
                 UNION ALL
                 SELECT {_P10 % 'to_phone'}, to_phone, body, created_at, 'out', created_at
                   FROM crm.outbound_sms
-                 WHERE to_phone IS NOT NULL
+                 WHERE to_phone IS NOT NULL {out_f}
             )
             SELECT p10,
                    (array_agg(raw ORDER BY at DESC))[1]  AS phone,
@@ -490,7 +583,7 @@ async def inbox_threads(limit: int = Query(50, le=100), offset: int = 0) -> dict
              ORDER BY last_at DESC
              LIMIT $1 OFFSET $2
             """,
-            limit, offset,
+            *args,
         )
         p10s = [r["p10"] for r in rows]
         leads: dict[str, dict] = {}
@@ -513,27 +606,37 @@ async def inbox_threads(limit: int = Query(50, le=100), offset: int = 0) -> dict
             "total": r["total"], "unread": r["unread"], "lead": leads.get(r["p10"]),
         }
         for r in rows
-    ]}
+    ], "scope": {"numbers": nums} if scoped else None}
 
 
 @agent_router.get("/api/inbox/threads/{phone}")
-async def inbox_thread(phone: str, limit: int = Query(200, le=500)) -> dict:
+async def inbox_thread(
+    phone: str, limit: int = Query(200, le=500),
+    crm_session: str | None = Cookie(default=None),
+) -> dict:
     p10 = compliance.last10(phone)
     if len(p10) != 10:
         raise HTTPException(400, "need a 10-digit number")
     async with pool().acquire() as conn:
+        nums = await _visible_numbers(conn, auth.verify_jwt(crm_session))
+        scoped = nums is not None
+        if scoped and not nums:
+            raise HTTPException(403, "no numbers are assigned to you")
+        in_f = f"AND {_P10 % 'to_phone'} = ANY($3::text[])" if scoped else ""
+        out_f = f"AND {_P10 % 'from_phone'} = ANY($3::text[])" if scoped else ""
+        args: list = [p10, limit] + ([_last10s(nums)] if scoped else [])
         rows = await conn.fetch(
             f"""
             SELECT * FROM (
                 SELECT id, 'in' AS dir, from_phone AS other, body, received_at AS at,
                        NULL AS status, NULL AS agent, read_at
-                  FROM crm.inbound_sms WHERE {_P10 % 'from_phone'} = $1
+                  FROM crm.inbound_sms WHERE {_P10 % 'from_phone'} = $1 {in_f}
                 UNION ALL
                 SELECT id, 'out', to_phone, body, created_at, status, agent, created_at
-                  FROM crm.outbound_sms WHERE {_P10 % 'to_phone'} = $1
+                  FROM crm.outbound_sms WHERE {_P10 % 'to_phone'} = $1 {out_f}
             ) t ORDER BY at ASC LIMIT $2
             """,
-            p10, limit,
+            *args,
         )
         supp = await compliance.is_suppressed(conn, [p10])
     return {
@@ -551,23 +654,44 @@ class ReplyIn(BaseModel):
 async def inbox_reply(
     phone: str, body: ReplyIn, crm_session: str | None = Cookie(default=None)
 ) -> dict:
-    """Reply inside a thread — same hard gates as every outbound SMS path."""
-    agent = (auth.verify_jwt(crm_session) or {}).get("name")
+    """Reply inside a thread — same hard gates as every outbound SMS path. The
+    reply goes out from the CRM number the counterpart last texted (falling back
+    to the sender's first assigned number / TWILIO_FROM), so conversations stay
+    on one number. Non-admins may only reply in threads on their numbers."""
+    user = auth.verify_jwt(crm_session)
+    agent = (user or {}).get("name")
     if not body.message.strip():
         raise HTTPException(400, "empty message")
     if compliance.test_blocked(phone):
         raise HTTPException(409, "test mode: only allowlisted test numbers may be contacted")
+    p10 = compliance.last10(phone)
     async with pool().acquire() as conn:
-        supp = {compliance.last10(phone)} if await compliance.is_suppressed(conn, [phone]) else set()
+        supp = {p10} if await compliance.is_suppressed(conn, [phone]) else set()
         cfg = await phone_settings.get_cached(conn)
+        nums = await _visible_numbers(conn, user)
+        scoped = nums is not None
+        if scoped and not nums:
+            raise HTTPException(403, "no numbers are assigned to you")
+        vis_f = f"AND {_P10 % 'to_phone'} = ANY($2::text[])" if scoped else ""
+        vis_args = [_last10s(nums)] if scoped else []
+        thread_from = await conn.fetchval(
+            f"SELECT to_phone FROM crm.inbound_sms "
+            f"WHERE {_P10 % 'from_phone'} = $1 AND to_phone IS NOT NULL {vis_f} "
+            f"ORDER BY received_at DESC LIMIT 1",
+            p10, *vis_args,
+        )
+        if scoped and not thread_from:
+            # never texted one of their numbers — this thread isn't theirs to answer
+            raise HTTPException(403, "this conversation is not on your numbers")
     verdict = compliance.evaluate([phone], None, supp)
     if not verdict["callable"]:
         raise HTTPException(409, f"Blocked by compliance gate: {', '.join(verdict['reasons'])}")
     msg = body.message.strip()
     if cfg.get("sms_stop_footer", True) and STOP_FOOTER.strip().lower() not in msg.lower():
         msg += STOP_FOOTER
+    reply_from = thread_from or (nums[0] if scoped else None)
     try:
-        res = await telephony.send_sms(phone, msg, agent=agent)
+        res = await telephony.send_sms(phone, msg, agent=agent, from_=reply_from)
     except telephony.TelephonyError as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "result": res}
@@ -578,20 +702,34 @@ class ReadIn(BaseModel):
 
 
 @agent_router.post("/api/inbox/read")
-async def inbox_mark_read(body: ReadIn) -> dict:
+async def inbox_mark_read(body: ReadIn, crm_session: str | None = Cookie(default=None)) -> dict:
     p10 = compliance.last10(body.phone)
     async with pool().acquire() as conn:
+        nums = await _visible_numbers(conn, auth.verify_jwt(crm_session))
+        vis_f = f"AND {_P10 % 'to_phone'} = ANY($2::text[])" if nums is not None else ""
+        vis_args = [_last10s(nums)] if nums is not None else []
         await conn.execute(
-            f"UPDATE crm.inbound_sms SET read_at = now() WHERE read_at IS NULL AND {_P10 % 'from_phone'} = $1",
-            p10,
+            f"UPDATE crm.inbound_sms SET read_at = now() "
+            f"WHERE read_at IS NULL AND {_P10 % 'from_phone'} = $1 {vis_f}",
+            p10, *vis_args,
         )
     return {"ok": True}
 
 
 @agent_router.get("/api/inbox/voicemails")
-async def inbox_voicemails(limit: int = Query(50, le=200), unread_only: bool = False) -> dict:
-    where = "WHERE read_at IS NULL" if unread_only else ""
+async def inbox_voicemails(
+    limit: int = Query(50, le=200), unread_only: bool = False,
+    crm_session: str | None = Cookie(default=None),
+) -> dict:
     async with pool().acquire() as conn:
+        nums = await _visible_numbers(conn, auth.verify_jwt(crm_session))
+        scoped = nums is not None
+        if scoped and not nums:
+            return {"voicemails": [], "unread": 0}
+        conds = (["read_at IS NULL"] if unread_only else []) + (
+            [f"{_P10 % 'to_phone'} = ANY($2::text[])"] if scoped else [])
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        vis_args = [_last10s(nums)] if scoped else []
         rows = await conn.fetch(
             f"""
             SELECT id, call_sid, from_phone, to_phone, recording_url, duration_secs,
@@ -599,21 +737,40 @@ async def inbox_voicemails(limit: int = Query(50, le=200), unread_only: bool = F
               FROM crm.inbound_voicemails {where}
              ORDER BY created_at DESC LIMIT $1
             """,
-            limit,
+            limit, *vis_args,
         )
-        unread = await conn.fetchval("SELECT count(*) FROM crm.inbound_voicemails WHERE read_at IS NULL")
+        vis_f = f"AND {_P10 % 'to_phone'} = ANY($1::text[])" if scoped else ""
+        unread = await conn.fetchval(
+            f"SELECT count(*) FROM crm.inbound_voicemails WHERE read_at IS NULL {vis_f}",
+            *vis_args,
+        )
     return {"voicemails": [dict(r) for r in rows], "unread": unread}
 
 
+async def _visible_voicemail(conn, vid: int, user: dict | None) -> dict | None:
+    """The voicemail row, or None when it's outside the user's mailbox scope."""
+    row = await conn.fetchrow(
+        "SELECT id, to_phone, recording_url FROM crm.inbound_voicemails WHERE id=$1", vid)
+    if not row:
+        return None
+    nums = await _visible_numbers(conn, user)
+    if nums is None:
+        return dict(row)
+    if compliance.last10(row["to_phone"] or "") in _last10s(nums):
+        return dict(row)
+    return None
+
+
 @agent_router.get("/api/inbox/voicemails/{vid}/audio")
-async def voicemail_audio(vid: int):
+async def voicemail_audio(vid: int, crm_session: str | None = Cookie(default=None)):
     """Stream a voicemail recording through the CRM (Twilio recording URLs need
     account auth — the browser has the CRM cookie, not Twilio creds)."""
     import httpx
     from fastapi.responses import Response as RawResponse
 
     async with pool().acquire() as conn:
-        url = await conn.fetchval("SELECT recording_url FROM crm.inbound_voicemails WHERE id=$1", vid)
+        vm = await _visible_voicemail(conn, vid, auth.verify_jwt(crm_session))
+    url = (vm or {}).get("recording_url")
     if not url:
         raise HTTPException(404, "no recording")
     _require_rest()
@@ -626,10 +783,13 @@ async def voicemail_audio(vid: int):
 
 @agent_router.post("/api/inbox/voicemails/{vid}/read")
 async def voicemail_mark_read(vid: int, crm_session: str | None = Cookie(default=None)) -> dict:
-    agent = (auth.verify_jwt(crm_session) or {}).get("name")
+    user = auth.verify_jwt(crm_session)
     async with pool().acquire() as conn:
+        if not await _visible_voicemail(conn, vid, user):
+            raise HTTPException(404, "no such voicemail")
         n = await conn.execute(
-            "UPDATE crm.inbound_voicemails SET read_at=now(), read_by=$2 WHERE id=$1", vid, agent
+            "UPDATE crm.inbound_voicemails SET read_at=now(), read_by=$2 WHERE id=$1",
+            vid, (user or {}).get("name"),
         )
     if n.endswith("0"):
         raise HTTPException(404, "no such voicemail")
@@ -637,14 +797,25 @@ async def voicemail_mark_read(vid: int, crm_session: str | None = Cookie(default
 
 
 @agent_router.get("/api/inbox/unread")
-async def inbox_unread() -> dict:
-    """Badge counts for the sidebar (threads with unread inbound + unheard VMs)."""
+async def inbox_unread(crm_session: str | None = Cookie(default=None)) -> dict:
+    """Badge counts for the sidebar (threads with unread inbound + unheard VMs),
+    scoped exactly like the inbox so the badge never counts invisible traffic."""
     async with pool().acquire() as conn:
+        nums = await _visible_numbers(conn, auth.verify_jwt(crm_session))
+        scoped = nums is not None
+        if scoped and not nums:
+            return {"sms_threads": 0, "voicemails": 0}
+        vis_f = f"AND {_P10 % 'to_phone'} = ANY($1::text[])" if scoped else ""
+        vis_args = [_last10s(nums)] if scoped else []
         sms = await conn.fetchval(
             "SELECT count(DISTINCT " + (_P10 % "from_phone") + ") FROM crm.inbound_sms "
-            "WHERE read_at IS NULL AND from_phone IS NOT NULL"
+            f"WHERE read_at IS NULL AND from_phone IS NOT NULL {vis_f}",
+            *vis_args,
         )
-        vms = await conn.fetchval("SELECT count(*) FROM crm.inbound_voicemails WHERE read_at IS NULL")
+        vms = await conn.fetchval(
+            f"SELECT count(*) FROM crm.inbound_voicemails WHERE read_at IS NULL {vis_f}",
+            *vis_args,
+        )
     return {"sms_threads": sms or 0, "voicemails": vms or 0}
 
 

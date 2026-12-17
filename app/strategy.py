@@ -10,11 +10,17 @@ Schema (`crm.dial_strategies`) lives in crm_store.DDL and self-applies on startu
 """
 from __future__ import annotations
 
+import json
+
 import asyncpg
+
+from app.twilio_telephony import normalize_e164
 
 # Sane bounds so the UI can't persist a runaway dialer.
 MAX_ATTEMPTS_CAP = 10
 DELAY_CAP_SEC = 60.0
+PARALLEL_LINES_CAP = 4  # matches the Power Dialer board's 4-line ceiling
+CALLER_POOL_CAP = 20
 
 
 def classify_disposition(disposition: str | None) -> str:
@@ -59,10 +65,28 @@ def _clean(data: dict) -> dict:
     out["sms_before_delay_sec"] = max(0, min(120, int(sd) if sd not in (None, "") else 10))
     vid = out.get("vm_recording_id")
     out["vm_recording_id"] = int(vid) if vid not in (None, "") else None
+    # parallel dialing: 1 = off (sequential); 2..4 = concurrent PD lines
+    pl = out.get("parallel_lines")
+    out["parallel_lines"] = max(1, min(PARALLEL_LINES_CAP, int(pl) if pl not in (None, "") else 1))
+    # outbound caller-ID pool (E.164, deduped, order kept — calls rotate through it).
+    # Ownership is enforced per call at dial time (allowed_caller_id); empty = the
+    # normal fallback chain (browser pick → agent assignment → TWILIO_FROM).
+    raw = out.get("caller_numbers")
+    pool: list[str] = []
+    if isinstance(raw, list):
+        for n in raw:
+            e = normalize_e164(str(n or ""))
+            if len(e) >= 8 and e.startswith("+") and e not in pool:
+                pool.append(e)
+    out["caller_numbers"] = pool[:CALLER_POOL_CAP]
     return out
 
 
 def _row(r: asyncpg.Record) -> dict:
+    # jsonb decodes to a Python list via the pool codec; a raw test conn hands back str
+    cn = r["caller_numbers"]
+    if isinstance(cn, str):
+        cn = json.loads(cn or "[]")
     return {
         "id": r["id"],
         "name": r["name"],
@@ -76,6 +100,8 @@ def _row(r: asyncpg.Record) -> dict:
         "sms_before_call": r["sms_before_call"],
         "sms_before_delay_sec": r["sms_before_delay_sec"],
         "vm_recording_id": r["vm_recording_id"],
+        "parallel_lines": r["parallel_lines"],
+        "caller_numbers": list(cn or []),
     }
 
 
@@ -101,11 +127,13 @@ async def create_strategy(conn: asyncpg.Connection, data: dict) -> dict:
             "INSERT INTO crm.dial_strategies "
             "(name, max_attempts, delay_min_sec, delay_max_sec, sms_enabled, "
             " sms_template_id, sms_template_title, is_default, "
-            " sms_before_call, sms_before_delay_sec, vm_recording_id) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *",
+            " sms_before_call, sms_before_delay_sec, vm_recording_id, "
+            " parallel_lines, caller_numbers) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *",
             d["name"], d["max_attempts"], d["delay_min_sec"], d["delay_max_sec"],
             d["sms_enabled"], d["sms_template_id"], d["sms_template_title"], d["is_default"],
             d["sms_before_call"], d["sms_before_delay_sec"], d["vm_recording_id"],
+            d["parallel_lines"], d["caller_numbers"],
         )
     return _row(r)
 
@@ -121,11 +149,13 @@ async def update_strategy(conn: asyncpg.Connection, sid: int, data: dict) -> dic
             "UPDATE crm.dial_strategies SET "
             "name=$2, max_attempts=$3, delay_min_sec=$4, delay_max_sec=$5, sms_enabled=$6, "
             "sms_template_id=$7, sms_template_title=$8, is_default=$9, "
-            "sms_before_call=$10, sms_before_delay_sec=$11, vm_recording_id=$12, updated_at=now() "
+            "sms_before_call=$10, sms_before_delay_sec=$11, vm_recording_id=$12, "
+            "parallel_lines=$13, caller_numbers=$14, updated_at=now() "
             "WHERE id=$1 RETURNING *",
             sid, d["name"], d["max_attempts"], d["delay_min_sec"], d["delay_max_sec"],
             d["sms_enabled"], d["sms_template_id"], d["sms_template_title"], d["is_default"],
             d["sms_before_call"], d["sms_before_delay_sec"], d["vm_recording_id"],
+            d["parallel_lines"], d["caller_numbers"],
         )
     return _row(r) if r else None
 

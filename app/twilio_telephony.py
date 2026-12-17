@@ -167,11 +167,20 @@ def validate_signature(path_qs: str, params: dict[str, str], signature: str | No
     return hmac.compare_digest(expected, signature)
 
 
+def _signing_secret() -> bytes:
+    """Key for CRM-signed URLs. Refuses to sign/verify with an empty key — an
+    empty HMAC key would make every signed URL forgeable."""
+    s = get_settings()
+    secret = (s.crm_jwt_secret or s.twilio_auth_token or "").encode()
+    if not secret:
+        raise TwilioNotConfigured("CRM_JWT_SECRET (or TWILIO_AUTH_TOKEN) is required to sign public URLs")
+    return secret
+
+
 def sign_path(path: str, ttl_secs: int = 7200) -> str:
     """CRM-signed public URL path (for <Play> clips etc. — Twilio fetches these with
     no cookie, so a short-lived HMAC in the query string stands in for auth)."""
-    s = get_settings()
-    secret = (s.crm_jwt_secret or s.twilio_auth_token or "").encode()
+    secret = _signing_secret()
     exp = str(int(time.time()) + ttl_secs)
     sig = hmac.new(secret, f"{path}|{exp}".encode(), hashlib.sha256).hexdigest()[:32]
     return f"{path}?exp={exp}&sig={sig}"
@@ -182,8 +191,7 @@ def sign_query(path: str, params: dict[str, str], ttl_secs: int = 600) -> str:
     forged param can't redirect a live call somewhere else."""
     from urllib.parse import urlencode
 
-    s = get_settings()
-    secret = (s.crm_jwt_secret or s.twilio_auth_token or "").encode()
+    secret = _signing_secret()
     exp = str(int(time.time()) + ttl_secs)
     base = path + "|" + "|".join(f"{k}={params[k]}" for k in sorted(params)) + "|" + exp
     sig = hmac.new(secret, base.encode(), hashlib.sha256).hexdigest()[:32]
@@ -192,8 +200,10 @@ def sign_query(path: str, params: dict[str, str], ttl_secs: int = 600) -> str:
 
 def verify_signed_query(path: str, params: dict[str, str]) -> bool:
     """Verify a sign_query() URL from its parsed query params (exp/sig included)."""
-    s = get_settings()
-    secret = (s.crm_jwt_secret or s.twilio_auth_token or "").encode()
+    try:
+        secret = _signing_secret()
+    except TwilioNotConfigured:
+        return False  # no key -> nothing can verify (fail closed)
     exp, sig = params.get("exp"), params.get("sig")
     if not (exp and sig and exp.isdigit()) or int(exp) < time.time():
         return False
@@ -204,8 +214,10 @@ def verify_signed_query(path: str, params: dict[str, str]) -> bool:
 
 
 def verify_signed_path(path: str, exp: str | None, sig: str | None) -> bool:
-    s = get_settings()
-    secret = (s.crm_jwt_secret or s.twilio_auth_token or "").encode()
+    try:
+        secret = _signing_secret()
+    except TwilioNotConfigured:
+        return False  # no key -> nothing can verify (fail closed)
     if not (exp and sig and exp.isdigit()):
         return False
     if int(exp) < time.time():
@@ -229,32 +241,110 @@ def _auth() -> tuple[str, str]:
     raise TwilioNotConfigured("no Twilio API key pair or auth token configured")
 
 
+def _encode(data: dict | None) -> dict:
+    """Twilio form encoding: drop Nones, stringify scalars, keep lists as lists of
+    strings — httpx encodes a list value as repeated form keys, which is how Twilio
+    wants multi-valued params like StatusCallbackEvent (a str() of the list instead
+    is rejected with error 16002)."""
+    return {
+        k: [str(i) for i in v] if isinstance(v, (list, tuple)) else str(v)
+        for k, v in (data or {}).items()
+        if v is not None
+    }
+
+
+# One pooled client for the whole process: a fresh AsyncClient per request paid a
+# TCP+TLS handshake on every originate — latency the power dialer can't afford.
+_client: httpx.AsyncClient | None = None
+
+# Twilio's documented throttle response (error 20429): the request was NOT executed,
+# so it is always safe to retry. 5xx/transport errors are retried only for reads —
+# re-POSTing Calls.json after an ambiguous 5xx could ring a person twice.
+_RETRY_STATUSES_ANY = {429}
+_RETRY_STATUSES_READ = {500, 502, 503, 504}
+_RETRY_DELAYS = (0.25, 0.75, 2.0)
+
+
+def _http() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(
+            timeout=httpx.Timeout(15.0, connect=5.0),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _client
+
+
+async def aclose() -> None:
+    """Close the pooled client (app shutdown)."""
+    global _client
+    if _client is not None and not _client.is_closed:
+        await _client.aclose()
+    _client = None
+
+
+def _twilio_error(prefix: str, r: httpx.Response) -> TwilioError:
+    try:
+        err = r.json()
+        msg = f"{err.get('message')} (code {err.get('code')})"
+    except Exception:  # noqa: BLE001
+        msg = r.text[:200]
+    return TwilioError(f"{prefix} -> {r.status_code}: {msg}")
+
+
+async def _request(method: str, url: str, payload: dict | None) -> httpx.Response:
+    """Send with Twilio-safe retries (see _RETRY_* above). ConnectError means the
+    request never left — safe to retry for any method."""
+    import asyncio
+
+    read = method in ("GET", "DELETE")
+    last_exc: Exception | None = None
+    for attempt in range(len(_RETRY_DELAYS) + 1):
+        try:
+            if method == "GET":
+                r = await _http().get(url, params=payload, auth=_auth())
+            elif method == "DELETE":
+                r = await _http().delete(url, auth=_auth())
+            else:
+                r = await _http().post(url, data=payload, auth=_auth())
+        except httpx.ConnectError as e:
+            last_exc = e
+        except httpx.TransportError as e:
+            if not read:
+                raise TwilioError(f"Twilio {method} transport error (not retried): {e}") from e
+            last_exc = e
+        else:
+            retry = r.status_code in _RETRY_STATUSES_ANY or (read and r.status_code in _RETRY_STATUSES_READ)
+            if not retry or attempt == len(_RETRY_DELAYS):
+                return r
+        if attempt < len(_RETRY_DELAYS):
+            await asyncio.sleep(_RETRY_DELAYS[attempt])
+    raise TwilioError(f"Twilio {method} failed after retries: {last_exc}")
+
+
 async def _rest(method: str, path: str, data: dict | None = None) -> dict:
     """One Twilio REST call. `path` is relative to the account, e.g. '/Calls.json'.
     None-valued params are dropped; errors raise TwilioError with Twilio's message."""
     s = get_settings()
     url = f"{API_BASE}/Accounts/{s.twilio_account_sid}{path}"
-    payload = {k: str(v) for k, v in (data or {}).items() if v is not None}
-    async with httpx.AsyncClient(timeout=30.0, auth=_auth()) as client:
-        if method == "GET":
-            r = await client.get(url, params=payload)
-        elif method == "DELETE":
-            r = await client.delete(url)
-        else:
-            r = await client.post(url, data=payload)
+    r = await _request(method, url, _encode(data))
     if r.status_code >= 400:
-        try:
-            err = r.json()
-            msg = f"{err.get('message')} (code {err.get('code')})"
-        except Exception:  # noqa: BLE001
-            msg = r.text[:200]
-        raise TwilioError(f"Twilio {method} {path} -> {r.status_code}: {msg}")
+        raise _twilio_error(f"Twilio {method} {path}", r)
     return r.json() if r.content else {}
 
 
-async def send_sms(to: str, body: str, *, from_: str | None = None, status_callback: str | None = None) -> dict:
-    """Send an SMS from the CRM's own number. NOTE: production traffic requires the
-    number to be attached to a registered A2P 10DLC campaign or carriers filter it."""
+async def send_sms(
+    to: str,
+    body: str,
+    *,
+    from_: str | None = None,
+    status_callback: str | None = None,
+    media_url: str | None = None,
+) -> dict:
+    """Send an SMS (or MMS when ``media_url`` is set) from the CRM's own number.
+    NOTE: production traffic requires the number to be attached to a registered
+    A2P 10DLC campaign or carriers filter it. ``media_url`` must be a public HTTPS
+    URL Twilio can fetch; supplying it upgrades the message to MMS."""
     s = get_settings()
     sender = normalize_e164(from_ or s.twilio_from)
     if not sender:
@@ -264,6 +354,7 @@ async def send_sms(to: str, body: str, *, from_: str | None = None, status_callb
         "From": sender,
         "Body": body,
         "StatusCallback": status_callback,
+        "MediaUrl": media_url,
     })
 
 
@@ -276,11 +367,16 @@ async def originate_call(
     status_events: str = "initiated ringing answered completed",
     machine_detection: str | None = None,
     machine_detection_timeout: int | None = None,
+    async_amd_callback: str | None = None,
     timeout_secs: int = 30,
 ) -> dict:
     """Server-side outbound call: when `to` answers, Twilio fetches `url` for TwiML.
-    machine_detection="DetectMessageEnd" answers-webhook humans in ~4s and machines
-    at greeting end (AnsweredBy=machine_end_beep) — exactly when a VM clip lands."""
+
+    machine_detection="DetectMessageEnd" alone is SYNCHRONOUS: the answer webhook
+    waits for the verdict, so a human hears seconds of dead air (Twilio's own AMD
+    FAQ: "often leads to hung up calls"). Pass async_amd_callback to run AMD in the
+    background (AsyncAmd=true): `url` fires the instant the call is answered and
+    the verdict arrives separately at the callback."""
     payload: dict = {
         "To": normalize_e164(to),
         "From": normalize_e164(from_),
@@ -298,16 +394,14 @@ async def originate_call(
         payload["MachineDetection"] = machine_detection
         if machine_detection_timeout:
             payload["MachineDetectionTimeout"] = str(machine_detection_timeout)
+        if async_amd_callback:
+            payload["AsyncAmd"] = "true"
+            payload["AsyncAmdStatusCallback"] = async_amd_callback
+            payload["AsyncAmdStatusCallbackMethod"] = "POST"
     s = get_settings()
-    async with httpx.AsyncClient(timeout=30.0, auth=_auth()) as client:
-        r = await client.post(f"{API_BASE}/Accounts/{s.twilio_account_sid}/Calls.json", data=payload)
+    r = await _request("POST", f"{API_BASE}/Accounts/{s.twilio_account_sid}/Calls.json", _encode(payload))
     if r.status_code >= 400:
-        try:
-            err = r.json()
-            msg = f"{err.get('message')} (code {err.get('code')})"
-        except Exception:  # noqa: BLE001
-            msg = r.text[:200]
-        raise TwilioError(f"Twilio originate -> {r.status_code}: {msg}")
+        raise _twilio_error("Twilio originate", r)
     return r.json()
 
 
@@ -334,6 +428,100 @@ async def list_calls(params: dict | None = None) -> list[dict]:
 async def redirect_call(call_sid: str, url: str) -> dict:
     """Live-move a call leg to new TwiML (transfers, VM drops, bridging)."""
     return await _rest("POST", f"/Calls/{call_sid}.json", {"Url": url, "Method": "POST"})
+
+
+# ---------------------------------------------------------------------------
+# Conference Participants API — the pass-off (warm transfer) primitives.
+# A named conference already carries every manual call (twilio_routes.hooks_voice);
+# these calls hold ONE participant, add teammates, and let the operator leave
+# without ending the call (EndConferenceOnExit is flipped live).
+# ---------------------------------------------------------------------------
+
+def is_client_target(to: str) -> bool:
+    return (to or "").startswith("client:")
+
+
+async def conference_by_name(name: str, status: str = "in-progress") -> dict | None:
+    """Resolve a conference by its friendly name. Participants can only be
+    addressed by ConferenceSid, but the CRM names conferences (call-*/pd-*/
+    handoff-*/inb-*) — this bridges the two."""
+    out = await _rest("GET", "/Conferences.json", {"FriendlyName": name, "Status": status, "PageSize": 1})
+    confs = out.get("conferences", [])
+    return confs[0] if confs else None
+
+
+async def add_participant(
+    conference_sid: str,
+    from_: str,
+    to: str,
+    *,
+    label: str | None = None,
+    timeout_secs: int = 25,
+    end_conference_on_exit: bool = False,
+    beep: str = "false",
+    status_callback: str | None = None,
+) -> dict:
+    """Dial `to` (client:identity or E.164) straight into a live conference —
+    Twilio owns the dial-then-join, no TwiML needed. Returns the participant
+    (its call_sid is the new leg). The caller enforces allowed_caller_id/test
+    gates; client targets ring a browser Device and may carry a client From."""
+    return await _rest("POST", f"/Conferences/{conference_sid}/Participants.json", {
+        "From": from_ if is_client_target(from_) else normalize_e164(from_),
+        "To": to if is_client_target(to) else normalize_e164(to),
+        "Timeout": str(timeout_secs),
+        "EndConferenceOnExit": "true" if end_conference_on_exit else "false",
+        "Beep": beep,
+        "Label": label,
+        "StatusCallback": status_callback,
+        "StatusCallbackMethod": "POST" if status_callback else None,
+        "StatusCallbackEvent": ["answered", "completed"] if status_callback else None,
+    })
+
+
+async def update_participant(
+    conference_sid: str,
+    call_sid: str,
+    *,
+    hold: bool | None = None,
+    hold_url: str | None = None,
+    end_conference_on_exit: bool | None = None,
+    muted: bool | None = None,
+) -> dict:
+    """Live-update one leg of a conference. hold=True plays Twilio's hold music
+    to THAT participant only (everyone else keeps talking); flipping
+    end_conference_on_exit=False is what lets an operator leave a passed-off
+    call without tearing it down."""
+    data: dict = {}
+    if hold is not None:
+        data["Hold"] = "true" if hold else "false"
+        if hold and hold_url:
+            data["HoldUrl"] = hold_url
+            data["HoldMethod"] = "POST"
+    if end_conference_on_exit is not None:
+        data["EndConferenceOnExit"] = "true" if end_conference_on_exit else "false"
+    if muted is not None:
+        data["Muted"] = "true" if muted else "false"
+    return await _rest("POST", f"/Conferences/{conference_sid}/Participants/{call_sid}.json", data)
+
+
+async def list_participants(conference_sid: str) -> list[dict]:
+    out = await _rest("GET", f"/Conferences/{conference_sid}/Participants.json", {"PageSize": 50})
+    return out.get("participants", [])
+
+
+async def remove_participant(conference_sid: str, call_sid: str) -> None:
+    await _rest("DELETE", f"/Conferences/{conference_sid}/Participants/{call_sid}.json")
+
+
+async def announce_conference(conference_sid: str, announce_url: str) -> dict:
+    """Play TwiML (Say/Play) to EVERY participant of a live conference — the
+    recording notice on power-dialer bridges, which must not delay the connect."""
+    return await _rest("POST", f"/Conferences/{conference_sid}.json",
+                       {"AnnounceUrl": announce_url, "AnnounceMethod": "POST"})
+
+
+async def end_conference(conference_sid: str) -> dict:
+    return await _rest("POST", f"/Conferences/{conference_sid}.json", {"Status": "completed"})
 
 
 _numbers_cache: list[dict] = []
@@ -446,17 +634,22 @@ def verb_dial_targets(
     timeout_secs: int = 20,
     record: bool = False,
     recording_callback: str | None = None,
+    screen_url: str | None = None,
 ) -> str:
     """Simul-ring a mix of browser Devices and PSTN numbers (inbound routing).
     targets: [{"client": identity} | {"number": e164}, ...] — first to answer wins.
     record=True records the bridged call from answer (dual-channel) so inbound
-    calls flow through the same transcription pipeline as outbound ones."""
+    calls flow through the same transcription pipeline as outbound ones.
+    screen_url runs on each PSTN forward BEFORE it is bridged ("press 1 to
+    accept"): without it, the first cell-phone voicemail to pick up wins the
+    simul-ring race and swallows the caller."""
     inner = ""
     for t in targets:
         if t.get("client"):
             inner += f"<Client>{escape(t['client'])}</Client>"
         elif t.get("number"):
-            inner += f"<Number>{escape(normalize_e164(t['number']))}</Number>"
+            inner += (f"<Number{_attrs(url=screen_url, method='POST' if screen_url else None)}>"
+                      f"{escape(normalize_e164(t['number']))}</Number>")
     return (
         f"<Dial{_attrs(callerId=normalize_e164(caller_id), timeout=timeout_secs, action=action, answerOnBridge=True, record='record-from-answer-dual' if record else None, recordingStatusCallback=recording_callback)}>"
         f"{inner}</Dial>"
@@ -488,6 +681,15 @@ def verb_conference(
         f"{escape(name)}</Conference>"
     )
     return f"<Dial>{conf}</Dial>"
+
+
+def verb_gather(action: str, inner: str, *, num_digits: int = 1, timeout_secs: int = 6) -> str:
+    """Key-press menu: Twilio POSTs Digits to `action`; with no input it falls
+    through to the next verb."""
+    return (
+        f"<Gather{_attrs(action=action, method='POST', numDigits=num_digits, timeout=timeout_secs, actionOnEmptyResult=False)}>"
+        f"{inner}</Gather>"
+    )
 
 
 def verb_record_voicemail(action: str, *, max_secs: int = 120, transcribe_callback: str | None = None) -> str:

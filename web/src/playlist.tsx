@@ -3,6 +3,8 @@ import type { Lead, Strategy } from "./api";
 import { displayName, firstPhone, money, place, tempMeta, type Disposition } from "./lib";
 import { CoachCard, CoachToggle, useCoach, useCoachEnabled } from "./coach";
 import { useDialer, type DialerStatus } from "./dialer";
+import { fetchPlans, fetchPlaylists, playPlaylist, previewPlaylist, type AgendaPlan, type Playlist } from "./agendas";
+import { colorOf } from "./libraryKit";
 
 /* ============================================================================
  * Playlist — the guided auto-dial run. Setup (strategy + queue) → CallMode (run
@@ -110,6 +112,9 @@ export interface PlaylistProps {
   strategies: Strategy[];
   pickStrategyId: number | null;
   onPickStrategy: (id: number | null) => void;
+  /** per-lead pattern map from a played mixed-pattern playlist — the run
+   * switches to each lead's own pattern, falling back to the picked one */
+  leadStrategies?: Record<string, number>;
   leads: Lead[]; // the desk's current callable candidates (sorted)
   worked: Record<number, Disposition>;
   onDispose: (leadId: number, d: Disposition) => void;
@@ -117,6 +122,11 @@ export interface PlaylistProps {
   onRunChange: (run: PlaylistRun | null) => void;
   startInRun?: boolean;
   onOpenFullCoach: () => void;
+  /** Play an assigned agenda block → loads its task (leads + strategy) into the run. */
+  onOpenAgenda?: (taskId: number) => void;
+  /** A parallel pattern (parallel_lines > 1) hands the run to the multi-line Power Dialer. */
+  onParallelRun?: (leads: Lead[], strategy: Strategy) => void;
+  meName?: string;
 }
 
 export function PlaylistView(props: PlaylistProps) {
@@ -134,6 +144,8 @@ export function PlaylistView(props: PlaylistProps) {
       <CallMode
         queue={queue}
         strategy={strat}
+        strategies={props.strategies}
+        leadStrategies={props.leadStrategies}
         worked={props.worked}
         onDispose={props.onDispose}
         onBackToDesk={() => {
@@ -155,11 +167,100 @@ export function PlaylistView(props: PlaylistProps) {
       pickId={strat?.id ?? null}
       onPick={props.onPickStrategy}
       queue={queue}
-      setQueue={setQueue}
       strategy={strat}
       onBackToDesk={props.onBackToDesk}
-      onPlay={() => setRunning(true)}
+      onPlay={() => {
+        // parallel pattern → the multi-line Power Dialer hosts the run instead
+        if (strat && strat.parallel_lines > 1 && props.onParallelRun) {
+          props.onParallelRun(queue, strat);
+          return;
+        }
+        setRunning(true);
+      }}
+      onOpenAgenda={props.onOpenAgenda}
+      meName={props.meName}
     />
+  );
+}
+
+/* ------------------------------- MY DAY ------------------------------- */
+// The v2 layered model surfaces here: agendas (ordered playlists) assigned to
+// or visible to this rep, plus every playlist they can play. Play resolves the
+// playlist's filters LIVE into a fresh crm.tasks run and loads it.
+function MyDay(props: { onOpen: (taskId: number) => void }) {
+  const [plans, setPlans] = useState<AgendaPlan[]>([]);
+  const [pls, setPls] = useState<Playlist[]>([]);
+  const [counts, setCounts] = useState<Record<number, number>>({});
+  const [busyId, setBusyId] = useState<number | null>(null);
+  useEffect(() => {
+    let alive = true;
+    Promise.all([fetchPlans(), fetchPlaylists()])
+      .then(([ps, pl]) => {
+        if (!alive) return;
+        setPlans(ps);
+        setPls(pl);
+        pl.forEach((p) =>
+          previewPlaylist(p.filter_ids)
+            .then((n) => alive && setCounts((c) => ({ ...c, [p.id]: n })))
+            .catch(() => {}),
+        );
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const byId = new Map(pls.map((p) => [p.id, p]));
+  const play = async (p: Playlist) => {
+    setBusyId(p.id);
+    try {
+      const r = await playPlaylist(p.id);
+      if (r.task_id) props.onOpen(r.task_id);
+    } catch { /* toast-less: button re-enables */ } finally {
+      setBusyId(null);
+    }
+  };
+  if (!plans.length && !pls.length) return null;
+  const playlistRow = (p: Playlist, idx?: number) => {
+    const n = counts[p.id];
+    return (
+      <div key={`${p.id}-${idx ?? "solo"}`} className="flex items-center gap-3 bg-white p-3.5">
+        <span className={`h-9 w-1.5 shrink-0 rounded-full ${colorOf(p.color).bar}`} />
+        <div className="min-w-0 flex-1">
+          {idx != null && <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Step {idx + 1}</div>}
+          <div className="truncate text-[13.5px] font-semibold text-gray-900">{p.name}</div>
+          <div className="text-[11px] tabular-nums text-gray-400">{n == null ? "counting…" : `${n} lead${n === 1 ? "" : "s"} right now`}</div>
+        </div>
+        <Btn ink onClick={() => play(p)} disabled={busyId != null || n === 0}>
+          <Ic d={I.play} s={12} fill="currentColor" /> {busyId === p.id ? "Loading…" : "Play"}
+        </Btn>
+      </div>
+    );
+  };
+  const inPlans = new Set(plans.flatMap((pl) => pl.playlist_ids));
+  const standalone = pls.filter((p) => !inPlans.has(p.id));
+  return (
+    <div className="mb-4 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+      <div className="flex items-center gap-2 border-b border-gray-100 px-[18px] py-3">
+        <span className="grid h-6 w-6 place-items-center rounded-full bg-violet-100 text-violet-600"><Ic d={I.bolt} s={13} /></span>
+        <h3 className="text-[13px] font-bold text-gray-900">My day</h3>
+        <span className="text-[11px] font-medium text-gray-400">Play resolves a fresh list every time</span>
+      </div>
+      {plans.map((plan) => (
+        <div key={plan.id} className="border-b border-gray-100 last:border-0">
+          <div className="bg-gray-50/70 px-[18px] py-1.5 text-[10.5px] font-bold uppercase tracking-wider text-gray-400">{plan.name}</div>
+          <div className="grid grid-cols-1 gap-px bg-gray-100 sm:grid-cols-3">
+            {plan.playlist_ids.map((id, i) => { const p = byId.get(id); return p ? playlistRow(p, i) : null; })}
+          </div>
+        </div>
+      ))}
+      {standalone.length > 0 && (
+        <div>
+          {plans.length > 0 && <div className="bg-gray-50/70 px-[18px] py-1.5 text-[10.5px] font-bold uppercase tracking-wider text-gray-400">Playlists</div>}
+          <div className="grid grid-cols-1 gap-px bg-gray-100 sm:grid-cols-3">
+            {standalone.map((p) => playlistRow(p))}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -169,13 +270,13 @@ function Setup(props: {
   pickId: number | null;
   onPick: (id: number | null) => void;
   queue: Lead[];
-  setQueue: (q: Lead[]) => void;
   strategy: Strategy | null;
   onBackToDesk: () => void;
   onPlay: () => void;
+  onOpenAgenda?: (taskId: number) => void;
+  meName?: string;
 }) {
   const callable = props.queue.filter((l) => l.compliance?.callable ?? true).length;
-  const remove = (id: number) => props.setQueue(props.queue.filter((l) => l.podio_item_id !== id));
   const s = props.strategy;
   return (
     <div className="min-h-0 flex-1 overflow-auto">
@@ -185,6 +286,8 @@ function Setup(props: {
           <h1 className="m-0 text-xl font-extrabold tracking-tight text-gray-900">Playlist</h1>
           <span className="text-[12px] font-semibold uppercase tracking-wide text-gray-400">Acquisitions Desk · Auto-dial run</span>
         </div>
+
+        {props.onOpenAgenda && <MyDay onOpen={props.onOpenAgenda} />}
 
         {/* strategy card */}
         <div className="mb-4 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
@@ -213,8 +316,8 @@ function Setup(props: {
             </Btn>
           </div>
           <div className="grid grid-cols-4 gap-px bg-gray-100">
-            <StratCol label="Filters" icon={I.filter} items={["Current desk view", `Temp + status as shown`, "Compliance-gated"]} />
-            <StratCol label="Order" icon={I.send} items={["As sorted on the Desk", "Hottest first by default"]} />
+            <StratCol label="Filters" icon={I.filter} items={["Playlist / agenda leads", "Compliance-gated"]} />
+            <StratCol label="Order" icon={I.send} items={["Playlist order", "Hottest first by default"]} />
             <StratCol
               label="Cadence"
               icon={I.clock}
@@ -222,44 +325,6 @@ function Setup(props: {
             />
             <StratCol label="Compliance" icon={I.shield} items={["Skip after-hours", "Skip DNC / suppressed", "Quiet-hours aware"]} />
           </div>
-        </div>
-
-        {/* up next */}
-        <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-          <div className="flex items-center gap-2 border-b border-gray-100 px-[18px] py-3">
-            <span className="text-[13px] font-bold text-gray-900">Up Next</span>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">{props.queue.length} leads · {callable} callable</span>
-            <span className="ml-auto text-[11px] text-gray-400">skip removes from this run</span>
-          </div>
-          {props.queue.length === 0 && (
-            <div className="px-[18px] py-10 text-center text-sm text-gray-400">No leads in the current view — pick a bucket or selection on the Desk.</div>
-          )}
-          {props.queue.map((l, i) => {
-            const blocked = !(l.compliance?.callable ?? true);
-            return (
-              <div key={l.podio_item_id} className={`flex items-center gap-3 px-[18px] py-2.5 ${i < props.queue.length - 1 ? "border-b border-gray-100" : ""} ${blocked ? "opacity-55" : ""}`}>
-                <span className="text-gray-300"><Ic d={I.grip} s={16} /></span>
-                <span className="w-5 font-mono text-[12px] text-gray-400">{i + 1}</span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[13px] font-semibold text-gray-900">{displayName(l)}</span>
-                    {tempPill(l.lead_temperature)}
-                    {blocked && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600">
-                        <Ic d={I.x} s={11} sw={2.4} /> {l.compliance?.suppressed ? "On DNC list" : "After-hours"}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-px text-[11.5px] text-gray-400">
-                    <span className="font-mono">{firstPhone(l) || "no phone"}</span> · {place(l)}
-                  </div>
-                </div>
-                <button onClick={() => remove(l.podio_item_id)} title="Remove from run" className="rounded-[7px] border border-gray-200 bg-white p-1.5 text-gray-500 hover:bg-gray-50">
-                  <Ic d={I.x} s={13} sw={2.2} />
-                </button>
-              </div>
-            );
-          })}
         </div>
       </div>
     </div>
@@ -282,6 +347,8 @@ function StratCol({ label, items, icon }: { label: string; items: string[]; icon
 function CallMode(props: {
   queue: Lead[];
   strategy: Strategy | null;
+  strategies?: Strategy[];
+  leadStrategies?: Record<string, number>;
   worked: Record<number, Disposition>;
   onDispose: (leadId: number, d: Disposition) => void;
   onBackToDesk: () => void;
@@ -306,8 +373,13 @@ function CallMode(props: {
   const dialer = useDialer(); // real in-browser Twilio Device — same audio path the Desk uses
   const lead = queue[idx];
   const blocked = !!lead && !(lead.compliance?.callable ?? true);
-  const cadence = cadenceOf(props.strategy);
-  const strategyName = props.strategy?.name ?? "Auto-dial run";
+  // seamless per-lead pattern switch: a played playlist maps each lead to the
+  // pattern of the filter it came from; leads without an entry use the run's
+  // picked strategy. Drives the run-bar name + cadence stepper lead-by-lead.
+  const leadSid = lead ? props.leadStrategies?.[String(lead.podio_item_id)] : undefined;
+  const strat = (leadSid != null && (props.strategies || []).find((s) => s.id === leadSid)) || props.strategy;
+  const cadence = cadenceOf(strat);
+  const strategyName = strat?.name ?? "Auto-dial run";
   const live = dialer.status === "oncall"; // truly connected to the seller (real audio)
 
   // (re)initialise per-lead UI state
@@ -329,8 +401,10 @@ function CallMode(props: {
     if (!phone) { setAwaitDispo(true); setPhase("connected"); return; } // nothing to dial → disposition
     dialedLeads.current.add(lead.podio_item_id);
     setPhase("dialing");
+    // the pattern's caller-number pool: sticky per lead (empty pool → browser pick)
+    const callerId = dialer.stickyCallerId(strat?.caller_numbers ?? [], phone);
     dialer
-      .placeCall(phone, { podioItemId: lead.podio_item_id, name: displayName(lead) })
+      .placeCall(phone, { podioItemId: lead.podio_item_id, name: displayName(lead), callerId, state: lead.market_state })
       .catch((e) => {
         console.warn("[playlist] call failed:", e?.message || e);
         setAwaitDispo(true);          // blocked/error → let the rep log it and move on

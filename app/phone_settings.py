@@ -28,11 +28,25 @@ def _defaults() -> dict[str, Any]:
         "record_calls": s.twilio_record_calls,          # dual-channel from answer
         "outbound_ring_secs": 30,                        # company policy, clamped ≤30
         "pd_lines": s.twilio_pd_lines,                   # default parallel legs
-        "pd_surplus_policy": "hangup",                   # hangup | message
+        # Abandoned calls ALWAYS get the identification + opt-out message (FCC
+        # 64.1200(a)(7)); "hangup" is no longer a valid choice.
+        "pd_surplus_policy": "message",
+        # async = AsyncAmd: a person who answers is bridged instantly, the AMD
+        # verdict arrives later (compliance-first). sync = wait for the verdict
+        # (fewer machine greetings reach the agent, but humans hear dead air).
+        "pd_amd_mode": "async",
+        # Spoken in the abandonment message ("this is <company>…").
+        "company_name": "360 Home Offers",
+        # --- call recording notice (all-party-consent states incl. FL/CA/PA/WA) ---
+        "recording_notice": True,
+        "recording_notice_text": "This call may be recorded for quality and training purposes.",
         # --- inbound routing ---
         "inbound_ring_secs": s.twilio_inbound_ring_secs,
         "inbound_ring_numbers": s.twilio_inbound_ring or "",  # extra PSTN simul-ring
         "inbound_vm_greeting": "We're sorry we missed your call. Please leave a message after the tone.",
+        # PSTN forwards must press 1 before they're bridged — otherwise a cell
+        # phone's voicemail answers first and swallows the caller.
+        "inbound_screen_forwards": True,
         # --- monitoring ---
         "monitor_enabled": True,
         # --- SMS ---
@@ -64,8 +78,12 @@ def _coerce(key: str, value: Any) -> Any:
         if key == "inbound_ring_secs":
             v = max(5, min(60, v))
         return v
-    if key == "pd_surplus_policy" and value not in ("hangup", "message"):
-        raise ValueError("pd_surplus_policy must be 'hangup' or 'message'")
+    if key == "pd_surplus_policy" and value != "message":
+        raise ValueError("pd_surplus_policy must be 'message' — abandoned calls must get the identification message")
+    if key == "pd_amd_mode" and value not in ("async", "sync"):
+        raise ValueError("pd_amd_mode must be 'async' or 'sync'")
+    if key in ("company_name", "recording_notice_text") and not str(value).strip():
+        raise ValueError(f"{key} cannot be empty")
     if key == "coach_model" and not str(value).startswith("claude-"):
         raise ValueError("coach_model must be a Claude model id (claude-…)")
     return str(value)

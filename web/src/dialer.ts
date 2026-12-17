@@ -35,6 +35,10 @@ export interface CallTarget {
   podioItemId?: number;
   /** true for the power-dialer conference leg (a parked session, not a direct lead call). */
   pd?: boolean;
+  /** true for an answered inbound call (its pass-off must upgrade the bridge first). */
+  inbound?: boolean;
+  /** true for a pass-off conference leg (a PD call lifted out of its session). */
+  handoff?: boolean;
 }
 /** An inbound call ringing THIS browser (simul-ring leg), awaiting answer/decline. */
 export interface IncomingInfo {
@@ -176,7 +180,7 @@ export function acceptIncoming(meta: { name?: string; podioItemId?: number } = {
   armedVmClipUrl = null;
   set({ incoming: null });
   const from = (call.parameters as Record<string, string> | undefined)?.From || "unknown";
-  wireCall(call, from, meta); // listeners first, so accept() lands in the wired state
+  wireCall(call, from, { ...meta, inbound: true }); // listeners first, so accept() lands in the wired state
   call.accept();
 }
 
@@ -298,6 +302,18 @@ function stopVmDetect() {
   }
 }
 
+/** Twilio errors an agent can act on, in plain words (31401/31208 = the browser
+ *  blocked the microphone — the 2026-07-15 "can't make a call" incident). */
+function friendlyError(e: { code?: number; message?: string } | undefined): string {
+  const code = e?.code;
+  if (code === 31401 || code === 31208 || /NotAllowedError|Permission denied/i.test(e?.message || "")) {
+    return "Microphone blocked — click the lock icon in the address bar, allow the microphone, then reload.";
+  }
+  if (code === 31205 || code === 20104) return "Your phone session expired — reload the page.";
+  if (code === 53405 || code === 31005) return "Connection to the phone network failed — check your internet and try again.";
+  return e?.message || "phone error";
+}
+
 /** Lazily create + register the Twilio Device (idempotent). Registration itself is
  *  prompt-free (safe at app mount, which arms inbound ringing); the mic-permission
  *  prompt comes when a call actually starts — connect() or accept(), both user
@@ -337,11 +353,13 @@ async function createAndRegister(): Promise<Device> {
     logLevel: "error",
     // opus for quality, pcmu fallback — matches the extension's setup
     codecPreferences: ["opus", "pcmu"] as unknown as Call.Codec[],
+    // closing/reloading the tab mid-call drops the seller — ask first
+    closeProtection: "You're on a call — leaving this page will hang it up.",
   });
   d.on("registered", () => set({ status: "ready", error: null }));
   d.on("unregistered", () => set({ status: "offline" }));
   d.on("incoming", handleIncoming); // inbound simul-ring leg → answer/decline banner
-  d.on("error", (e: { message?: string }) => set({ status: "error", error: e?.message || "device error" }));
+  d.on("error", (e: { code?: number; message?: string }) => set({ status: "error", error: friendlyError(e) }));
   d.on("tokenWillExpire", async () => {
     try {
       const c = await fetchDialerConfig();
@@ -361,7 +379,15 @@ export async function initDialer(): Promise<void> {
   await ensureDevice();
 }
 
-function wireCall(call: Call, to: string, meta: { name?: string; podioItemId?: number; pd?: boolean } = {}) {
+// Calls whose teardown must NOT clobber the dialer state or pop the post-call card —
+// the old leg of a conference hop (hopToConference) ends while its successor is live.
+const suppressedEnds = new WeakSet<Call>();
+
+function wireCall(
+  call: Call,
+  to: string,
+  meta: { name?: string; podioItemId?: number; pd?: boolean; inbound?: boolean; handoff?: boolean } = {},
+) {
   const name = meta.name;
   currentCall = call;
   lastCallVmDropped = false; // reset per call
@@ -377,9 +403,16 @@ function wireCall(call: Call, to: string, meta: { name?: string; podioItemId?: n
   call.on("accept", () => {
     console.log(`[dialer] accepted/connected (${secs()}s) — call stays up until hangup; vm-detect armed=${vmDetectArmed}`);
     set({ status: "oncall" });
-    if (vmDetectArmed) startVmDetect(call); // listen for a voicemail greeting
+    // Listen for a voicemail greeting — but never on PD legs: the agent leg is a
+    // parked conference (the server runs AMD there), so streaming it to AssemblyAI
+    // would be pure per-minute cost and could misfire an auto-drop into the bridge.
+    if (vmDetectArmed && !meta.pd) startVmDetect(call);
   });
   const end = (label: string) => () => {
+    if (suppressedEnds.has(call)) {
+      console.log(`[dialer] hopped-away leg ${label} — state stays on the live conference call`);
+      return;
+    }
     const p = call.parameters as Record<string, string> | undefined;
     // WHO/WHAT ended the call + how long it lasted — this is the line to read if a
     // call seems to end "on its own": the cause comes from Twilio/smrtPhone, not a timer.
@@ -400,6 +433,12 @@ function wireCall(call: Call, to: string, meta: { name?: string; podioItemId?: n
   call.on("disconnect", end("disconnect"));
   call.on("cancel", end("cancel"));
   call.on("reject", end("reject"));
+  // Call-quality warnings (high jitter/packet loss/RTT, low MOS) — shown, not fatal.
+  call.on("warning", (name: string) => {
+    console.warn(`[dialer] call quality warning: ${name}`);
+    set({ error: `Call quality issue (${name.replace(/-/g, " ")}) — check your connection.` });
+  });
+  call.on("warning-cleared", () => set({ error: null }));
   call.on("error", (e: { code?: number; message?: string }) => {
     console.warn(`[dialer] call error after ${secs()}s — code ${e?.code}: ${e?.message}`);
     const p = call.parameters as Record<string, string> | undefined;
@@ -407,7 +446,7 @@ function wireCall(call: Call, to: string, meta: { name?: string; podioItemId?: n
     if (currentCall === call) currentCall = null;
     set({
       status: "error",
-      error: e?.message || "call error",
+      error: friendlyError(e),
       active: null,
       callTarget: null,
       voicemailDetected: false,
@@ -416,13 +455,31 @@ function wireCall(call: Call, to: string, meta: { name?: string; podioItemId?: n
   });
 }
 
-/** Place a call to `to` (E.164). Returns the Twilio Call. Throws if blocked/erroring. */
+/** Sticky caller ID from a pattern's number pool: the same lead always sees the
+ *  same number (a same-area-code one when the pool has it). Rotating numbers per
+ *  dial is the pattern carrier spam analytics flag — and a seller calling back
+ *  should reach a number they recognize. Mirrors twilio_dialer.caller_for(). */
+export function stickyCallerId(pool: string[], leadPhone: string): string | undefined {
+  if (!pool.length) return undefined;
+  const d = leadPhone.replace(/\D/g, "").slice(-10);
+  const local = d.length === 10 ? pool.filter((n) => n.replace(/\D/g, "").slice(-10).slice(0, 3) === d.slice(0, 3)) : [];
+  const cands = local.length ? local : pool;
+  let h = 0;
+  for (const ch of d) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return cands[h % cands.length];
+}
+
+/** Place a call to `to` (E.164). Returns the Twilio Call. Throws if blocked/erroring.
+ *  `opts.callerId` overrides the browser's "Call from" pick for this one call —
+ *  a dialing pattern's caller-number pool rotates through here. */
 export async function placeCall(
   to: string,
-  opts: { podioItemId?: number; name?: string } = {},
+  opts: { podioItemId?: number; name?: string; callerId?: string; state?: string | null } = {},
 ): Promise<Call> {
   const d = await ensureDevice();
-  const res = await fetchDialerToken(to, opts.podioItemId, state.callerId ?? undefined);
+  // state = the property's state: the calling-window/state-rule fallback when the
+  // phone's area code alone can't pin the recipient's time zone
+  const res = await fetchDialerToken(to, opts.podioItemId, opts.callerId ?? state.callerId ?? undefined, opts.state);
   if (!res.ok || !res.params) {
     throw new Error(
       res.blocked ? "blocked: " + (res.reasons || []).join(", ") : res.error || "could not get a call token",
@@ -536,6 +593,35 @@ export function getCurrentCall(): Call | null {
   return currentCall;
 }
 
+/** Twilio CallSid of the active browser leg (known once the call is accepted). */
+export function getCurrentCallSid(): string | undefined {
+  return (currentCall?.parameters as Record<string, string> | undefined)?.CallSid;
+}
+
+/** Move this Device onto another conference (the PD pass-off hop): the current
+ *  leg is dropped WITHOUT firing the post-call card — the conversation continues
+ *  on the new leg — and a fresh leg connects with `params` (CRM-signed
+ *  Mode=handoff, minted by POST /api/calls/handoff/begin). */
+export async function hopToConference(
+  params: Record<string, string>,
+  meta: { name?: string; podioItemId?: number } = {},
+): Promise<Call> {
+  const d = await ensureDevice();
+  const old = currentCall;
+  if (old) {
+    suppressedEnds.add(old);
+    try {
+      old.disconnect();
+    } catch {
+      /* already gone */
+    }
+    currentCall = null;
+  }
+  const call = await d.connect({ params });
+  wireCall(call, meta.name || "pass-off", { ...meta, handoff: true });
+  return call;
+}
+
 /** Pass the live call to another agent/number. warm=false is a blind transfer; warm=true
  *  adds them as a participant (you brief them, then hang up to complete). */
 export async function transfer(
@@ -604,6 +690,7 @@ export function useDialer() {
   return {
     ...state,
     placeCall,
+    stickyCallerId,
     hangup,
     toggleMute,
     initDialer,

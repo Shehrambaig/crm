@@ -9,10 +9,9 @@ import {
 } from "./api";
 
 /* ============================================================================
- * Team Dashboard — the Desk tab's default face (the lead workspace is one
- * click / one Call-Next away). Presence wall (who's online, on a call, on
- * break), today's team metrics, and a leaderboard with 7-day dial sparklines.
- * Same frosted material system as the Leads page (perfect-pixels recipes).
+ * Team Dashboard — the Desk tab's face. Presence wall (who's online, on a
+ * call, on break), today's team metrics, and a leaderboard with 7-day dial
+ * sparklines. Same frosted material system as the Leads page.
  * ========================================================================== */
 
 const PANEL = "rounded-[32px] border border-white/40 bg-white/25 shadow-[0_20px_60px_-20px_rgba(60,60,120,0.25)] backdrop-blur-xl";
@@ -72,7 +71,6 @@ export function TeamDashboard(props: {
   onDesk: (s: string) => void;
   /** Latest presence StreamEvent — the wall updates live without refetching. */
   presenceEvent: StreamEvent | null;
-  onOpenWorkspace: () => void;
 }) {
   const [agents, setAgents] = useState<PresenceAgent[]>([]);
   const [metrics, setMetrics] = useState<TeamMetrics | null>(null);
@@ -140,13 +138,6 @@ export function TeamDashboard(props: {
             {online.length} online
           </span>
           <span className="text-[11px] font-semibold text-gray-400">{offline.length} offline</span>
-          <div className="flex-1" />
-          <button
-            onClick={props.onOpenWorkspace}
-            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-gray-900 px-4 text-[12px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(16,24,40,0.5)] transition-colors hover:bg-black"
-          >
-            Lead workspace →
-          </button>
         </div>
         <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-3 xl:grid-cols-4">
           {[...online, ...offline].map((a) => {
