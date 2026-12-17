@@ -28,6 +28,12 @@ from .tts import pcm16k_to_8k
 log = logging.getLogger("voice_agent.playout")
 
 STALL_SECS = 0.12   # the 20 ms audio clock waking this late is audible
+# A streamed reply arrives from the voice engine in pieces, and the second piece can land a few
+# hundred ms late. Playing the first piece the instant it arrives then runs the line dry in the
+# middle of a word ("what / 's behind that"). So the start of a streamed reply is held until this
+# much audio is waiting (or the wait limit passes, or the reply is already complete).
+PRIME_MS = float(os.environ.get("VOICE_AGENT_PRIME_MS", "300"))
+PRIME_MAX_SECS = float(os.environ.get("VOICE_AGENT_PRIME_MAX_SECS", "0.5"))
 LEAD_FRAMES = 4  # ~80 ms queued at Twilio: small enough for instant barge-in, big enough for jitter
 AMBIENCE_DBFS = float(os.environ.get("VOICE_AGENT_AMBIENCE_DBFS", "-46"))  # the faint floor of a normal call
 
@@ -163,6 +169,10 @@ class Playout:
         self.t0: float | None = None
         self.last_voice_frame_at = 0.0  # monotonic time the last voice frame will finish PLAYING
         self.voice_started_at = 0.0
+        self._primed = True         # False while the start of a streamed reply is being held back
+        self._prime_deadline = 0.0
+        self._in_stream = False     # a streamed reply is being fed and has not been marked complete
+        self.on_gap = None          # callback(ms): a streamed reply ran dry mid-line, then resumed
         self.paused = False         # held mid-line while we find out whether the seller is really interrupting
         self._task: asyncio.Task | None = None
         self.record = record
@@ -178,12 +188,35 @@ class Playout:
         return len(self.voice) / 8
 
     # -- producer side -------------------------------------------------------
-    def enqueue(self, ulaw: bytes, mark: str | None = None) -> None:
+    def enqueue(self, ulaw: bytes, mark: str | None = None, stream: bool = False) -> None:
+        now = time.monotonic()
+        if stream and not self.voice:
+            dry = now - self.last_voice_frame_at
+            if not self._in_stream:
+                if PRIME_MS > 0:    # first piece of a streamed reply: hold the start (see PRIME_MS)
+                    self._primed = False
+                    self._prime_deadline = now + PRIME_MAX_SECS
+            elif self._primed and 0.03 < dry < 5.0 and self.on_gap:
+                self.on_gap(round(dry * 1000))   # the line ran dry mid-reply for this long
+        if stream:
+            self._in_stream = True
+        else:
+            self._primed = True     # ready-made clips are whole already: play at once
         if not self.voice and not self.speaking:
-            self.voice_started_at = time.monotonic()
+            self.voice_started_at = now
         self.voice += ulaw
         if mark:
             self.marks.append((len(self.voice), mark))
+
+    def end_stream(self) -> None:
+        """The streamed reply is complete: nothing more is coming, so play whatever is waiting."""
+        self._in_stream = False
+        self._primed = True
+
+    def _ready(self) -> bool:
+        if not self._primed and (len(self.voice) >= PRIME_MS * 8 or time.monotonic() >= self._prime_deadline):
+            self._primed = True
+        return self._primed
 
     def add_mark(self, label: str) -> None:
         self.marks.append((len(self.voice), label))
@@ -192,6 +225,8 @@ class Playout:
         """Barge-in: drop everything not yet played. Returns labels that were cut."""
         cut = [label for _, label in self.marks]
         self.paused = False
+        self._primed = True
+        self._in_stream = False
         self.voice.clear()
         self.marks.clear()
         self.last_voice_frame_at = 0.0
@@ -245,7 +280,7 @@ class Playout:
                 now = time.monotonic()
                 due = int((now - self.t0) / 0.02) + LEAD_FRAMES
                 while self.frames_sent < due:
-                    if self.voice and not self.paused:
+                    if self.voice and not self.paused and self._ready():
                         v = bytes(self.voice[:fb])
                         del self.voice[:fb]
                         if len(v) < fb:
@@ -257,7 +292,7 @@ class Playout:
                         self.marks = [(off - fb, label) for off, label in self.marks if off - fb > 0]
                     else:
                         frame = self.bed[self.bed_pos]
-                        if self.voice:      # paused mid-line: the marks belong to audio not played yet
+                        if self.voice:      # paused or held mid-line: the marks belong to audio not played yet
                             fire = []
                         else:
                             fire = [label for _, label in self.marks]  # marks at the very end

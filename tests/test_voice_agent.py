@@ -312,8 +312,11 @@ class _StubPlayout:
     def __init__(self):
         self.queued = []
 
-    def enqueue(self, audio, mark=None):
+    def enqueue(self, audio, mark=None, stream=False):
         self.queued.append(mark)
+
+    def end_stream(self):
+        pass
 
     async def clear(self):
         return []
@@ -1585,3 +1588,59 @@ def test_tone_is_a_per_call_switch(monkeypatch):
     assert "MOODS EASE IN AND OUT" not in llm.build_system({})[0]["text"]
     monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "1")
     assert not llm.expressive_mode({"tone": "off"})
+
+
+def test_streamed_reply_start_is_held_until_enough_audio_then_plays_without_a_hole():
+    """The voice engine's second piece can arrive late: the first 300 ms are held so the line
+    does not run dry mid-word. Ready-made clips and finished short replies are not held."""
+    from app.voice_agent import playout as po
+
+    async def run():
+        sent = []
+
+        async def send(o):
+            sent.append(o)
+        p = po.Playout(send, record=True)
+        p.start("S")
+        await asyncio.sleep(0.05)
+        voice = bytes([0x10]) * 1600                      # 200 ms: under the 300 ms threshold
+        p.enqueue(voice, stream=True)
+        await asyncio.sleep(0.12)
+        assert len(p.voice) == 1600 and p.speaking        # held, but Sam counts as speaking
+        p.enqueue(bytes([0x10]) * 1600, stream=True)      # now 400 ms waiting: released
+        await asyncio.sleep(0.12)
+        assert len(p.voice) < 3200
+        gaps = []
+        p.on_gap = gaps.append
+        await asyncio.sleep(0.5)                          # runs dry mid-reply...
+        p.enqueue(bytes([0x10]) * 800, stream=True)       # ...and resumes: logged, not held again
+        assert gaps and gaps[0] > 30
+        await asyncio.sleep(0.06)
+        assert len(p.voice) < 800
+        p.end_stream()
+        await asyncio.sleep(0.2)
+        p.enqueue(bytes([0x10]) * 400, stream=True)       # a short reply that is already complete
+        p.end_stream()
+        await asyncio.sleep(0.08)
+        assert len(p.voice) == 0
+        await asyncio.sleep(1.1)
+        p.enqueue(bytes([0x10]) * 400)                    # a ready-made clip plays at once
+        await asyncio.sleep(0.08)
+        assert len(p.voice) == 0
+        await p.stop()
+    asyncio.run(run())
+
+
+def test_streamed_reply_hold_gives_up_after_the_wait_limit():
+    from app.voice_agent import playout as po
+
+    async def run():
+        async def send(o):
+            pass
+        p = po.Playout(send, record=False)
+        p.start("S")
+        p.enqueue(bytes([0x10]) * 800, stream=True)       # 100 ms and nothing else arrives
+        await asyncio.sleep(po.PRIME_MAX_SECS + 0.2)
+        assert len(p.voice) == 0
+        await p.stop()
+    asyncio.run(run())

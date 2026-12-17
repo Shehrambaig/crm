@@ -342,6 +342,7 @@ class CallSession:
         self.call_sid = self.call_sid or call_sid  # the SID we dialled wins over the socket's claim
         self.playout = Playout(send_json)
         self.playout.on_stall = lambda ms, speaking: self._ev("clock_late", ms=ms, speaking=speaking)
+        self.playout.on_gap = lambda ms: self._ev("voice_gap", ms=ms)
         self.playout.start(stream_sid)
         self.stt = self._new_stt()
         await self.stt.connect()
@@ -1155,7 +1156,9 @@ class CallSession:
                     self._ev("first_audio", ms=round((self.reply_started - t_turn) * 1000))
                 label = f"r{turn}:{n}"
                 self.reply_marks.append((label, total))  # mu-law bytes of this reply up to this mark
-                self.playout.enqueue(ul, mark=label)
+                self.playout.enqueue(ul, mark=label, stream=True)
+            if self.playout:      # gone if the call ended inside this reply
+                self.playout.end_stream()
             return total
 
         typing_on = False
