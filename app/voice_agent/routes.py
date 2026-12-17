@@ -29,6 +29,7 @@ from app import twilio_telephony as tw
 from app.config import get_settings
 from app.phone_admin import require_admin
 
+from . import postcall
 from .realtime import RealtimeCallSession, is_realtime
 from .session import MAX_CALL_SECS, CallSession, Lead
 
@@ -319,6 +320,7 @@ async def _finalize(sess: CallSession) -> None:
                 sess.id, sess.outcome or {}, sess.events, metrics, rec)
     except Exception:  # noqa: BLE001
         log.exception("persist failed for %s", sess.id)
+    postcall.start(sess.id, rec, metrics["duration_s"])   # transcribe + extract answers, in the background
     SESSIONS.pop(sess.id, None)
 
 

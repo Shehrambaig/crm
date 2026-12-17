@@ -1718,3 +1718,21 @@ def test_tone_tag_once_per_reply_by_default(monkeypatch):
     s = CallSession.__new__(CallSession); s._ev = lambda *a, **k: None
     monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "1")
     assert s._voice_out("[concerned] Oh no. I'm so sorry.", first=True) == "[concerned] Oh no. I'm so sorry."
+
+
+def test_answer_schemas_avoid_optional_field_limit():
+    from app.voice_agent import llm, postcall
+    from app.voice_agent.checklist import SLOT_DESCRIPTIONS
+    item = llm.TRACK_SCHEMA["properties"]["answers"]["items"]
+    assert item["required"] == ["field", "value"] and set(item["properties"]["field"]["enum"]) == set(SLOT_DESCRIPTIONS)
+    assert set(postcall.SCHEMA["required"]) == set(postcall.SCHEMA["properties"])      # nothing optional
+    assert "condition_1_10" in llm.TRACK_SYSTEM and "condition_1_10" in postcall.SYSTEM
+
+
+def test_postcall_skips_short_calls_and_missing_recordings(monkeypatch):
+    from app.voice_agent import postcall
+    started = []
+    monkeypatch.setattr(postcall.asyncio, "create_task", lambda coro: (started.append(1), coro.close())[0])
+    postcall.start("x", None, 300)          # no recording
+    postcall.start("x", "/tmp/x.wav", 5)    # a hang-up
+    assert not started
