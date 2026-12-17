@@ -1744,6 +1744,9 @@ def test_echo_bridge_text_only_for_short_plain_facts():
     assert e("It's vacant.") == "Vacant, okay…"
     assert e("173,000 dollars.") == "173,000 dollars, okay…"
     assert e("Uh, it's a seven.") == "A seven, okay…"
+    assert e("No bankruptcy.") == "No bankruptcy, okay…"
+    assert e("No, nothing.") == "Nothing, okay…"
+    assert e("Yeah, last month.") == "Last month, okay…"
     for bad in ("Correct.", "Yeah.", "No.", "Who is this?", "I bought it, man.", "My husband died last year.",
                 "Impending foreclosure on 12th of January.", "Yeah, driveway needs some work and so does the garage and plumbing.", ""):
         assert e(bad) == "", bad

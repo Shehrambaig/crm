@@ -94,7 +94,7 @@ ONE_QUESTION_CUT = os.environ.get("VOICE_AGENT_ONE_QUESTION_CUT", "0") == "1"   
 NOISE_RX = re.compile(r"^(?:s+h+|shh+|ssh+|psst|tsk|ts+|pff+|hm+|ph+)$")
 # Bridging a slow reply by saying the seller's short answer back ("Two months ago, okay…").
 ECHO_BRIDGE = os.environ.get("VOICE_AGENT_ECHO_BRIDGE", "1") != "0"
-ECHO_LEAD_RX = re.compile(r"^(?:(?:uh+|um+|er+|ah+|oh|well|so|like|yeah|yes|yep|no|nope|okay|ok|it's|its|it is|that's|that is|that would be|about|around|i think|i'd say|i would say|probably|maybe)[, ]+)+", re.I)
+ECHO_LEAD_RX = re.compile(r"^(?:(?:(?:yeah|yes|yep|no|nope|okay|ok)[,.]\s*)|(?:(?:uh+|um+|er+|ah+|oh|well|so|like|it's|its|it is|that's|that is|that would be|about|around|i think|i'd say|i would say|probably|maybe)[, ]+))+", re.I)   # "No, nothing" loses its "No,"; "No bankruptcy" keeps it
 ECHO_BAD_RX = re.compile(r"\b(?:i|i'm|i've|i'd|i'll|my|me|mine|we|we're|our|us|you|your|you're|he|she|his|her|they|their|died|dead|death|passed|cancer|sick|hospital|divorce|foreclos\w*|auction|lost|funeral)\b", re.I)
 
 
