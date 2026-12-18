@@ -259,6 +259,7 @@ REPLY_GIVE_UP = float(os.environ.get("VOICE_AGENT_REPLY_GIVE_UP", "7.0"))    # n
 # Outside review 2026-12-19: once Sam's words had gone to the voice, the limit above was switched off for good,
 # so a stalled voice connection meant silence for up to 25 s. The voice normally starts 0.2-0.5 s after it gets
 # text: it now has this long, and after that the limit applies again (typing continues meanwhile).
+FIRST_SOUND_HOLD = float(os.environ.get("VOICE_AGENT_FIRST_SOUND_HOLD", "0.8"))   # s; max wait for the seller's voice to stop before Sam's first sound
 VOICE_START_GRACE = float(os.environ.get("VOICE_AGENT_VOICE_START_GRACE", "2.0"))
 FILLERS_Q = ["Yeah, so…", "Sure, so…"]                                # after the seller asked something
 
@@ -1059,7 +1060,7 @@ class CallSession:
         return {"opener": getattr(self, "opener_text", ""), "hello": "Hello?"}.get(key, "Hi, it's Sam with Auction-Proof.")
 
     async def _play_fixed(self, key: str) -> None:
-        if self._prep_task and not self._prep_task.done():
+        if not self.pre.get(key) and self._prep_task and not self._prep_task.done():
             try:
                 await asyncio.wait_for(asyncio.shield(self._prep_task), 2.0)
             except asyncio.TimeoutError:
@@ -1212,6 +1213,7 @@ class CallSession:
         nw = _words(text)
         if nw and not cutin and all(NOISE_RX.match(w) for w in nw):
             self._ev("noise_dropped", text=text)     # a hiss or a breath written down as a word
+            self._drop_spec()
             return
         self._wait_anchor = anchor                   # only a turn that gets a reply starts the clock
         self.floor_start = 0.0
@@ -1265,6 +1267,9 @@ class CallSession:
         self._ev("seller", text=text, cutin=cutin)
         self._last_seller_words = _words(text)
         spec = self.spec if self.spec and self.spec["key"] == _norm(text) and not note_extra else None
+        if spec and getattr(spec["res"], "stop_reason", None) == "error":
+            self._drop_spec()                # the draft's request failed: ask again, don't recover
+            spec = None
         pre = self.pre_draft
         self.pre_draft = None        # only ever for the first answer after the opener
         used_pre = False
@@ -1421,6 +1426,15 @@ class CallSession:
                 n += 1
                 total += len(ul)
                 if not first_audio.is_set():
+                    # The seller started talking again while this reply was being made: don't start
+                    # over them. Hold the first sound while their voice is live; if words follow,
+                    # the usual before-any-audio path cancels this reply silently.
+                    held_from = time.monotonic()
+                    while (self.svad and FIRST_SOUND_HOLD > 0 and self._voice_now(time.monotonic())
+                           and time.monotonic() - held_from < FIRST_SOUND_HOLD):
+                        await asyncio.sleep(0.02)
+                    if time.monotonic() - held_from >= 0.04:
+                        self._ev("first_sound_held", ms=round((time.monotonic() - held_from) * 1000))
                     if (typing_on or getattr(self, "_typing_live", False)) and self.playout.speaking:
                         await self.playout.clear()   # the keyboard sound stops the moment Sam has words
                     self._typing_live = False
@@ -1506,7 +1520,8 @@ class CallSession:
                 if not self.playout:
                     return
                 if what == "typing":
-                    type_on()
+                    if not words_on_the_way():       # his words are a moment away: no keyboard first
+                        type_on()
                     if typing_on:
                         self._ev("typing")
                     continue
@@ -1625,7 +1640,7 @@ class CallSession:
                         sent_any = True
                         asked = ONE_QUESTION_CUT and "?" in TAG_RX.sub("", piece)
                     break
-                if self.expressive and getattr(res, "say_done", False) and not said_all:
+                if getattr(res, "say_done", False) and not said_all:
                     said_all = True                      # the spoken part is complete: speak it now,
                     buf = after_question(buf)
                     if buf.strip() and not screening:    # don't wait for the tool call to finish

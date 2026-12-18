@@ -2005,6 +2005,10 @@ def test_actions_written_as_text_tags_are_read_and_never_spoken():
         assert spoken == "Talk Friday, bye!" and llm.take_actions(g.outside + g.pend, spoken)[0][0][2]["outcome"] == "callback", n
         spoken, g = gate('Callback requested.\n<say>Ring you Friday. Take care!</say><end_call>{"outcome":"callback","reason":"Friday"}</end_call>', n)
         assert llm.take_actions(g.outside + g.pend, spoken)[0], n       # a note before <say> does not cost the hang-up
+        spoken, g = gate('Wait: check the list first.<say>Mike will call you. Would today or tomorrow work better?</say><end_call>{"outcome":"pass_off","reason":"qualified"}</end_call>', n)
+        assert llm.take_actions(g.outside + g.pend, spoken)[0][0][2]["outcome"] == "pass_off", n   # a pass-off line ends on a question
+    # with no <say> at all the raw reply is what gets parsed: a note on the line above does not cost the flag
+    assert llm.take_actions('This is a recorded greeting.\n<voicemail_detected>{"kind":"voicemail"}</voicemail_detected>', "")[0][0][1] == "voicemail_detected"
     # extra JSON fields never get through, and a voicemail tag cannot carry an outcome
     assert llm.take_actions('<voicemail_detected>{"kind":"x","outcome":"pass_off"}</voicemail_detected>')[0][0][2] == {"kind": "voicemail"}
     assert "hack" not in llm.take_actions('<end_call>{"outcome":"callback","reason":"r","hack":1}</end_call>')[0][0][2]

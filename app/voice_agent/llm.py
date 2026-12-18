@@ -264,6 +264,7 @@ class SayGate:
             if k >= 0 and (i < 0 or k < i):       # an action tag comes first: speech stops for good
                 if self.inside:
                     out += _strip_partial_action(self.pend[:k]) + " "
+                    self.outside += "\n"
                 else:
                     self.outside += self.pend[:k]
                 self.pend = self.pend[k:]
@@ -272,6 +273,7 @@ class SayGate:
             if i >= 0:
                 if self.inside:
                     out += _strip_partial_action(self.pend[:i]) + " "
+                    self.outside += "\n"              # what follows </say> starts its own line
                 else:
                     self.outside += self.pend[:i]
                 self.pend = self.pend[i + len(tag):]
@@ -374,9 +376,12 @@ def take_actions(outside: str, spoken: str | None = None) -> tuple[list, str]:
         return found, rest                                          # an unclosed tag that ran on into a note
     beside = re.sub(r"</?say>|```(?:json)?", "", rest, flags=re.I).strip()   # a stray </say> or fence is not prose
     if beside:
-        goodbye = bool(spoken and spoken.strip() and "?" not in spoken)
+        # A note elsewhere (usually before <say>) does not cancel a complete tag that closes the reply:
+        # a pass-off line ends on a question, and a voicemail flag has no spoken line at all.
         at_end = not re.sub(r"</?say>|```", "", outside[m.end():], flags=re.I).strip()
-        if not (goodbye and closed and whole_json and at_end and name == "end_call"):
+        own_line = not re.sub(r"</?say>|```(?:json)?", "", outside[:m.start()].rsplit("\n", 1)[-1], flags=re.I).strip()
+        goodbye = bool(name == "end_call" and spoken and spoken.strip() and "?" not in spoken)
+        if not (closed and whole_json and at_end and (own_line or goodbye)):   # "I should not write <end_call>…" is a note
             return found, rest
     inp = {}
     j = re.search(r"\{.*\}", body, re.S)
