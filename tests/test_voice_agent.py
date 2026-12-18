@@ -1850,6 +1850,7 @@ def test_a_sentence_ending_on_that_is_finished():
     for unfinished in ("I lost my job, so.", "We fixed the roof, and then.", "The roof leaks, which."):
         assert _open_ended(unfinished), unfinished             # the transcriber adds a full stop on a pause
     assert not _open_ended("A month or so.") and not _open_ended("I think so.")
+    assert not _open_ended("Think so.") and not _open_ended("That's that.")
     for unfinished in ("The problem is that.", "I was thinking that...", "The house looks like.", "I tried and so."):
         assert _open_ended(unfinished), unfinished
 
@@ -2000,6 +2001,10 @@ def test_actions_written_as_text_tags_are_read_and_never_spoken():
         assert gate("<say>Thanks. <end_ca</say>", n)[0] == "Thanks.", n
         assert gate("Thanks. <end_ca", n)[0] == "Thanks.", n
         assert gate("<say>It is 3 < 5, right?</say>", n)[0] == "It is 3 < 5, right?", n
+        spoken, g = gate('<SAY>Talk Friday, bye!</SAY><END_CALL>{"outcome":"callback","reason":"Friday"}</END_CALL>', n)
+        assert spoken == "Talk Friday, bye!" and llm.take_actions(g.outside + g.pend, spoken)[0][0][2]["outcome"] == "callback", n
+        spoken, g = gate('Callback requested.\n<say>Ring you Friday. Take care!</say><end_call>{"outcome":"callback","reason":"Friday"}</end_call>', n)
+        assert llm.take_actions(g.outside + g.pend, spoken)[0], n       # a note before <say> does not cost the hang-up
     # extra JSON fields never get through, and a voicemail tag cannot carry an outcome
     assert llm.take_actions('<voicemail_detected>{"kind":"x","outcome":"pass_off"}</voicemail_detected>')[0][0][2] == {"kind": "voicemail"}
     assert "hack" not in llm.take_actions('<end_call>{"outcome":"callback","reason":"r","hack":1}</end_call>')[0][0][2]

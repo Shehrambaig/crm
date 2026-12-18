@@ -280,7 +280,7 @@ def _open_ended(text: str) -> bool:
     if not ws or ws[-1] not in CONT_WORDS:
         return False
     t = text.rstrip()
-    if ws[-1] in SOFT_CONT and len(ws) >= 3 and t.endswith((".", "?", "!")) and not t.endswith(".."):
+    if ws[-1] in SOFT_CONT and len(ws) >= 2 and t.endswith((".", "?", "!")) and not t.endswith(".."):
         return " ".join(ws[-2:]) not in FINISHED_TAILS and " ".join(ws[-3:]) not in FINISHED_TAILS
     return True
 
@@ -597,7 +597,7 @@ class CallSession:
             # Transcripts trail the audio: a new word means speech PARTIAL_LAG ago. Counting it
             # as speech "now" restarted the silence timer after the seller had already stopped.
             if not self.partial:
-                self._turn_max_words = 0          # a new stretch of speech
+                self._turn_max_words = 0          # a new stretch of speech (errs toward waiting, never cutting in)
             n_words = len(_words(text))
             grew = n_words > getattr(self, "_turn_max_words", 0)
             self._turn_max_words = max(getattr(self, "_turn_max_words", 0), n_words)
@@ -617,6 +617,7 @@ class CallSession:
             self._flush_wait_until = 0.0
         if text.strip():
             self.seg_committed.append(text.strip())
+            self._turn_max_words = 0              # the next partial starts a new stretch of speech
             self.text_changed_at = time.monotonic()
         self.partial = ""
 
@@ -1441,7 +1442,7 @@ class CallSession:
                 self.playout.end_stream()
             return total
 
-        typing_on = False
+        typing_on = bool(getattr(self, "_typing_live", False) and self.playout and self.playout.speaking)   # left running by a restarted reply
 
         main_task = asyncio.current_task()
 
@@ -1650,6 +1651,7 @@ class CallSession:
                 self._ev("action_ignored", text=res.action_ignored)  # a tag that was not standing alone
             self._apply_answers(res)
             vm_ok = getattr(self, "_seller_turns", 0) <= VOICEMAIL_MAX_TURNS   # a voicemail shows itself in the first seconds
+            vm_dropped = not vm_ok and any(n == "voicemail_detected" for _, n, _ in res.tools)
             if not vm_ok and any(n == "voicemail_detected" for _, n, _ in res.tools):
                 self._ev("voicemail_ignored", turns=getattr(self, "_seller_turns", 0))
                 res.tools = [t for t in res.tools if t[1] != "voicemail_detected"]
@@ -1689,7 +1691,9 @@ class CallSession:
         tool_names = [n for _, n, _ in res.tools]
         if not spoke and not tool_names:
             if _depth == 0:
-                await self._reply_inner(None, "", 1)  # e.g. the line came back as hidden reasoning
+                again = ("\n[SYSTEM: this is a live conversation with the seller, not a voicemail. Reply normally "
+                         "inside <say>...</say>.]" if locals().get("vm_dropped") else "")
+                await self._reply_inner(None, again, 1)  # e.g. the line came back as hidden reasoning
                 return
             raise RuntimeError("empty reply twice")
         self._ev("sam", text=self.reply_text, first_token_ms=res.first_token_ms,

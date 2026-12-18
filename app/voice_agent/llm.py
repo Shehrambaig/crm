@@ -258,8 +258,8 @@ class SayGate:
                 self.pend = ""
                 return out
             tag = self.CLOSE if self.inside else self.OPEN
-            i = self.pend.find(tag)
             low = self.pend.lower()
+            i = low.find(tag)                     # <SAY> is <say>
             k = min((x for x in (low.find(t) for t in self._ACTION_OPENS) if x >= 0), default=-1)
             if k >= 0 and (i < 0 or k < i):       # an action tag comes first: speech stops for good
                 if self.inside:
