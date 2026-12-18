@@ -1259,8 +1259,8 @@ def test_words_before_sam_makes_a_sound_stay_in_the_turn(monkeypatch):
         sess._reply_has_audio = False
         sess.reply_started = time.monotonic() - 1.0
         sess._was_busy = True
-        sess.partial = "That"
-        await sess._check_barge_in(time.monotonic(), "That")
+        sess.partial = "So"
+        await sess._check_barge_in(time.monotonic(), "So")
         assert not [e for e in sess.events if e["kind"] == "barge_in"]   # one opening word alone settles nothing (call 20: "So-")
         sess.partial = "That's why"
         await sess._check_barge_in(time.monotonic(), "That's why")       # they did go on: now it is their turn
@@ -1941,6 +1941,13 @@ def test_one_opening_word_before_sam_speaks_does_not_cancel_his_reply(monkeypatc
         for word in ("So-", "Ooh.", "Well"):
             await sess._check_barge_in(time.monotonic(), word)
         assert not [e for e in sess.events if e["kind"] == "barge_in"] and not sess.reply_task.done()
+        for q in ("Which?", "That?"):                                   # a one-word question is a turn
+            s2, _ = make_session(monkeypatch)
+            s2.playout = FakePlayout(); s2.playout.speaking = False
+            s2.reply_task = asyncio.create_task(never()); s2._reply_has_audio = False
+            s2.reply_started = time.monotonic() - 1.0
+            await s2._check_barge_in(time.monotonic(), q)
+            assert [e for e in s2.events if e["kind"] == "barge_in"], q
         await sess._check_barge_in(time.monotonic(), "I like it.")      # a sentence, not one opening word
         assert [e for e in sess.events if e["kind"] == "barge_in"]
     asyncio.run(run())
@@ -1983,6 +1990,16 @@ def test_actions_written_as_text_tags_are_read_and_never_spoken():
     assert llm.take_actions(tail, "How much do you still owe on it?")[0] == []
     assert llm.take_actions('```json\n<end_call>{"outcome":"callback","reason":"x"}</end_call>\n```', "Bye.")[0]
     assert "temperature" not in llm.take_actions('<end_call>{"outcome":"pass_off","reason":"r","temperature":"spicy"}</end_call>')[0][0][2]
+    # a "<say>" inside an action's JSON is never speech; partial tags at a speech boundary are dropped
+    def gate(text, n):
+        g = llm.SayGate()
+        return ("".join(g.feed(text[i:i + n]) for i in range(0, len(text), n)) + g.finish()).strip(), g
+    for n in (1, 2, 5, 400):
+        spoken, g = gate('<say>Bye.</say><end_call>{"outcome":"other","reason":"<say>internal note</say>"}</end_call>', n)
+        assert spoken == "Bye.", (n, spoken)
+        assert gate("<say>Thanks. <end_ca</say>", n)[0] == "Thanks.", n
+        assert gate("Thanks. <end_ca", n)[0] == "Thanks.", n
+        assert gate("<say>It is 3 < 5, right?</say>", n)[0] == "It is 3 < 5, right?", n
     # extra JSON fields never get through, and a voicemail tag cannot carry an outcome
     assert llm.take_actions('<voicemail_detected>{"kind":"x","outcome":"pass_off"}</voicemail_detected>')[0][0][2] == {"kind": "voicemail"}
     assert "hack" not in llm.take_actions('<end_call>{"outcome":"callback","reason":"r","hack":1}</end_call>')[0][0][2]

@@ -224,44 +224,66 @@ def build_system(lead: dict, *, text_actions: bool | None = None) -> list[dict]:
             {"type": "text", "text": lead_block}]
 
 
+ACTION_NAMES = ("end_call", "voicemail_detected")
+
+
+def _strip_partial_action(text: str) -> str:
+    """Drop an action tag that was still being written at a speech boundary ("Thanks. <end_ca")."""
+    m = re.search(r"<\s*/?\s*([A-Za-z_]+)$", text)
+    if m and any(n.startswith(m.group(1).lower()) for n in ACTION_NAMES):
+        return text[:m.start()]
+    return text
+
+
 class SayGate:
     """Only what the model writes inside <say>...</say> is spoken. Anything outside (a note to
     itself, a plan) is kept out of the voice by construction, whatever its wording. If a reply
     has no <say> at all, its text is released at the end so the caller is never left in silence
-    (the session's note filter still screens it)."""
+    (the session's note filter still screens it).
+    Action tags: one written inside <say> ends the speech there; once one has started, nothing
+    after it is ever speech (a "<say>" inside its JSON is not an opening)."""
     OPEN, CLOSE = "<say>", "</say>"
+    _ACTION_OPENS = tuple(pre + n for n in ACTION_NAMES for pre in ("<", "</"))
 
     def __init__(self):
         self.inside, self.seen, self.pend, self.outside = False, False, "", ""
+        self.locked = False                   # an action tag has started: the spoken part is over
 
     def feed(self, d: str) -> str:
         self.pend += d
         out = ""
         while True:
+            if self.locked:
+                self.outside += self.pend
+                self.pend = ""
+                return out
             tag = self.CLOSE if self.inside else self.OPEN
             i = self.pend.find(tag)
-            if self.inside:
-                low = self.pend.lower()
-                k = min((x for x in (low.find(pre + n) for n in ACTION_NAMES for pre in ("<", "</")) if x >= 0), default=-1)
-                if k >= 0 and (i < 0 or k < i):       # an action tag inside <say>: speech stops here
-                    self.outside += " "
-                    out_, self.pend = self.pend[:k], self.pend[k:]
-                    self.inside = False
-                    out += out_ + " "
-                    continue
+            low = self.pend.lower()
+            k = min((x for x in (low.find(t) for t in self._ACTION_OPENS) if x >= 0), default=-1)
+            if k >= 0 and (i < 0 or k < i):       # an action tag comes first: speech stops for good
+                if self.inside:
+                    out += _strip_partial_action(self.pend[:k]) + " "
+                else:
+                    self.outside += self.pend[:k]
+                self.pend = self.pend[k:]
+                self.inside, self.locked = False, True
+                continue
             if i >= 0:
                 if self.inside:
-                    out += self.pend[:i] + " "
+                    out += _strip_partial_action(self.pend[:i]) + " "
                 else:
                     self.outside += self.pend[:i]
                 self.pend = self.pend[i + len(tag):]
                 self.inside, self.seen = not self.inside, True
                 continue
-            tags = (tag,) + (tuple(pre + n for n in ACTION_NAMES for pre in ("<", "</")) if self.inside else ())
+            tags = (tag,) + self._ACTION_OPENS
             keep = next((k for k in range(min(max(map(len, tags)) - 1, len(self.pend)), 0, -1)
                          if any(t.startswith(self.pend[-k:].lower()) for t in tags)), 0)
             body, self.pend = self.pend[:len(self.pend) - keep], self.pend[len(self.pend) - keep:]
             if self.inside:
+                if self.pend.startswith("<"):         # "…<end_ca" followed by another tag: never speech
+                    body = _strip_partial_action(body)
                 out += body
             else:
                 self.outside += body
@@ -278,7 +300,7 @@ class SayGate:
         self.outside += self.pend
         self.pend = ""
         if not self.seen:                    # no <say> at all: release it (screened downstream)
-            out, self.outside = self.outside, ""
+            out, self.outside = _strip_partial_action(self.outside), ""
             return out
         return ""
 
@@ -296,7 +318,6 @@ REPLY_TOOLS = [t for t in TOOLS if t["name"] != "record_answers"]
 TEXT_ACTIONS = os.environ.get("VOICE_AGENT_REPLY_TOOLS", "0").strip().lower() in ("0", "false", "no", "")
 # Review 2026-12-19: the first pattern matched only <name>{json}</name>. A missing closing tag, a
 # self-closing tag or plain text inside meant no hang-up, and with no <say> the raw tag was spoken.
-ACTION_NAMES = ("end_call", "voicemail_detected")
 ACTION_RX = re.compile(r"<(end_call|voicemail_detected)\b[^>]*?(?:/>|>(.*?)(</\1\s*>|\Z))", re.S | re.I)
 ACTION_SCRAP_RX = re.compile(r"<\s*/?\s*(?:end_call|voicemail_detected)\b[^>]*>?", re.I)
 END_CALL_KEYS = ("outcome", "reason", "temperature", "not_qualified_reasons", "follow_up_when", "model_outcome")

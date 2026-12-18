@@ -209,7 +209,9 @@ CONT_WORDS = {"and", "so", "but", "because", "um", "uh", "like", "or", "which", 
 SOFT_CONT = {"that", "then", "so", "like", "which", "also"}
 # A lone one of these before Sam has made a sound ("So-", "Ooh.") is a start or a reaction, not a new turn:
 # on call 20 each threw away a reply that was nearly ready. If the seller does go on, the next word settles it.
-STARTERS = CONT_WORDS | {"well", "see", "look", "they", "we", "he", "she"}
+# (not "which", "that", "then", "they"…: said alone those are a question or an answer)
+STARTERS = {"and", "so", "but", "because", "cause", "um", "uh", "like", "or", "well", "i", "the", "a", "an",
+            "my", "for", "of", "also", "plus", "see", "look"}
 BACKCHANNEL = {
     "yeah", "yep", "yes", "yup", "ya", "mm", "mhm", "mmhmm", "mm-hmm", "uh-huh", "uhhuh", "okay", "ok",
     "right", "sure", "gotcha", "got", "it", "i", "see", "true", "alright", "cool", "hmm", "huh",
@@ -688,7 +690,8 @@ class CallSession:
                 and self.reply_task and not self.reply_task.done() and not self._reply_has_audio
                 and self.phase == "talk" and not self._cutin_hold):
             self._ev("reply_restarted", text=fixed)
-            self._last_seller_text = fixed        # the bridge and the notes work from the corrected turn
+            self._last_seller_text = fixed        # the bridge, the notes and the repeat filter use the corrected turn
+            self._last_seller_words = _words(fixed)
             self._echo_clip = None
             if BG_TRACKER:
                 old = getattr(self, "_turn_track", None)
@@ -1116,7 +1119,7 @@ class CallSession:
             long_burst = True   # already held on 0.4 s of real voice: one real word settles it
         pre_audio = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio
                          and not self._cutin_hold)
-        starter = len(words) == 1 and words[0].strip("-'") in STARTERS
+        starter = len(words) == 1 and words[0].strip("-'") in STARTERS and not text.rstrip().endswith("?")
         if len(real) >= 2 or (len(real) >= 1 and (long_burst or (pre_audio and not starter))):
             await self._barge_in(text)
 
@@ -1307,6 +1310,8 @@ class CallSession:
                 t.uncancel()
             await self._recover()
         except Exception as e:  # noqa: BLE001
+            if self.reply_task is not None and asyncio.current_task() is not self.reply_task:
+                return                             # this reply has been replaced: it must not touch the new one
             log.exception("reply failed")
             self._ev("reply_error", error=str(e)[:200])
             await self._recover()
@@ -1415,8 +1420,9 @@ class CallSession:
                 n += 1
                 total += len(ul)
                 if not first_audio.is_set():
-                    if typing_on and self.playout.speaking:
+                    if (typing_on or getattr(self, "_typing_live", False)) and self.playout.speaking:
                         await self.playout.clear()   # the keyboard sound stops the moment Sam has words
+                    self._typing_live = False
                     first_audio.set()
                     self._wait_anchor = 0.0          # Sam is heard: the next wait starts fresh
                     self._reply_has_audio = True
@@ -1460,7 +1466,7 @@ class CallSession:
                 nonlocal typing_on
                 if self.playout and not self.playout.speaking and not first_audio.is_set():
                     self.playout.enqueue(typing_clip())
-                    typing_on = True
+                    typing_on = self._typing_live = True
 
             async def say(k: str, clip: bytes, **extra) -> float | None:
                 nonlocal filler_played, typing_on
@@ -1468,7 +1474,7 @@ class CallSession:
                     return None
                 if typing_on:
                     await self.playout.clear()
-                    typing_on = False
+                    typing_on = self._typing_live = False
                     if first_audio.is_set() or words_on_the_way() or not self.playout:
                         if not first_audio.is_set():
                             type_on()             # his words arrived while the line was being cleared
