@@ -195,7 +195,7 @@ def expressive_mode(lead: dict | None = None) -> bool:
     return os.environ.get("VOICE_AGENT_EXPRESSIVE", "0").strip().lower() not in ("0", "false", "no")
 
 
-def build_system(lead: dict) -> list[dict]:
+def build_system(lead: dict, *, text_actions: bool | None = None) -> list[dict]:
     """Two blocks. (1) Static: rules + procedures + script + NEPQ, identical for every
     call, with the cache breakpoint, so calls close together share one cache entry.
     (2) Small per-lead block after it (lead info; the team-test line when enabled)."""
@@ -213,7 +213,7 @@ def build_system(lead: dict) -> list[dict]:
         + ("# FUS Call Script v5.3 (BACKGROUND ONLY on this call, never recite its lines; ▸ lines and tone notes are never spoken)\n" if free else
            "# FUS Call Script v5.3 (your path; ▸ lines and tone notes are never spoken)\n") + f"{script}\n\n"
         + (f"# NEPQ reference (how to ask, not what to say; never quote it)\n{nepq}\n" if nepq else "")
-        + (("\n" + _actions_prompt()) if TEXT_ACTIONS and BG_TRACKER else "")
+        + (("\n" + _actions_prompt()) if (TEXT_ACTIONS and BG_TRACKER if text_actions is None else text_actions) else "")
     )
     info = " · ".join(f"{label}: {str(lead.get(k) or '').strip() or '(blank)'}" for k, label in LEAD_FIELDS)
     lead_block = ("# Lead info for THIS call (may be blank)\n" + info +
@@ -550,8 +550,8 @@ class Brain:
             text_actions, rest = take_actions(gate.outside + gate.pend)
             if text_actions:
                 gate.outside, gate.pend = rest, ""
-                if not rest.strip():
-                    gate.seen = True      # an action alone is a complete reply: nothing is owed to the voice
+                if not rest.strip() or any(n == "voicemail_detected" for _, n, _ in text_actions):
+                    gate.seen = True      # an action alone, or a voicemail flag with a note: nothing is spoken
         tail = gate.finish()
         if tail:
             result.text += tail

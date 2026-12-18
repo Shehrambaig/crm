@@ -58,7 +58,7 @@ def instructions(vars_: dict) -> str:
     """The chain's rules, minus the parts that only make sense with a text step."""
     v = dict(vars_)
     v["mode"] = "script" if "script" in str(vars_.get("mode") or "").lower() else "free"
-    text = "\n\n".join(b["text"] for b in build_system(v))
+    text = "\n\n".join(b["text"] for b in build_system(v, text_actions=False))
     out = []
     for line in text.split("\n"):
         if line.startswith(("- OUTPUT FORMAT", "- You do NOT speak first", "- Every reply has a spoken line")):

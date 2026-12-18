@@ -209,7 +209,7 @@ CONT_WORDS = {"and", "so", "but", "because", "um", "uh", "like", "or", "which", 
 SOFT_CONT = {"that", "then", "so", "like", "which", "also"}
 # A lone one of these before Sam has made a sound ("So-", "Ooh.") is a start or a reaction, not a new turn:
 # on call 20 each threw away a reply that was nearly ready. If the seller does go on, the next word settles it.
-STARTERS = CONT_WORDS | {"well", "ooh", "aw", "aww", "whoa", "now", "see", "look", "they", "we", "he", "she"}
+STARTERS = CONT_WORDS | {"well", "see", "look", "they", "we", "he", "she"}
 BACKCHANNEL = {
     "yeah", "yep", "yes", "yup", "ya", "mm", "mhm", "mmhmm", "mm-hmm", "uh-huh", "uhhuh", "okay", "ok",
     "right", "sure", "gotcha", "got", "it", "i", "see", "true", "alright", "cool", "hmm", "huh",
@@ -270,7 +270,11 @@ def _open_ended(text: str) -> bool:
     ws = _words(text)
     if not ws or ws[-1] not in CONT_WORDS:
         return False
-    return not (ws[-1] in SOFT_CONT and len(ws) >= 3 and text.rstrip().endswith((".", "?", "!")))
+    if not (ws[-1] in SOFT_CONT and len(ws) >= 3 and text.rstrip().endswith((".", "?", "!"))):
+        return True
+    if ws[-2] in ("and", "but", "or") and ws[-1] != "so":      # "and then." / "but like."  ("or so." is finished)
+        return True
+    return bool(re.search(r",\s*" + re.escape(ws[-1]) + r"[.?!]+\s*$", text, re.I))   # ", so." / ", which."
 
 
 def _is_backchannel(t: str) -> bool:
@@ -584,6 +588,8 @@ class CallSession:
         if text and text != self.partial:
             # Transcripts trail the audio: a new word means speech PARTIAL_LAG ago. Counting it
             # as speech "now" restarted the silence timer after the seller had already stopped.
+            if not self.partial and not self.seg_committed:
+                self._turn_max_words = 0          # a new stretch of speech
             n_words = len(_words(text))
             grew = n_words > getattr(self, "_turn_max_words", 0)
             self._turn_max_words = max(getattr(self, "_turn_max_words", 0), n_words)
@@ -645,7 +651,8 @@ class CallSession:
         if len(fw) >= len(sw) + 2 and len(sw) >= 2 and [_norm(w) for w in fw[1:len(sw)]] == [_norm(w) for w in sw[1:]]:
             extra = " ".join(fw[len(sw):])
             decided = getattr(self, "_turn_decided_at", 0.0)
-            if self.svad and decided and self.vad_last <= decided + 0.1:
+            can_restart = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio)
+            if self.svad and decided and self.vad_last <= decided + 0.1 and can_restart:
                 # Call 23: "I lose it." was said BEFORE the turn ended and only written down late. Nobody has
                 # made a sound since: it is the end of the same sentence, not the seller speaking again.
                 # (It was taken as an interruption, the reply was cancelled and a second turn was waited for.)
@@ -675,6 +682,13 @@ class CallSession:
                 and self.reply_task and not self.reply_task.done() and not self._reply_has_audio
                 and self.phase == "talk" and not self._cutin_hold):
             self._ev("reply_restarted", text=fixed)
+            self._last_seller_text = fixed        # the bridge and the notes work from the corrected turn
+            self._echo_clip = None
+            if BG_TRACKER and hasattr(self, "_track"):
+                try:
+                    asyncio.create_task(self._track(self.last_sam_text, fixed))
+                except Exception:  # noqa: BLE001 - notes are best-effort
+                    pass
             self._drop_spec()
             self.reply_task.cancel()
             self.reply_task = asyncio.create_task(self._reply(None, ""))
@@ -1551,9 +1565,12 @@ class CallSession:
                         piece = buf[:cut]
                         if not sent_any and getattr(self, "_echo_said", ""):
                             piece = strip_leading_echo(piece, self._echo_said)   # he has just said it
-                        to_voice()
-                        await tts.feed(self._voice_out(piece, first=not sent_any), flush=not self.expressive)
+                        voiced = self._voice_out(piece, first=not sent_any)
                         buf = buf[cut:]
+                        if not TAG_RX.sub("", voiced).strip():
+                            break                         # nothing left to say in this piece
+                        to_voice()
+                        await tts.feed(voiced, flush=not self.expressive)
                         sent_any = True
                         asked = ONE_QUESTION_CUT and "?" in TAG_RX.sub("", piece)
                     break
@@ -1653,7 +1670,7 @@ class CallSession:
                     # Call 23: seven minutes into a live conversation the model flagged "voicemail"
                     # alongside a normal question, and the call was cut. A person who has answered
                     # several questions is not a voicemail: the flag is ignored and the call goes on.
-                    self._ev("voicemail_ignored", turns=self._seller_turns, **{k: str(v)[:80] for k, v in inp.items()})
+                    self._ev("voicemail_ignored", turns=self._seller_turns, vm_kind=str(inp.get("kind", ""))[:80])
         if outcome:
             self.outcome = outcome
             await self._shutdown("voicemail" if outcome.get("outcome") == "voicemail" else "end_call")

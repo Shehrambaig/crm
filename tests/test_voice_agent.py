@@ -1847,6 +1847,9 @@ def test_a_sentence_ending_on_that_is_finished():
     assert not _open_ended("So, there's that.")                # call 20: held 2.2 s as "unfinished"
     assert not _open_ended("We did the floors and the roof.")
     assert _open_ended("I was going to but.")                  # "but." is still a sentence in progress
+    for unfinished in ("I lost my job, so.", "We fixed the roof, and then.", "The roof leaks, which."):
+        assert _open_ended(unfinished), unfinished             # the transcriber adds a full stop on a pause
+    assert not _open_ended("A month or so.") and not _open_ended("I think so.")
 
 
 def test_a_transcript_revision_in_silence_does_not_restart_the_silence_clock(monkeypatch):
@@ -1880,10 +1883,33 @@ def test_late_words_with_no_new_sound_join_the_same_turn(monkeypatch):
         sess._sent_partial = sess._sent_turn = sent
         sess.vad_last = time.monotonic() - 2.0
         sess._turn_decided_at = time.monotonic() - 0.2         # no sound since the turn was decided
+
+        async def never():
+            await asyncio.sleep(30)
+
+        async def fake_reply(spec, note):
+            pass
+        sess._reply = fake_reply
+        sess.phase = "talk"
+        first = sess.reply_task = asyncio.create_task(never())   # a reply in flight, nothing heard yet
+        sess._reply_has_audio = False
         sess._fix_last_turn("I want to sell it now because if not, I lose it.")
         kinds = [e["kind"] for e in sess.events]
-        assert "late_words_merged" in kinds and "carried_over" not in kinds
-        assert sess.seg_committed == []                        # not a new turn
+        assert "late_words_merged" in kinds and "carried_over" not in kinds and "reply_restarted" in kinds
+        assert sess.seg_committed == [] and sess.reply_task is not first   # same turn, answered again in full
+        await asyncio.sleep(0)
+        # once Sam is already audible the reply cannot be redone: the words are a new turn, as before
+        sess3, _ = make_session(monkeypatch)
+        sess3.svad = object()
+        sess3.brain.messages.append({"role": "user", "content": sent})
+        sess3._sent_partial = sess3._sent_turn = sent
+        sess3.vad_last = time.monotonic() - 2.0
+        sess3._turn_decided_at = time.monotonic() - 0.2
+        sess3.reply_task = asyncio.create_task(never())
+        sess3._reply_has_audio = True
+        sess3._fix_last_turn("I want to sell it now because if not, I lose it.")
+        assert "carried_over" in [e["kind"] for e in sess3.events]
+        sess3.reply_task.cancel()
         assert sess.brain.messages[-1]["content"].endswith("I lose it.")
         # ...but if the seller HAS made a sound since, they are speaking again (the "newborn" case)
         sess2, _ = make_session(monkeypatch)
@@ -2060,3 +2086,24 @@ def test_failed_goodbye_still_hangs_up(monkeypatch):
         await sess._recover()
         assert why == ["end_call"] and sess.outcome["outcome"] == "callback" and said == []
     asyncio.run(run())
+
+
+def test_first_word_of_a_new_turn_is_speech_even_if_the_voice_detector_missed_it(monkeypatch):
+    """Gemini review: with a stale last-voice time, a quiet seller's first words were taken for a rewrite
+    and the turn ended two words in."""
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad = object()
+        now = time.monotonic()
+        sess.vad_last = sess.last_speech = now - 14.0          # last voice heard was a previous turn
+        sess._turn_max_words = 9                                # left over
+        sess._on_partial("I owe about", 0.2)
+        assert sess.last_speech > now - 1.0
+    asyncio.run(run())
+
+
+def test_realtime_mode_keeps_its_tools_in_the_prompt():
+    from app.voice_agent import llm
+    lead = {"seller_first_name": "Linda", "street": "Maple Street"}
+    assert "# Actions" not in "".join(b["text"] for b in llm.build_system(lead, text_actions=False))
+    assert "# Actions" in "".join(b["text"] for b in llm.build_system(lead, text_actions=True))
