@@ -254,6 +254,10 @@ HOLD_NOTE_AFTER = float(os.environ.get("VOICE_AGENT_HOLD_NOTE_AFTER", "4.3"))
 WAIT_FROM_SOUND = os.environ.get("VOICE_AGENT_WAIT_FROM_SOUND", "1").strip().lower() not in ("0", "false", "no")
 WAIT_SOUND_SHIFT = 0.7
 REPLY_GIVE_UP = float(os.environ.get("VOICE_AGENT_REPLY_GIVE_UP", "7.0"))    # no first word by now: recover, never a longer wait
+# Outside review 2026-12-19: once Sam's words had gone to the voice, the limit above was switched off for good,
+# so a stalled voice connection meant silence for up to 25 s. The voice normally starts 0.2-0.5 s after it gets
+# text: it now has this long, and after that the limit applies again (and the spoken bridges are allowed again).
+VOICE_START_GRACE = float(os.environ.get("VOICE_AGENT_VOICE_START_GRACE", "2.0"))
 FILLERS_Q = ["Yeah, so…", "Sure, so…"]                                # after the seller asked something
 
 
@@ -1324,7 +1328,8 @@ class CallSession:
         self._reply_has_audio = False
         self._voice_text_sent = False
         res = spec["res"] if spec else TurnResult()
-        tts = await self.tts.take()
+        tts = None                      # taken below, once the slow-reply timer is already running
+        self._voice_text_at = 0.0
         conv = AudioConverter(self.conv_fmt)
         first_audio = asyncio.Event()
         filler_played = False
@@ -1424,12 +1429,11 @@ class CallSession:
                         self._ev("typing")
                     continue
                 # (call 20: "Okaaay…" started 63 ms before Sam's reply was ready, and the reply then waited behind it)
-                can_say = (not easing and (typing_on or not self.playout.speaking)
-                           and not getattr(self, "_voice_text_sent", False))
+                can_say = not easing and (typing_on or not self.playout.speaking) and not words_on_the_way()
                 if what == "bridge":
                     clips = sorted(k for k in self.pre if k.startswith("fillerq" if asked else "filler") and (asked or not k.startswith("fillerq")))
                     echo = getattr(self, "_echo_clip", None)
-                    if can_say and echo and not asked and not getattr(self, "_voice_text_sent", False):
+                    if can_say and echo and not asked and not self._voice_text_sent:
                         self._echo_said = echo[0]     # say their answer back instead of "Okaaay…"
                         busy_until = await say("echo", echo[1], text=echo[0])
                     elif can_say and clips:
@@ -1453,13 +1457,30 @@ class CallSession:
                 if (time.monotonic() - t_wait) >= busy_until:
                     type_on()
                     busy_until = (time.monotonic() - t_wait) + 2.3
-            if give_up > 0 and not first_audio.is_set() and not getattr(self, "_voice_text_sent", False):
+            while give_up > 0 and not first_audio.is_set() and words_on_the_way():
+                await asyncio.sleep(0.05)             # the voice has his words: give it its normal start time, no more
+            if give_up > 0 and not first_audio.is_set():
                 self._reply_timed_out = True
                 self._ev("reply_timeout", secs=round(time.monotonic() - t_wait, 1))
                 main_task.cancel()
 
-        audio_task = asyncio.create_task(pump_audio())
+        def words_on_the_way() -> bool:
+            """Sam's words went to the voice a moment ago and its first sound is due."""
+            at = getattr(self, "_voice_text_at", 0.0)
+            return bool(self._voice_text_sent and at and time.monotonic() - at < VOICE_START_GRACE)
+
+        def to_voice() -> None:          # call before EVERY feed of spoken text
+            if not self._voice_text_sent:
+                self._voice_text_sent = True
+                self._voice_text_at = time.monotonic()
+
         filler_task = asyncio.create_task(filler_timer())
+        try:
+            tts = await self.tts.take()
+        except BaseException:
+            filler_task.cancel()
+            raise
+        audio_task = asyncio.create_task(pump_audio())
         ending = False
         audio_bytes = 0
         try:
@@ -1512,7 +1533,7 @@ class CallSession:
                         piece = buf[:cut]
                         if not sent_any and getattr(self, "_echo_said", ""):
                             piece = strip_leading_echo(piece, self._echo_said)   # he has just said it
-                        self._voice_text_sent = True
+                        to_voice()
                         await tts.feed(self._voice_out(piece, first=not sent_any), flush=not self.expressive)
                         buf = buf[cut:]
                         sent_any = True
@@ -1522,6 +1543,7 @@ class CallSession:
                     said_all = True                      # the spoken part is complete: speak it now,
                     buf = after_question(buf)
                     if buf.strip() and not screening:    # don't wait for the tool call to finish
+                        to_voice()
                         await tts.feed(self._voice_out(buf, first=not sent_any), flush=True)
                         buf, sent_any = "", True
                     elif sent_any:
@@ -1532,6 +1554,7 @@ class CallSession:
                 buf = ""
             buf = after_question(buf)
             if buf.strip():
+                to_voice()
                 await tts.feed(self._voice_out(buf, first=not sent_any), flush=True)
             elif sent_any and asked:
                 await tts.flush()

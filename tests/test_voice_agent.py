@@ -1945,3 +1945,64 @@ def test_normal_replies_carry_no_tools(monkeypatch):
     assert "tools" not in b._params([{"role": "user", "content": "hi"}], 600)
     monkeypatch.setattr(llm, "TEXT_ACTIONS", False)
     assert [t["name"] for t in b._params([{"role": "user", "content": "hi"}], 600)["tools"]] == ["end_call", "voicemail_detected"]
+
+
+def test_stalled_voice_does_not_switch_the_limit_off(monkeypatch):
+    """Outside review 2026-12-19: once Sam's words had gone to the voice the 7-second limit was
+    off for good, so a voice connection that never produced sound meant silence for up to 25 s."""
+    async def run():
+        sess, said = _reply_session(monkeypatch)
+        monkeypatch.setattr(S, "TYPING_AFTER", 0.05)
+        monkeypatch.setattr(S, "FILLER_AFTER", 0.1)
+        monkeypatch.setattr(S, "HOLD_NOTE_AFTER", 0.2)
+        monkeypatch.setattr(S, "REPLY_GIVE_UP", 1.0)
+        monkeypatch.setattr(S, "VOICE_START_GRACE", 0.4)
+
+        class Stalled(_FakeTTS):
+            async def audio(self):
+                await asyncio.sleep(30)          # has the words, never makes a sound
+                yield b""  # pragma: no cover
+
+            async def finish(self):
+                pass
+
+        class Pool(_FakePool):
+            async def take(self):
+                t = Stalled()
+                self.all.append(t)
+                return t
+
+        sess.tts = Pool()
+
+        async def stream_reply(pending, note, res):
+            res.text = "Gotcha. And who's on the title?"
+            yield res.text
+
+        sess.brain.stream_reply = stream_reply
+        t0 = time.monotonic()
+        await sess._reply(None, "")
+        assert time.monotonic() - t0 < 2.5       # not 25 s
+        assert any(e["kind"] == "reply_timeout" for e in sess.events) and said == [S.RECOVER_TEXT]
+    asyncio.run(run())
+
+
+def test_slow_reply_timer_runs_while_waiting_for_a_voice_connection(monkeypatch):
+    """The typing/bridge timer used to start only after a voice connection was in hand, which can
+    take seconds when the pool is empty."""
+    async def run():
+        sess, said = _reply_session(monkeypatch)
+        monkeypatch.setattr(S, "TYPING_AFTER", 0.05)
+        monkeypatch.setattr(S, "FILLER_AFTER", 0.0)
+        monkeypatch.setattr(S, "REPLY_GIVE_UP", 0.8)
+
+        class Pool(_FakePool):
+            async def take(self):
+                await asyncio.sleep(30)          # no connection to be had
+
+        sess.tts = Pool()
+        t0 = time.monotonic()
+        await sess._reply(None, "")
+        assert time.monotonic() - t0 < 2.0
+        kinds = [e["kind"] for e in sess.events]
+        assert "typing" in kinds and "reply_timeout" in kinds and said == [S.RECOVER_TEXT]
+    asyncio.run(run())
