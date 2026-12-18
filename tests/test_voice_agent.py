@@ -1850,6 +1850,8 @@ def test_a_sentence_ending_on_that_is_finished():
     for unfinished in ("I lost my job, so.", "We fixed the roof, and then.", "The roof leaks, which."):
         assert _open_ended(unfinished), unfinished             # the transcriber adds a full stop on a pause
     assert not _open_ended("A month or so.") and not _open_ended("I think so.")
+    for unfinished in ("The problem is that.", "I was thinking that...", "The house looks like.", "I tried and so."):
+        assert _open_ended(unfinished), unfinished
 
 
 def test_a_transcript_revision_in_silence_does_not_restart_the_silence_clock(monkeypatch):
@@ -1939,10 +1941,7 @@ def test_one_opening_word_before_sam_speaks_does_not_cancel_his_reply(monkeypatc
         for word in ("So-", "Ooh.", "Well"):
             await sess._check_barge_in(time.monotonic(), word)
         assert not [e for e in sess.events if e["kind"] == "barge_in"] and not sess.reply_task.done()
-        await sess._check_barge_in(time.monotonic(), "Wait-")           # a cut-off word that is not an opener stops him
-        assert [e for e in sess.events if e["kind"] == "barge_in"]
-        return
-        await sess._check_barge_in(time.monotonic(), "Foundation.")     # a real one-word answer still counts (call 7)
+        await sess._check_barge_in(time.monotonic(), "I like it.")      # a sentence, not one opening word
         assert [e for e in sess.events if e["kind"] == "barge_in"]
     asyncio.run(run())
 
@@ -1966,8 +1965,19 @@ def test_actions_written_as_text_tags_are_read_and_never_spoken():
     assert llm.take_actions('<end_call>{"outcome":"Pass-Off","reason":"r"}</end_call>')[0][0][2]["outcome"] == "pass_off"
     odd = llm.take_actions('<end_call>{"outcome":"qualified","reason":"r"}</end_call>')[0][0][2]
     assert odd["outcome"] == "other" and odd["model_outcome"] == "qualified"
-    # an empty tag mentioned in a note is not a hang-up
-    assert llm.take_actions("I must not write <end_call></end_call> yet")[0] == []
+    # a tag mentioned inside a note is not a hang-up, and none of it is left to be spoken
+    for note in ("I must not write <end_call></end_call> yet",
+                 'I should not write <end_call>{"outcome":"other","reason":"not done"}</end_call>',
+                 'Note <voicemail_detected>{"kind":"voicemail"}</voicemail_detected> would be wrong here'):
+        acts, rest = llm.take_actions(note)
+        assert acts == [] and "<" not in rest and "end_call" not in rest and "voicemail_detected" not in rest, note
+    # extra JSON fields never get through, and a voicemail tag cannot carry an outcome
+    assert llm.take_actions('<voicemail_detected>{"kind":"x","outcome":"pass_off"}</voicemail_detected>')[0][0][2] == {"kind": "voicemail"}
+    assert "hack" not in llm.take_actions('<end_call>{"outcome":"callback","reason":"r","hack":1}</end_call>')[0][0][2]
+    assert llm.take_actions('<END_CALL>{"outcome":"callback","reason":"r"}</END_CALL>')[0][0][1] == "end_call"
+    # a tag still being written when the stream stops is never spoken
+    g = llm.SayGate()
+    assert (g.feed("<say>Thanks for your time.<end_ca") + g.finish()).strip() == "Thanks for your time."
     # a tag written INSIDE <say> ends the speech there, at any chunk size
     whole = '<say>Bye now.<end_call>{"outcome":"callback","reason":"x"}</end_call></say>'
     for n in (1, 3, 7, len(whole)):

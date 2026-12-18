@@ -241,7 +241,8 @@ class SayGate:
             tag = self.CLOSE if self.inside else self.OPEN
             i = self.pend.find(tag)
             if self.inside:
-                k = min((x for x in (self.pend.find("<" + n) for n in ACTION_NAMES) if x >= 0), default=-1)
+                low = self.pend.lower()
+                k = min((x for x in (low.find(pre + n) for n in ACTION_NAMES for pre in ("<", "</")) if x >= 0), default=-1)
                 if k >= 0 and (i < 0 or k < i):       # an action tag inside <say>: speech stops here
                     self.outside += " "
                     out_, self.pend = self.pend[:k], self.pend[k:]
@@ -256,9 +257,9 @@ class SayGate:
                 self.pend = self.pend[i + len(tag):]
                 self.inside, self.seen = not self.inside, True
                 continue
-            tags = (tag,) + (tuple("<" + n for n in ACTION_NAMES) if self.inside else ())
+            tags = (tag,) + (tuple(pre + n for n in ACTION_NAMES for pre in ("<", "</")) if self.inside else ())
             keep = next((k for k in range(min(max(map(len, tags)) - 1, len(self.pend)), 0, -1)
-                         if any(t.startswith(self.pend[-k:]) for t in tags)), 0)
+                         if any(t.startswith(self.pend[-k:].lower()) for t in tags)), 0)
             body, self.pend = self.pend[:len(self.pend) - keep], self.pend[len(self.pend) - keep:]
             if self.inside:
                 out += body
@@ -270,6 +271,9 @@ class SayGate:
         """Text still owed when the stream ends."""
         if self.inside:                      # <say> never closed: the rest is speech
             out, self.pend = self.pend, ""
+            if out.startswith("<"):          # a tag that was still being written ("<end_ca"): never speech
+                self.outside += out
+                return ""
             return out
         self.outside += self.pend
         self.pend = ""
@@ -293,8 +297,9 @@ TEXT_ACTIONS = os.environ.get("VOICE_AGENT_REPLY_TOOLS", "0").strip().lower() in
 # Review 2026-12-19: the first pattern matched only <name>{json}</name>. A missing closing tag, a
 # self-closing tag or plain text inside meant no hang-up, and with no <say> the raw tag was spoken.
 ACTION_NAMES = ("end_call", "voicemail_detected")
-ACTION_RX = re.compile(r"<(end_call|voicemail_detected)\b[^>]*?(?:/>|>(.*?)(?:</\1\s*>|\Z))", re.S)
-ACTION_SCRAP_RX = re.compile(r"</?(?:end_call|voicemail_detected)\b[^>]*>?")
+ACTION_RX = re.compile(r"<(end_call|voicemail_detected)\b[^>]*?(?:/>|>(.*?)(?:</\1\s*>|\Z))", re.S | re.I)
+ACTION_SCRAP_RX = re.compile(r"</?(?:end_call|voicemail_detected)\b[^>]*>?", re.I)
+END_CALL_KEYS = ("outcome", "reason", "temperature", "not_qualified_reasons", "follow_up_when", "model_outcome")
 OUTCOMES = ("pass_off", "not_qualified", "callback", "stop_request", "wrong_person", "other")
 
 
@@ -319,36 +324,42 @@ def _actions_prompt() -> str:
 
 def take_actions(outside: str) -> tuple[list, str]:
     """Pull action tags out of the unspoken part of a reply -> ([(id, name, input)], what is left).
-    Tolerant of a missing closing tag, a self-closing tag and text around the JSON. What is left
-    never contains a tag, so nothing of it can reach the voice."""
+    Recognising a tag and acting on it are separate (outside review, 2026-12-19):
+    - every tag-shaped piece is REMOVED, whatever its shape, so none of it can reach the voice;
+    - an action is ACTED ON only when it stands alone: one tag, and no other prose outside <say>.
+      "I should not write <end_call>{...}</end_call> yet" is a note, not a hang-up. A missed hang-up
+      leaves the call open; a wrong one cuts a seller off, so when in doubt it is not an action."""
     found = []
-    rest = ACTION_RX.sub("", outside)
-    for i, m in enumerate(ACTION_RX.finditer(outside)):
-        name, body = m.group(1), (m.group(2) or "")
-        inp = {}
-        j = re.search(r"\{.*\}", body, re.S)
-        if j:
-            try:
-                inp = json.loads(j.group(0))
-            except ValueError:
-                inp = {}
-            if not isinstance(inp, dict):
-                inp = {}
-        if name == "end_call":
-            if not body.strip() and rest.strip():
-                continue      # an empty tag mentioned inside a note ("I must not write <end_call></end_call> yet")
-            raw = str(inp.get("outcome") or "other")
-            norm = re.sub(r"[\s-]+", "_", raw.strip().lower())
-            norm = {"passoff": "pass_off", "pass_off_": "pass_off", "stop": "stop_request"}.get(norm, norm)
-            if norm not in OUTCOMES:      # the strict tool used to guarantee this
-                inp["model_outcome"], norm = raw, "other"
-            inp["outcome"] = norm
-            inp.setdefault("reason", body.strip()[:160] if not j else "")
-        else:
-            if inp.get("kind") not in ("voicemail", "automated", "call_screening"):
-                inp["kind"] = "voicemail"
-        found.append((f"txt_{i}", name, inp))
-    return found, ACTION_SCRAP_RX.sub("", rest)
+    rest = ACTION_SCRAP_RX.sub("", ACTION_RX.sub("", outside))
+    tags = list(ACTION_RX.finditer(outside))
+    if len(tags) != 1 or re.sub(r"</?say>", "", rest, flags=re.I).strip():   # a stray </say> is not prose
+        return found, rest
+    m = tags[0]
+    name, body = m.group(1).lower(), (m.group(2) or "")
+    inp = {}
+    j = re.search(r"\{.*\}", body, re.S)
+    if j:
+        try:
+            inp = json.loads(j.group(0))
+        except ValueError:
+            inp = {}
+        if not isinstance(inp, dict):
+            inp = {}
+    if name == "end_call":
+        raw = str(inp.get("outcome") or "other")
+        norm = re.sub(r"[\s-]+", "_", raw.strip().lower())
+        norm = {"passoff": "pass_off", "stop": "stop_request"}.get(norm, norm)
+        if norm not in OUTCOMES:      # the strict tool used to guarantee this
+            inp["model_outcome"], norm = raw, "other"
+        inp["outcome"] = norm
+        inp.setdefault("reason", body.strip()[:160] if not j else "")
+        inp = {k: v for k, v in inp.items() if k in END_CALL_KEYS}     # nothing the old schema did not allow
+        inp["reason"] = str(inp.get("reason") or "")[:300]
+    else:
+        kind = inp.get("kind")
+        inp = {"kind": kind if kind in ("voicemail", "automated", "call_screening") else "voicemail"}
+    found.append(("txt_0", name, inp))
+    return found, rest
 
 
 # A list of (field, value) pairs, not one optional property per field: structured outputs cap
@@ -403,6 +414,7 @@ async def track_answers(client: AsyncAnthropic, model: str, last_sam: str, selle
 class TurnResult:
     unspoken: str = ""   # what the model wrote outside <say>: never voiced, logged
     say_done: bool = False   # </say> has arrived: everything Sam will say is known
+    action_ignored: str = ""  # tag-shaped text that was removed but not acted on
     text: str = ""
     tools: list = field(default_factory=list)  # [(id, name, input)]
     first_token_ms: float | None = None
@@ -547,11 +559,15 @@ class Brain:
             final = await stream.get_final_message()
         text_actions: list = []
         if not gate.inside:
-            text_actions, rest = take_actions(gate.outside + gate.pend)
-            if text_actions:
+            raw_out = gate.outside + gate.pend
+            acts, rest = take_actions(raw_out)
+            if rest != raw_out:                   # tag-shaped text was there: it is gone, acted on or not
                 gate.outside, gate.pend = rest, ""
-                if not rest.strip() or any(n == "voicemail_detected" for _, n, _ in text_actions):
-                    gate.seen = True      # an action alone, or a voicemail flag with a note: nothing is spoken
+                gate.seen = True                  # and nothing written beside it is ever spoken
+                if acts and TEXT_ACTIONS and BG_TRACKER:
+                    text_actions = acts           # only in the mode whose prompt asks for tags
+                else:
+                    result.action_ignored = raw_out.strip()[:200]
         tail = gate.finish()
         if tail:
             result.text += tail

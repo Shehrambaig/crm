@@ -35,7 +35,7 @@ from collections import deque
 
 from . import ears, g711, judge
 from .checklist import Checklist
-from .llm import BG_TRACKER, Brain, TurnResult, expressive_mode, free_mode, judge_monologue, track_answers
+from .llm import ACTION_SCRAP_RX, BG_TRACKER, Brain, TurnResult, expressive_mode, free_mode, judge_monologue, track_answers
 from .tone import ToneLadder, split_lead_tag, tag_sentences
 from .ringback import RingDetector
 from .playout import SilenceCap, typing_clip
@@ -265,16 +265,22 @@ def _words(t: str) -> list[str]:
     return re.findall(r"[a-z0-9'\-]+", t.lower())
 
 
+FINISHED_TAILS = {"there's that", "theres that", "that's that", "thats that", "or so", "think so", "hope so",
+                  "guess so", "suppose so", "said so", "told so", "believe so", "back then", "by then", "until then",
+                  "since then", "like that", "about that", "for that", "do that", "did that", "know that", "and all that"}
+
+
 def _open_ended(text: str) -> bool:
-    """The words stop on something that normally continues ("…and", "…because", "…the")."""
+    """The words stop on something that normally continues ("…and", "…because", "…the"). A full stop
+    after one of the known finished endings ("So, there's that.", "a month or so.") is an ending;
+    "I lost my job, so." and "The problem is that." are not."""
     ws = _words(text)
     if not ws or ws[-1] not in CONT_WORDS:
         return False
-    if not (ws[-1] in SOFT_CONT and len(ws) >= 3 and text.rstrip().endswith((".", "?", "!"))):
-        return True
-    if ws[-2] in ("and", "but", "or") and ws[-1] != "so":      # "and then." / "but like."  ("or so." is finished)
-        return True
-    return bool(re.search(r",\s*" + re.escape(ws[-1]) + r"[.?!]+\s*$", text, re.I))   # ", so." / ", which."
+    t = text.rstrip()
+    if ws[-1] in SOFT_CONT and len(ws) >= 3 and t.endswith((".", "?", "!")) and not t.endswith(".."):
+        return " ".join(ws[-2:]) not in FINISHED_TAILS and " ".join(ws[-3:]) not in FINISHED_TAILS
+    return True
 
 
 def _is_backchannel(t: str) -> bool:
@@ -588,7 +594,7 @@ class CallSession:
         if text and text != self.partial:
             # Transcripts trail the audio: a new word means speech PARTIAL_LAG ago. Counting it
             # as speech "now" restarted the silence timer after the seller had already stopped.
-            if not self.partial and not self.seg_committed:
+            if not self.partial:
                 self._turn_max_words = 0          # a new stretch of speech
             n_words = len(_words(text))
             grew = n_words > getattr(self, "_turn_max_words", 0)
@@ -651,7 +657,8 @@ class CallSession:
         if len(fw) >= len(sw) + 2 and len(sw) >= 2 and [_norm(w) for w in fw[1:len(sw)]] == [_norm(w) for w in sw[1:]]:
             extra = " ".join(fw[len(sw):])
             decided = getattr(self, "_turn_decided_at", 0.0)
-            can_restart = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio)
+            can_restart = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio
+                               and self.phase == "talk" and not self._cutin_hold)
             if self.svad and decided and self.vad_last <= decided + 0.1 and can_restart:
                 # Call 23: "I lose it." was said BEFORE the turn ended and only written down late. Nobody has
                 # made a sound since: it is the end of the same sentence, not the seller speaking again.
@@ -662,8 +669,7 @@ class CallSession:
                 self.seg_committed.append(extra)
                 now = time.monotonic()
                 self.text_changed_at = now
-                if not self._revision_only(now):
-                    self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
+                self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
                 self._ev("carried_over", text=extra)
         self._ev("turn_text_corrected", was=sent, now=final)
         fixed = (self._sent_turn[: len(self._sent_turn) - len(sent)] + final).strip()
@@ -684,11 +690,13 @@ class CallSession:
             self._ev("reply_restarted", text=fixed)
             self._last_seller_text = fixed        # the bridge and the notes work from the corrected turn
             self._echo_clip = None
-            if BG_TRACKER and hasattr(self, "_track"):
-                try:
-                    asyncio.create_task(self._track(self.last_sam_text, fixed))
-                except Exception:  # noqa: BLE001 - notes are best-effort
-                    pass
+            if BG_TRACKER:
+                old = getattr(self, "_turn_track", None)
+                if old and not old.done():
+                    old.cancel()                  # it read the cut-off words: it must not land after the fix
+                t = self._turn_track = asyncio.create_task(self._track(self.last_sam_text, fixed))
+                self._track_tasks.add(t)
+                t.add_done_callback(self._track_tasks.discard)
             self._drop_spec()
             self.reply_task.cancel()
             self.reply_task = asyncio.create_task(self._reply(None, ""))
@@ -703,6 +711,7 @@ class CallSession:
         """The text for the voice. With tone on, the ladder plans the reply on its first chunk: Sam's
         own tag, or an eased one on the way back to normal. A tag only colours a few words, so a
         sustained tone is repeated on every sentence of the reply."""
+        chunk = ACTION_SCRAP_RX.sub("", chunk)
         on = getattr(self, "expressive", None)
         if not (expressive_mode() if on is None else on):
             return TAG_RX.sub("", chunk)
@@ -1104,7 +1113,7 @@ class CallSession:
             long_burst = True   # already held on 0.4 s of real voice: one real word settles it
         pre_audio = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio
                          and not self._cutin_hold)
-        starter = len(real) == 1 and real[0].strip("-'") in STARTERS
+        starter = len(words) == 1 and words[0].strip("-'") in STARTERS
         if len(real) >= 2 or (len(real) >= 1 and (long_burst or (pre_audio and not starter))):
             await self._barge_in(text)
 
@@ -1273,7 +1282,7 @@ class CallSession:
                     log.info("echo bridge render failed: %s", e)
             asyncio.get_running_loop().call_later(0.05, lambda: asyncio.create_task(render_echo()))   # after the reply has taken the warm voice socket
         if BG_TRACKER and not cutin and text.strip():
-            t = asyncio.create_task(self._track(self.last_sam_text, text))
+            t = self._turn_track = asyncio.create_task(self._track(self.last_sam_text, text))
             self._track_tasks.add(t)
             t.add_done_callback(self._track_tasks.discard)
         self.brain.add_user(user)
@@ -1285,8 +1294,9 @@ class CallSession:
         try:
             await self._reply_inner(spec, note_extra, 0)
         except asyncio.CancelledError:
-            if not getattr(self, "_reply_timed_out", False):
-                raise
+            if not getattr(self, "_reply_timed_out", False) or (
+                    self.reply_task is not None and asyncio.current_task() is not self.reply_task):
+                raise                              # a real cancel, or a reply that has been replaced
             self._reply_timed_out = False          # our own 7-second limit, not a real cancel
             t = asyncio.current_task()
             if t and hasattr(t, "uncancel"):
@@ -1304,7 +1314,11 @@ class CallSession:
         self.recoveries += 1
         if self.phase == "ending" and not self.ended.is_set():
             # the goodbye itself failed: hang up as decided, don't stay on the line unable to hear
-            self.outcome = self.outcome or getattr(self, "_ending_outcome", None) or {"outcome": "other", "reason": "ended"}
+            o = dict(getattr(self, "_ending_outcome", None) or {"outcome": "other", "reason": "ended"})
+            if o.get("outcome") == "pass_off":     # the checklist check runs after the goodbye, which failed
+                o.update(outcome="pass_off_blocked", model_outcome="pass_off",
+                         blocked_reason="goodbye failed before the pass-off was checked")
+            self.outcome = self.outcome or o
             await self._shutdown("end_call")
             return
         if self.recoveries > 3 or self.ended.is_set():
@@ -1349,7 +1363,7 @@ class CallSession:
         t_turn = time.monotonic()
         t_wait, shift = t_turn, 0.0          # what the slow-reply steps are counted from
         anchor = getattr(self, "_wait_anchor", 0.0)
-        if WAIT_FROM_SOUND and anchor and 0.0 <= t_turn - anchor < REPLY_GIVE_UP:
+        if WAIT_FROM_SOUND and anchor and t_turn >= anchor:
             t_wait, shift = anchor, WAIT_SOUND_SHIFT
         self._reply_timed_out = False
         self.reply_turn += 1
@@ -1425,11 +1439,13 @@ class CallSession:
                     self.playout.enqueue(typing_clip())
                     typing_on = True
 
-            async def say(k: str, clip: bytes, **extra) -> float:
+            async def say(k: str, clip: bytes, **extra) -> float | None:
                 nonlocal filler_played, typing_on
                 if typing_on:
                     await self.playout.clear()
                     typing_on = False
+                if first_audio.is_set() or self._voice_text_sent or not self.playout:
+                    return None                   # his own words arrived while the line was being cleared
                 bed = typing_clip()
                 bed = bed * (len(clip) // len(bed) + 1)
                 self.playout.enqueue(g711.mix_ulaw(clip, bed[:len(clip)]))   # the phrase, with typing under it
@@ -1466,17 +1482,18 @@ class CallSession:
                     clips = sorted(k for k in self.pre if k.startswith("fillerq" if asked else "filler") and (asked or not k.startswith("fillerq")))
                     echo = getattr(self, "_echo_clip", None)
                     if can_say and echo and not asked and not self._voice_text_sent:
-                        self._echo_said = echo[0]     # say their answer back instead of "Okaaay…"
-                        busy_until = await say("echo", echo[1], text=echo[0])
+                        r = await say("echo", echo[1], text=echo[0])   # their answer said back, not "Okaaay…"
+                        if r is not None:
+                            self._echo_said, busy_until = echo[0], r
                     elif can_say and clips:
                         k = clips[turn % len(clips)]
-                        busy_until = await say(k, self.pre[k])
+                        busy_until = await say(k, self.pre[k]) or busy_until
                     else:
                         type_on()
                 elif what == "note":
                     clip = self.pre.get("holdnote")
                     if can_say and clip and not asked and filler_played:
-                        busy_until = await say("holdnote", clip)
+                        busy_until = await say("holdnote", clip) or busy_until
                     else:
                         type_on()
             # keep the keyboard going, one stretch at a time, up to the limit
@@ -1596,6 +1613,8 @@ class CallSession:
             # The model is done: its tool calls are known before the audio finishes playing.
             if getattr(res, "unspoken", ""):
                 self._ev("note_unspoken", text=res.unspoken[:300])   # written outside <say>: never voiced
+            if getattr(res, "action_ignored", ""):
+                self._ev("action_ignored", text=res.action_ignored)  # a tag that was not standing alone
             self._apply_answers(res)
             vm_ok = getattr(self, "_seller_turns", 0) <= VOICEMAIL_MAX_TURNS   # a voicemail shows itself in the first seconds
             if not vm_ok and any(n == "voicemail_detected" for _, n, _ in res.tools):
@@ -1614,8 +1633,14 @@ class CallSession:
             if _is_backchannel(self._turn_text()) and not self.vad_speech:
                 self._reset_turn()
         except BaseException:
+            filler_task.cancel()
             audio_task.cancel()
-            await tts.cancel()
+            closing = asyncio.ensure_future(tts.cancel())
+            closing.add_done_callback(lambda f: f.cancelled() or f.exception())
+            try:
+                await asyncio.wait_for(asyncio.shield(closing), 0.3)
+            except BaseException:  # noqa: BLE001 - slow close: let it finish on its own
+                pass
             raise
         finally:
             filler_task.cancel()
@@ -1665,7 +1690,7 @@ class CallSession:
                 outcome["answers"] = dict(self.checklist.slots)
             elif name == "voicemail_detected":
                 if getattr(self, "_seller_turns", 0) <= VOICEMAIL_MAX_TURNS:
-                    outcome = {"outcome": "voicemail", **inp}
+                    outcome = {**inp, "outcome": "voicemail"}
                 else:
                     # Call 23: seven minutes into a live conversation the model flagged "voicemail"
                     # alongside a normal question, and the call was cut. A person who has answered
