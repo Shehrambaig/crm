@@ -1798,3 +1798,35 @@ def test_slow_reply_is_bridged_then_given_up_on(monkeypatch):
         assert any(k == "reply_timeout" for k, _ in kinds)
         assert said == [S.RECOVER_TEXT]
     asyncio.run(run())
+
+
+def test_voice_can_be_picked_per_call():
+    from app.voice_agent.tts import pick_voice, VOICE_NICK, VOICES
+    assert pick_voice("") == VOICE_NICK and pick_voice(None) == VOICE_NICK and pick_voice("bland") == VOICE_NICK
+    assert pick_voice("Patrick") == VOICES["patrick"] != VOICE_NICK
+    assert pick_voice("abcdefghij0123456789") == "abcdefghij0123456789"
+
+
+def test_voicemail_flag_is_ignored_once_a_person_is_talking(monkeypatch):
+    """Call 23: the model flagged voicemail seven minutes into a live call and it was cut."""
+    async def run(turns):
+        sess, said = _reply_session(monkeypatch)
+        sess._seller_turns = turns
+        ended = []
+
+        async def fake_shutdown(why):
+            ended.append(why)
+        sess._shutdown = fake_shutdown
+
+        async def stream_reply(pending, note, res):
+            res.tools = [("t1", "voicemail_detected", {"reason": "greeting"})]
+            res.stop_reason = "tool_use"
+            yield "<say>What month did you last see that number, roughly?</say>"
+
+        sess.brain.stream_reply = stream_reply
+        await sess._reply(None, "")
+        return ended, [e["kind"] for e in sess.events]
+    ended, kinds = asyncio.run(run(12))
+    assert ended == [] and "voicemail_ignored" in kinds
+    ended, kinds = asyncio.run(run(1))
+    assert ended == ["voicemail"]

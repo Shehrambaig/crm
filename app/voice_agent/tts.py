@@ -27,6 +27,15 @@ import websockets
 log = logging.getLogger("voice_agent.tts")
 
 VOICE_NICK = "xKhbyU7E3bC6T89Kn26c"
+# Voices that can be picked per call by name ("voice": "patrick"). A raw ElevenLabs voice id works too.
+VOICES = {"nick": VOICE_NICK, "patrick": "nrpkgNCrVFdOm3K0SqBQ"}   # patrick = "Boston Patrick" (Boston accent, middle aged)
+
+
+def pick_voice(name: str | None) -> str:
+    n = (name or "").strip()
+    if n.lower() in VOICES:
+        return VOICES[n.lower()]
+    return n if (len(n) == 20 and n.isalnum()) else VOICE_NICK
 # v4 Turbo is the real-time model on the raw API and takes audio tags ([warm], [serious]…).
 # The hosted expressive Sam's "eleven_v3_conversational" is an Agents-platform model.
 MODEL = os.environ.get("VOICE_AGENT_TTS_MODEL", "eleven_v4_turbo")

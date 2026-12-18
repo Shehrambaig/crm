@@ -41,7 +41,7 @@ from .ringback import RingDetector
 from .playout import SilenceCap, typing_clip
 from .playout import AudioConverter, Playout
 from .stt import ScribeStream
-from .tts import TTSPool
+from .tts import TTSPool, pick_voice
 from .tts_bland import BlandPool, use_bland
 
 log = logging.getLogger("voice_agent.session")
@@ -89,6 +89,7 @@ SHORT_STREAK = 4               # this many bare yeah/no answers in a row -> Sam 
 MIN_FIRST_SEND = int(os.environ.get("VOICE_AGENT_MIN_FIRST_SEND", "60"))   # characters; ElevenLabs: a shorter first piece is voiced alone, then a long pause
 SILENCE_CAP_MS = int(os.environ.get("VOICE_AGENT_SILENCE_CAP_MS", "260"))   # longest silence left inside a reply; 0 = off
 TAG_EVERY_SENTENCE = os.environ.get("VOICE_AGENT_TAG_EVERY_SENTENCE", "0") == "1"   # ElevenLabs 2026-12-18: a tag per sentence can add breaths
+VOICEMAIL_MAX_TURNS = int(os.environ.get("VOICEMAIL_MAX_TURNS", "3"))   # after this many seller turns, "voicemail" is never believed
 ONE_QUESTION_CUT = os.environ.get("VOICE_AGENT_ONE_QUESTION_CUT", "0") == "1"   # off: Sam re-asked every question that was cut (call 19)
 # A noise the transcriber writes as a word ("Shh." three times on call 19). Never a turn or an interruption.
 NOISE_RX = re.compile(r"^(?:s+h+|shh+|ssh+|psst|tsk|ts+|pff+|hm+|ph+)$")
@@ -270,7 +271,8 @@ class CallSession:
         self._short_streak = 0
         self._short_cooldown = 0
         self.tts = (BlandPool() if use_bland(lead.vars) else
-                    TTSPool(stability=float(os.environ.get("VOICE_AGENT_TONE_STABILITY", "0.65"))) if self.expressive else TTSPool())   # Sam's voice: ElevenLabs (default) or Bland
+                    TTSPool(voice=pick_voice(lead.vars.get("voice")), stability=float(os.environ.get("VOICE_AGENT_TONE_STABILITY", "0.65"))) if self.expressive
+                    else TTSPool(voice=pick_voice(lead.vars.get("voice"))))   # Sam's voice: ElevenLabs (default) or Bland
         self.conv_fmt = self.tts.format
         self.playout: Playout | None = None
         self.stt: ScribeStream | None = None
@@ -1172,6 +1174,7 @@ class CallSession:
             self._drop_spec()
             self.rant_gist = ""
             self.rant_reason = ""
+        self._seller_turns = getattr(self, "_seller_turns", 0) + 1
         self._ev("seller", text=text, cutin=cutin)
         self._last_seller_words = _words(text)
         spec = self.spec if self.spec and self.spec["key"] == _norm(text) and not note_extra else None
@@ -1487,7 +1490,8 @@ class CallSession:
             if getattr(res, "unspoken", ""):
                 self._ev("note_unspoken", text=res.unspoken[:300])   # written outside <say>: never voiced
             self._apply_answers(res)
-            ending = any(n in ("end_call", "voicemail_detected") for _, n, _ in res.tools)
+            vm_ok = getattr(self, "_seller_turns", 0) <= VOICEMAIL_MAX_TURNS   # a voicemail shows itself in the first seconds
+            ending = any(n == "end_call" or (n == "voicemail_detected" and vm_ok) for _, n, _ in res.tools)
             if ending:
                 self.phase = "ending"  # the goodbye can't be interrupted or lose its hang-up
             await tts.finish()
@@ -1549,7 +1553,13 @@ class CallSession:
                         outcome["outcome"] = "pass_off_blocked"
                 outcome["answers"] = dict(self.checklist.slots)
             elif name == "voicemail_detected":
-                outcome = {"outcome": "voicemail", **inp}
+                if getattr(self, "_seller_turns", 0) <= VOICEMAIL_MAX_TURNS:
+                    outcome = {"outcome": "voicemail", **inp}
+                else:
+                    # Call 23: seven minutes into a live conversation the model flagged "voicemail"
+                    # alongside a normal question, and the call was cut. A person who has answered
+                    # several questions is not a voicemail: the flag is ignored and the call goes on.
+                    self._ev("voicemail_ignored", turns=self._seller_turns, **{k: str(v)[:80] for k, v in inp.items()})
         if outcome:
             self.outcome = outcome
             await self._shutdown("voicemail" if outcome.get("outcome") == "voicemail" else "end_call")
