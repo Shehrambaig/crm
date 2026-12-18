@@ -1971,6 +1971,18 @@ def test_actions_written_as_text_tags_are_read_and_never_spoken():
                  'Note <voicemail_detected>{"kind":"voicemail"}</voicemail_detected> would be wrong here'):
         acts, rest = llm.take_actions(note)
         assert acts == [] and "<" not in rest and "end_call" not in rest and "voicemail_detected" not in rest, note
+    # an unclosed tag that runs on into a note is not a hang-up; a note after a tag never is
+    for note in ("<end_call> is not right here, the seller still has questions",
+                 '<end_call>{"outcome":"callback","reason":"x"} Actually wait, I should not end the call.',
+                 '<end_call>{"outcome":"callback","reason":"x"}</end_call> Actually no.'):
+        acts, rest = llm.take_actions(note, "Okay.")
+        assert acts == [] and "<" not in rest, note
+    # a stray note BEFORE a clean closed tag: a goodbye still hangs up, a reply that asks something never does
+    tail = 'Outcome: callback.<end_call>{"outcome":"callback","reason":"x"}</end_call>'
+    assert llm.take_actions(tail, "Talk Friday, bye.")[0][0][2]["outcome"] == "callback"
+    assert llm.take_actions(tail, "How much do you still owe on it?")[0] == []
+    assert llm.take_actions('```json\n<end_call>{"outcome":"callback","reason":"x"}</end_call>\n```', "Bye.")[0]
+    assert "temperature" not in llm.take_actions('<end_call>{"outcome":"pass_off","reason":"r","temperature":"spicy"}</end_call>')[0][0][2]
     # extra JSON fields never get through, and a voicemail tag cannot carry an outcome
     assert llm.take_actions('<voicemail_detected>{"kind":"x","outcome":"pass_off"}</voicemail_detected>')[0][0][2] == {"kind": "voicemail"}
     assert "hack" not in llm.take_actions('<end_call>{"outcome":"callback","reason":"r","hack":1}</end_call>')[0][0][2]
@@ -2117,3 +2129,34 @@ def test_realtime_mode_keeps_its_tools_in_the_prompt():
     lead = {"seller_first_name": "Linda", "street": "Maple Street"}
     assert "# Actions" not in "".join(b["text"] for b in llm.build_system(lead, text_actions=False))
     assert "# Actions" in "".join(b["text"] for b in llm.build_system(lead, text_actions=True))
+
+
+def test_a_dropped_noise_turn_leaves_no_slow_reply_clock_behind(monkeypatch):
+    """Fable review, round 2: "Hmm." was dropped as noise but had already set the clock, so the nudge
+    10 s later started with "Okaaay…" and could time out at once."""
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad = object()
+        sess.vad_last = time.monotonic() - 2.5
+        sess._wait_anchor = 0.0
+        sess._commit_turn = lambda: asyncio.sleep(0)
+        await S.CallSession._end_turn(sess, "Shh.")
+        assert "noise_dropped" in [e["kind"] for e in sess.events] and sess._wait_anchor == 0.0
+    asyncio.run(run())
+
+
+def test_failed_goodbye_on_a_complete_pass_off_is_still_a_pass_off(monkeypatch):
+    async def run(missing):
+        sess, said = _reply_session(monkeypatch)
+
+        async def fake_shutdown(w):
+            pass
+        sess._shutdown = fake_shutdown
+        sess.checklist.missing = lambda: missing
+        sess.checklist.contradictions = lambda: []
+        sess.checklist.blockers = lambda: []
+        sess.phase, sess._ending_outcome = "ending", {"outcome": "pass_off", "reason": "qualified"}
+        await sess._recover()
+        return sess.outcome["outcome"]
+    assert asyncio.run(run([])) == "pass_off"
+    assert asyncio.run(run(["total_owed"])) == "pass_off_blocked"

@@ -297,8 +297,8 @@ TEXT_ACTIONS = os.environ.get("VOICE_AGENT_REPLY_TOOLS", "0").strip().lower() in
 # Review 2026-12-19: the first pattern matched only <name>{json}</name>. A missing closing tag, a
 # self-closing tag or plain text inside meant no hang-up, and with no <say> the raw tag was spoken.
 ACTION_NAMES = ("end_call", "voicemail_detected")
-ACTION_RX = re.compile(r"<(end_call|voicemail_detected)\b[^>]*?(?:/>|>(.*?)(?:</\1\s*>|\Z))", re.S | re.I)
-ACTION_SCRAP_RX = re.compile(r"</?(?:end_call|voicemail_detected)\b[^>]*>?", re.I)
+ACTION_RX = re.compile(r"<(end_call|voicemail_detected)\b[^>]*?(?:/>|>(.*?)(</\1\s*>|\Z))", re.S | re.I)
+ACTION_SCRAP_RX = re.compile(r"<\s*/?\s*(?:end_call|voicemail_detected)\b[^>]*>?", re.I)
 END_CALL_KEYS = ("outcome", "reason", "temperature", "not_qualified_reasons", "follow_up_when", "model_outcome")
 OUTCOMES = ("pass_off", "not_qualified", "callback", "stop_request", "wrong_person", "other")
 
@@ -322,20 +322,41 @@ def _actions_prompt() -> str:
     )
 
 
-def take_actions(outside: str) -> tuple[list, str]:
+def take_actions(outside: str, spoken: str | None = None) -> tuple[list, str]:
     """Pull action tags out of the unspoken part of a reply -> ([(id, name, input)], what is left).
     Recognising a tag and acting on it are separate (outside review, 2026-12-19):
     - every tag-shaped piece is REMOVED, whatever its shape, so none of it can reach the voice;
     - an action is ACTED ON only when it stands alone: one tag, and no other prose outside <say>.
       "I should not write <end_call>{...}</end_call> yet" is a note, not a hang-up. A missed hang-up
-      leaves the call open; a wrong one cuts a seller off, so when in doubt it is not an action."""
+      leaves the call open; a wrong one cuts a seller off, so when in doubt it is not an action.
+    - a tag with no closing tag counts only if it holds nothing, or exactly one JSON object: anything
+      else after it is a note that ran on ("<end_call> is not right here…").
+    - one exception to "stands alone": a note BEFORE a closed tag with valid JSON, at the very end, in a
+      reply whose spoken line asks nothing (`spoken` has no "?"). That is a goodbye with a stray note,
+      which otherwise leaves the seller on an open line; a mid-call reply always ends on a question."""
     found = []
     rest = ACTION_SCRAP_RX.sub("", ACTION_RX.sub("", outside))
     tags = list(ACTION_RX.finditer(outside))
-    if len(tags) != 1 or re.sub(r"</?say>", "", rest, flags=re.I).strip():   # a stray </say> is not prose
+    if len(tags) != 1:
         return found, rest
     m = tags[0]
     name, body = m.group(1).lower(), (m.group(2) or "")
+    self_closing, closed = m.group(2) is None, bool(m.group(3))
+    core = re.sub(r"```(?:json)?", "", body).strip()               # code-fence marks are not prose
+    whole_json = False
+    if core.startswith("{"):
+        try:
+            whole_json = isinstance(json.loads(core), dict)
+        except ValueError:
+            whole_json = False
+    if not (self_closing or closed) and core and not whole_json:
+        return found, rest                                          # an unclosed tag that ran on into a note
+    beside = re.sub(r"</?say>|```(?:json)?", "", rest, flags=re.I).strip()   # a stray </say> or fence is not prose
+    if beside:
+        goodbye = bool(spoken and spoken.strip() and "?" not in spoken)
+        at_end = not re.sub(r"</?say>|```", "", outside[m.end():], flags=re.I).strip()
+        if not (goodbye and closed and whole_json and at_end and name == "end_call"):
+            return found, rest
     inp = {}
     j = re.search(r"\{.*\}", body, re.S)
     if j:
@@ -354,6 +375,13 @@ def take_actions(outside: str) -> tuple[list, str]:
         inp["outcome"] = norm
         inp.setdefault("reason", body.strip()[:160] if not j else "")
         inp = {k: v for k, v in inp.items() if k in END_CALL_KEYS}     # nothing the old schema did not allow
+        if inp.get("temperature") not in ("ULTRA", "HOT", "WARM", "COLD"):
+            inp.pop("temperature", None)
+        r = inp.get("not_qualified_reasons")
+        if not (isinstance(r, list) and all(isinstance(x, str) for x in r)):
+            inp.pop("not_qualified_reasons", None)
+        if "follow_up_when" in inp:
+            inp["follow_up_when"] = str(inp["follow_up_when"])[:120]
         inp["reason"] = str(inp.get("reason") or "")[:300]
     else:
         kind = inp.get("kind")
@@ -560,7 +588,7 @@ class Brain:
         text_actions: list = []
         if not gate.inside:
             raw_out = gate.outside + gate.pend
-            acts, rest = take_actions(raw_out)
+            acts, rest = take_actions(raw_out, result.text)
             if rest != raw_out:                   # tag-shaped text was there: it is gone, acted on or not
                 gate.outside, gate.pend = rest, ""
                 gate.seen = True                  # and nothing written beside it is ever spoken

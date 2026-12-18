@@ -256,7 +256,7 @@ WAIT_SOUND_SHIFT = 0.7
 REPLY_GIVE_UP = float(os.environ.get("VOICE_AGENT_REPLY_GIVE_UP", "7.0"))    # no first word by now: recover, never a longer wait
 # Outside review 2026-12-19: once Sam's words had gone to the voice, the limit above was switched off for good,
 # so a stalled voice connection meant silence for up to 25 s. The voice normally starts 0.2-0.5 s after it gets
-# text: it now has this long, and after that the limit applies again (and the spoken bridges are allowed again).
+# text: it now has this long, and after that the limit applies again (typing continues meanwhile).
 VOICE_START_GRACE = float(os.environ.get("VOICE_AGENT_VOICE_START_GRACE", "2.0"))
 FILLERS_Q = ["Yeah, so…", "Sure, so…"]                                # after the seller asked something
 
@@ -855,6 +855,7 @@ class CallSession:
                 # the seller's sound that stopped Sam's reply came to nothing: answer the turn still waiting
                 self._unanswered_at = 0.0
                 self._ev("reply_resumed")
+                self._wait_anchor = time.monotonic() - WAIT_SOUND_SHIFT   # a fresh wait, not the old turn's
                 self.reply_task = asyncio.create_task(self._reply(None, ""))
                 return
             if (self._ack_only and self.idle_since and now - self.idle_since >= ACK_FOLLOWUP
@@ -866,6 +867,7 @@ class CallSession:
                 self.brain.add_user("[SYSTEM: you only made a listening noise and the seller has stayed quiet for "
                                     "3 seconds: they are waiting for you. Pick it back up now. In a few words reflect "
                                     "what they last said, then ask the next script question.]")
+                self._wait_anchor = 0.0              # Sam starts this one himself: no seller turn to count from
                 self.reply_task = asyncio.create_task(self._reply(None, ""))
                 return
             if (self.idle_since and now - self.idle_since >= SILENCE_NUDGE and silence >= SILENCE_NUDGE
@@ -1009,6 +1011,7 @@ class CallSession:
             return
         self._ev("silence_nudge", n=self.nudges)
         self.brain.add_user(f"[SYSTEM: silence for {int(SILENCE_NUDGE)} seconds ({self.nudges} of 3)]")
+        self._wait_anchor = 0.0                      # Sam starts this one himself: no seller turn to count from
         self.reply_task = asyncio.create_task(self._reply(None, ""))
 
     async def _step_waiting_hello(self, now: float, text: str, silence: float, busy: bool) -> None:
@@ -1199,13 +1202,14 @@ class CallSession:
         # due when a turn was held 2+ s or Sam followed up after a pause ("Okaaay…" before on-time replies,
         # even a false time-out). Anchor: the last sound, but never earlier than this decision minus the
         # normal decision time. A restarted reply reuses it; it is cleared when Sam is heard.
-        self._wait_anchor = max(self.vad_last if self.svad else 0.0, self._turn_decided_at - WAIT_SOUND_SHIFT)
+        anchor = max(self.vad_last if self.svad else 0.0, self._turn_decided_at - WAIT_SOUND_SHIFT)
         await self._commit_turn()
         self._reset_turn()
         nw = _words(text)
         if nw and not cutin and all(NOISE_RX.match(w) for w in nw):
             self._ev("noise_dropped", text=text)     # a hiss or a breath written down as a word
             return
+        self._wait_anchor = anchor                   # only a turn that gets a reply starts the clock
         self.floor_start = 0.0
         self.nudges = 0
         self._unanswered_at = 0.0
@@ -1309,15 +1313,34 @@ class CallSession:
         finally:
             self.idle_since = time.monotonic()
 
+    def _vet_end_call(self, inp: dict) -> dict:
+        """The model proposes; code decides. A pass-off with gaps, open contradictions or no room
+        is recorded as blocked, never as a pass-off."""
+        outcome = dict(inp)
+        if outcome.get("outcome") == "pass_off":
+            miss, contra, block = (self.checklist.missing(), self.checklist.contradictions(),
+                                   self.checklist.blockers())
+            outcome["checklist_missing"] = miss
+            outcome["checklist_contradictions"] = contra
+            outcome["checklist_blockers"] = block
+            if self.free and self.checklist.sale_set() and (miss or block):
+                # Free mode: a sale days away plus a seller who wants the specialist is handed
+                # off with what Sam has. Sam judges "days away"; the gaps are recorded.
+                outcome["urgent_handoff"] = True
+            elif miss or contra or block:
+                outcome["model_outcome"] = "pass_off"
+                outcome["outcome"] = "pass_off_blocked"
+        outcome["answers"] = dict(self.checklist.slots)
+        return outcome
+
     async def _recover(self) -> None:
         self._wait_anchor = 0.0
         self.recoveries += 1
         if self.phase == "ending" and not self.ended.is_set():
             # the goodbye itself failed: hang up as decided, don't stay on the line unable to hear
-            o = dict(getattr(self, "_ending_outcome", None) or {"outcome": "other", "reason": "ended"})
-            if o.get("outcome") == "pass_off":     # the checklist check runs after the goodbye, which failed
-                o.update(outcome="pass_off_blocked", model_outcome="pass_off",
-                         blocked_reason="goodbye failed before the pass-off was checked")
+            o = getattr(self, "_ending_outcome", None) or {"outcome": "other", "reason": "ended"}
+            if o.get("outcome") != "voicemail":
+                o = self._vet_end_call(o)          # the same check as a goodbye that was heard
             self.outcome = self.outcome or o
             await self._shutdown("end_call")
             return
@@ -1441,11 +1464,15 @@ class CallSession:
 
             async def say(k: str, clip: bytes, **extra) -> float | None:
                 nonlocal filler_played, typing_on
+                if first_audio.is_set() or words_on_the_way() or not self.playout:
+                    return None
                 if typing_on:
                     await self.playout.clear()
                     typing_on = False
-                if first_audio.is_set() or self._voice_text_sent or not self.playout:
-                    return None                   # his own words arrived while the line was being cleared
+                    if first_audio.is_set() or words_on_the_way() or not self.playout:
+                        if not first_audio.is_set():
+                            type_on()             # his words arrived while the line was being cleared
+                        return None
                 bed = typing_clip()
                 bed = bed * (len(clip) // len(bed) + 1)
                 self.playout.enqueue(g711.mix_ulaw(clip, bed[:len(clip)]))   # the phrase, with typing under it
@@ -1623,7 +1650,9 @@ class CallSession:
             ending = any(n in ("end_call", "voicemail_detected") for _, n, _ in res.tools)
             if ending:
                 self.phase = "ending"  # the goodbye can't be interrupted or lose its hang-up
-                self._ending_outcome = next((dict(i) for _, n, i in res.tools if n == "end_call"), None)
+                self._ending_outcome = next(
+                    (dict(i) if n == "end_call" else {**i, "outcome": "voicemail"} for _, n, i in res.tools
+                     if n in ("end_call", "voicemail_detected")), None)
             await tts.finish()
             audio_bytes = await asyncio.wait_for(audio_task, 25)
             # wait for playback to drain before deciding what's next
@@ -1671,23 +1700,7 @@ class CallSession:
         outcome = None
         for _, name, inp in res.tools:
             if name == "end_call":
-                outcome = dict(inp)
-                if outcome.get("outcome") == "pass_off":
-                    # The model proposes; code decides. A pass-off with gaps, open
-                    # contradictions or no room is recorded as blocked, never as a pass-off.
-                    miss, contra, block = (self.checklist.missing(), self.checklist.contradictions(),
-                                           self.checklist.blockers())
-                    outcome["checklist_missing"] = miss
-                    outcome["checklist_contradictions"] = contra
-                    outcome["checklist_blockers"] = block
-                    if self.free and self.checklist.sale_set() and (miss or block):
-                        # Free mode: a sale days away plus a seller who wants the specialist is handed
-                        # off with what Sam has. Sam judges "days away"; the gaps are recorded.
-                        outcome["urgent_handoff"] = True
-                    elif miss or contra or block:
-                        outcome["model_outcome"] = "pass_off"
-                        outcome["outcome"] = "pass_off_blocked"
-                outcome["answers"] = dict(self.checklist.slots)
+                outcome = self._vet_end_call(inp)
             elif name == "voicemail_detected":
                 if getattr(self, "_seller_turns", 0) <= VOICEMAIL_MAX_TURNS:
                     outcome = {**inp, "outcome": "voicemail"}
