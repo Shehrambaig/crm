@@ -213,7 +213,7 @@ def build_system(lead: dict) -> list[dict]:
         + ("# FUS Call Script v5.3 (BACKGROUND ONLY on this call, never recite its lines; ▸ lines and tone notes are never spoken)\n" if free else
            "# FUS Call Script v5.3 (your path; ▸ lines and tone notes are never spoken)\n") + f"{script}\n\n"
         + (f"# NEPQ reference (how to ask, not what to say; never quote it)\n{nepq}\n" if nepq else "")
-        + (("\n" + _actions_prompt()) if TEXT_ACTIONS else "")
+        + (("\n" + _actions_prompt()) if TEXT_ACTIONS and BG_TRACKER else "")
     )
     info = " · ".join(f"{label}: {str(lead.get(k) or '').strip() or '(blank)'}" for k, label in LEAD_FIELDS)
     lead_block = ("# Lead info for THIS call (may be blank)\n" + info +
@@ -240,6 +240,14 @@ class SayGate:
         while True:
             tag = self.CLOSE if self.inside else self.OPEN
             i = self.pend.find(tag)
+            if self.inside:
+                k = min((x for x in (self.pend.find("<" + n) for n in ACTION_NAMES) if x >= 0), default=-1)
+                if k >= 0 and (i < 0 or k < i):       # an action tag inside <say>: speech stops here
+                    self.outside += " "
+                    out_, self.pend = self.pend[:k], self.pend[k:]
+                    self.inside = False
+                    out += out_ + " "
+                    continue
             if i >= 0:
                 if self.inside:
                     out += self.pend[:i] + " "
@@ -248,7 +256,9 @@ class SayGate:
                 self.pend = self.pend[i + len(tag):]
                 self.inside, self.seen = not self.inside, True
                 continue
-            keep = next((k for k in range(min(len(tag) - 1, len(self.pend)), 0, -1) if tag.startswith(self.pend[-k:])), 0)
+            tags = (tag,) + (tuple("<" + n for n in ACTION_NAMES) if self.inside else ())
+            keep = next((k for k in range(min(max(map(len, tags)) - 1, len(self.pend)), 0, -1)
+                         if any(t.startswith(self.pend[-k:]) for t in tags)), 0)
             body, self.pend = self.pend[:len(self.pend) - keep], self.pend[len(self.pend) - keep:]
             if self.inside:
                 out += body
@@ -280,7 +290,12 @@ REPLY_TOOLS = [t for t in TOOLS if t["name"] != "record_answers"]
 # reply length limit. So normal replies carry NO tools: Sam writes an action as a short tag after </say>,
 # which is never spoken, and the code reads it. VOICE_AGENT_REPLY_TOOLS=1 puts the tools back.
 TEXT_ACTIONS = os.environ.get("VOICE_AGENT_REPLY_TOOLS", "0").strip().lower() in ("0", "false", "no", "")
-ACTION_RX = re.compile(r"<(end_call|voicemail_detected)>\s*(\{.*?\})?\s*</\1>", re.S)
+# Review 2026-12-19: the first pattern matched only <name>{json}</name>. A missing closing tag, a
+# self-closing tag or plain text inside meant no hang-up, and with no <say> the raw tag was spoken.
+ACTION_NAMES = ("end_call", "voicemail_detected")
+ACTION_RX = re.compile(r"<(end_call|voicemail_detected)\b[^>]*?(?:/>|>(.*?)(?:</\1\s*>|\Z))", re.S)
+ACTION_SCRAP_RX = re.compile(r"</?(?:end_call|voicemail_detected)\b[^>]*>?")
+OUTCOMES = ("pass_off", "not_qualified", "callback", "stop_request", "wrong_person", "other")
 
 
 def _actions_prompt() -> str:
@@ -303,22 +318,39 @@ def _actions_prompt() -> str:
 
 
 def take_actions(outside: str) -> tuple[list, str]:
-    """Pull action tags out of the unspoken part of a reply -> ([(id, name, input)], what is left)."""
+    """Pull action tags out of the unspoken part of a reply -> ([(id, name, input)], what is left).
+    Tolerant of a missing closing tag, a self-closing tag and text around the JSON. What is left
+    never contains a tag, so nothing of it can reach the voice."""
     found = []
+    rest = ACTION_RX.sub("", outside)
     for i, m in enumerate(ACTION_RX.finditer(outside)):
-        try:
-            inp = json.loads(m.group(2)) if m.group(2) else {}
-        except ValueError:
-            inp = {}
-        if not isinstance(inp, dict):
-            inp = {}
-        if m.group(1) == "end_call":
-            inp.setdefault("outcome", "other")
-            inp.setdefault("reason", "")
+        name, body = m.group(1), (m.group(2) or "")
+        inp = {}
+        j = re.search(r"\{.*\}", body, re.S)
+        if j:
+            try:
+                inp = json.loads(j.group(0))
+            except ValueError:
+                inp = {}
+            if not isinstance(inp, dict):
+                inp = {}
+        if name == "end_call":
+            if not body.strip() and rest.strip():
+                continue      # an empty tag mentioned inside a note ("I must not write <end_call></end_call> yet")
+            raw = str(inp.get("outcome") or "other")
+            norm = re.sub(r"[\s-]+", "_", raw.strip().lower())
+            norm = {"passoff": "pass_off", "pass_off_": "pass_off", "stop": "stop_request"}.get(norm, norm)
+            if norm not in OUTCOMES:      # the strict tool used to guarantee this
+                inp["model_outcome"], norm = raw, "other"
+            inp["outcome"] = norm
+            inp.setdefault("reason", body.strip()[:160] if not j else "")
         else:
-            inp.setdefault("kind", "voicemail")
-        found.append((f"txt_{i}", m.group(1), inp))
-    return found, ACTION_RX.sub("", outside)
+            if inp.get("kind") not in ("voicemail", "automated", "call_screening"):
+                inp["kind"] = "voicemail"
+        found.append((f"txt_{i}", name, inp))
+    return found, ACTION_SCRAP_RX.sub("", rest)
+
+
 # A list of (field, value) pairs, not one optional property per field: structured outputs cap
 # the number of optional properties, and there are more script fields than that.
 TRACK_SCHEMA = {

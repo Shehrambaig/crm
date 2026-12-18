@@ -584,7 +584,10 @@ class CallSession:
         if text and text != self.partial:
             # Transcripts trail the audio: a new word means speech PARTIAL_LAG ago. Counting it
             # as speech "now" restarted the silence timer after the seller had already stopped.
-            if not self._revision_only(now):
+            n_words = len(_words(text))
+            grew = n_words > getattr(self, "_turn_max_words", 0)
+            self._turn_max_words = max(getattr(self, "_turn_max_words", 0), n_words)
+            if grew or not self._revision_only(now):
                 self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
             self.text_changed_at = now
         self.partial = text
@@ -720,6 +723,7 @@ class CallSession:
         self.seg_committed = []
         self.partial = ""
         self.p_turn = None
+        self._turn_max_words = 0
         self._mono_armed_at = 0.0
         self._mono_next_check = 0.0
 
@@ -1086,7 +1090,7 @@ class CallSession:
             long_burst = True   # already held on 0.4 s of real voice: one real word settles it
         pre_audio = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio
                          and not self._cutin_hold)
-        starter = len(real) == 1 and (real[0] in STARTERS or text.rstrip().endswith("-"))
+        starter = len(real) == 1 and real[0].strip("-'") in STARTERS
         if len(real) >= 2 or (len(real) >= 1 and (long_burst or (pre_audio and not starter))):
             await self._barge_in(text)
 
@@ -1168,6 +1172,11 @@ class CallSession:
     # --------------------------------------------------------------- the reply
     async def _end_turn(self, text: str, *, cutin: bool = False, floor: float = 0.0) -> None:
         self._turn_decided_at = time.monotonic()
+        # Review 2026-12-19: counting the slow-reply steps straight from the last sound made them already
+        # due when a turn was held 2+ s or Sam followed up after a pause ("Okaaay…" before on-time replies,
+        # even a false time-out). Anchor: the last sound, but never earlier than this decision minus the
+        # normal decision time. A restarted reply reuses it; it is cleared when Sam is heard.
+        self._wait_anchor = max(self.vad_last if self.svad else 0.0, self._turn_decided_at - WAIT_SOUND_SHIFT)
         await self._commit_turn()
         self._reset_turn()
         nw = _words(text)
@@ -1277,7 +1286,13 @@ class CallSession:
             self.idle_since = time.monotonic()
 
     async def _recover(self) -> None:
+        self._wait_anchor = 0.0
         self.recoveries += 1
+        if self.phase == "ending" and not self.ended.is_set():
+            # the goodbye itself failed: hang up as decided, don't stay on the line unable to hear
+            self.outcome = self.outcome or getattr(self, "_ending_outcome", None) or {"outcome": "other", "reason": "ended"}
+            await self._shutdown("end_call")
+            return
         if self.recoveries > 3 or self.ended.is_set():
             self.outcome = self.outcome or {"outcome": "other", "reason": "technical failure"}
             await self._shutdown("error")
@@ -1319,8 +1334,10 @@ class CallSession:
     async def _reply_inner(self, spec: dict | None, note_extra: str, _depth: int) -> None:
         t_turn = time.monotonic()
         t_wait, shift = t_turn, 0.0          # what the slow-reply steps are counted from
-        if WAIT_FROM_SOUND and self.svad and self.vad_last and 0.0 < t_turn - self.vad_last < 8.0:
-            t_wait, shift = self.vad_last, WAIT_SOUND_SHIFT
+        anchor = getattr(self, "_wait_anchor", 0.0)
+        if WAIT_FROM_SOUND and anchor and 0.0 <= t_turn - anchor < REPLY_GIVE_UP:
+            t_wait, shift = anchor, WAIT_SOUND_SHIFT
+        self._reply_timed_out = False
         self.reply_turn += 1
         turn = self.reply_turn
         self.reply_text = ""
@@ -1350,6 +1367,7 @@ class CallSession:
                     if typing_on and self.playout.speaking:
                         await self.playout.clear()   # the keyboard sound stops the moment Sam has words
                     first_audio.set()
+                    self._wait_anchor = 0.0          # Sam is heard: the next wait starts fresh
                     self._reply_has_audio = True
                     self.reply_started = time.monotonic()
                     self._ev("first_audio", ms=round((self.reply_started - t_turn) * 1000))
@@ -1563,9 +1581,13 @@ class CallSession:
                 self._ev("note_unspoken", text=res.unspoken[:300])   # written outside <say>: never voiced
             self._apply_answers(res)
             vm_ok = getattr(self, "_seller_turns", 0) <= VOICEMAIL_MAX_TURNS   # a voicemail shows itself in the first seconds
-            ending = any(n == "end_call" or (n == "voicemail_detected" and vm_ok) for _, n, _ in res.tools)
+            if not vm_ok and any(n == "voicemail_detected" for _, n, _ in res.tools):
+                self._ev("voicemail_ignored", turns=getattr(self, "_seller_turns", 0))
+                res.tools = [t for t in res.tools if t[1] != "voicemail_detected"]
+            ending = any(n in ("end_call", "voicemail_detected") for _, n, _ in res.tools)
             if ending:
                 self.phase = "ending"  # the goodbye can't be interrupted or lose its hang-up
+                self._ending_outcome = next((dict(i) for _, n, i in res.tools if n == "end_call"), None)
             await tts.finish()
             audio_bytes = await asyncio.wait_for(audio_task, 25)
             # wait for playback to drain before deciding what's next

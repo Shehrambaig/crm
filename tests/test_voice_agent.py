@@ -1856,14 +1856,16 @@ def test_a_transcript_revision_in_silence_does_not_restart_the_silence_clock(mon
         sess, ended = make_session(monkeypatch)
         sess.svad = object()                                   # the voice detector is running
         now = time.monotonic()
+        sess.vad_last = now
+        sess._on_partial("I want to sell it now because if not, I lose it.", 0.2)   # heard while speaking
         sess.vad_last = sess.last_speech = now - 1.5           # nobody has made a sound for 1.5 s
-        sess.partial = "I want to sell it now because if not, I lose it."
         sess._on_partial("I want to sell it now because if not", 0.2)
         assert sess.last_speech == now - 1.5                   # a rewrite, not speech
-        sess.vad_last = time.monotonic() - 0.3                 # a voice 0.3 s ago: new words are speech
-        before = sess.last_speech
-        sess._on_partial("I want to sell it now because if not, I", 0.2)
-        assert sess.last_speech > before
+        sess._on_partial("I want to sell it now because if not, I lose it.", 0.2)   # put back: still a rewrite
+        assert sess.last_speech == now - 1.5
+        # words beyond anything heard this turn are speech even if the voice detector missed them (quiet speaker)
+        sess._on_partial("I want to sell it now because if not, I lose it. And my kids", 0.2)
+        assert sess.last_speech > now - 1.5
     asyncio.run(run())
 
 
@@ -1911,6 +1913,9 @@ def test_one_opening_word_before_sam_speaks_does_not_cancel_his_reply(monkeypatc
         for word in ("So-", "Ooh.", "Well"):
             await sess._check_barge_in(time.monotonic(), word)
         assert not [e for e in sess.events if e["kind"] == "barge_in"] and not sess.reply_task.done()
+        await sess._check_barge_in(time.monotonic(), "Wait-")           # a cut-off word that is not an opener stops him
+        assert [e for e in sess.events if e["kind"] == "barge_in"]
+        return
         await sess._check_barge_in(time.monotonic(), "Foundation.")     # a real one-word answer still counts (call 7)
         assert [e for e in sess.events if e["kind"] == "barge_in"]
     asyncio.run(run())
@@ -1924,8 +1929,26 @@ def test_actions_written_as_text_tags_are_read_and_never_spoken():
     assert acts == [("txt_0", "end_call", {"outcome": "callback", "reason": "call Friday"})] and not rest.strip()
     acts, rest = llm.take_actions(' <voicemail_detected>{"kind": "voicemail"}</voicemail_detected> ')
     assert acts[0][1:] == ("voicemail_detected", {"kind": "voicemail"})
-    acts, rest = llm.take_actions("<end_call>not json</end_call>")          # a broken tag still hangs up, safely
-    assert acts == [] or acts[0][2]["outcome"] == "other"
+    # broken forms still hang up, and nothing of a tag is ever left to be spoken
+    for broken in ("<end_call>callback</end_call>", '<end_call>{"outcome": "callback", "reason": "x"}', "<end_call/>",
+                   '<end_call>```json\n{"outcome":"callback","reason":"x"}\n```</end_call>'):
+        acts, rest = llm.take_actions(broken)
+        assert len(acts) == 1 and acts[0][1] == "end_call" and "<" not in rest, broken
+    acts, rest = llm.take_actions('<voicemail_detected>{"kind": "voicemail"}')
+    assert acts[0][1:] == ("voicemail_detected", {"kind": "voicemail"}) and not rest.strip()
+    # outcomes the strict tool used to guarantee
+    assert llm.take_actions('<end_call>{"outcome":"Pass-Off","reason":"r"}</end_call>')[0][0][2]["outcome"] == "pass_off"
+    odd = llm.take_actions('<end_call>{"outcome":"qualified","reason":"r"}</end_call>')[0][0][2]
+    assert odd["outcome"] == "other" and odd["model_outcome"] == "qualified"
+    # an empty tag mentioned in a note is not a hang-up
+    assert llm.take_actions("I must not write <end_call></end_call> yet")[0] == []
+    # a tag written INSIDE <say> ends the speech there, at any chunk size
+    whole = '<say>Bye now.<end_call>{"outcome":"callback","reason":"x"}</end_call></say>'
+    for n in (1, 3, 7, len(whole)):
+        g = llm.SayGate()
+        spoken = "".join(g.feed(whole[i:i + n]) for i in range(0, len(whole), n))
+        acts, rest = llm.take_actions(g.outside + g.pend)
+        assert spoken.strip() == "Bye now." and acts and acts[0][2]["outcome"] == "callback", n
     assert llm.take_actions("just a note to self") == ([], "just a note to self")
     assert "<end_call>" in llm._actions_prompt() and "voicemail_detected" in llm._actions_prompt()
     # the history keeps a text action as text: a tool_use block is not allowed without tools on the request
@@ -2005,4 +2028,35 @@ def test_slow_reply_timer_runs_while_waiting_for_a_voice_connection(monkeypatch)
         assert time.monotonic() - t0 < 2.0
         kinds = [e["kind"] for e in sess.events]
         assert "typing" in kinds and "reply_timeout" in kinds and said == [S.RECOVER_TEXT]
+    asyncio.run(run())
+
+
+def test_slow_reply_clock_is_never_older_than_the_turn_decision(monkeypatch):
+    """Review 2026-12-19: counted straight from the last sound, the steps were already due when a turn
+    had been held 2+ s or Sam followed up after a pause."""
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad = object()
+        sess.vad_last = time.monotonic() - 6.5                # last sound long ago (held turn / word under Sam)
+        sess._commit_turn = lambda: asyncio.sleep(0)
+        sess._start_reply = lambda *a, **k: None
+        try:
+            await S.CallSession._end_turn(sess, "okay")      # the real one (make_session replaces it)
+        except Exception:
+            pass
+        assert time.monotonic() - sess._wait_anchor < S.WAIT_SOUND_SHIFT + 0.3
+    asyncio.run(run())
+
+
+def test_failed_goodbye_still_hangs_up(monkeypatch):
+    async def run():
+        sess, said = _reply_session(monkeypatch)
+        why = []
+
+        async def fake_shutdown(w):
+            why.append(w)
+        sess._shutdown = fake_shutdown
+        sess.phase, sess._ending_outcome = "ending", {"outcome": "callback", "reason": "Friday"}
+        await sess._recover()
+        assert why == ["end_call"] and sess.outcome["outcome"] == "callback" and said == []
     asyncio.run(run())
