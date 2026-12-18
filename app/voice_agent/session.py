@@ -53,6 +53,11 @@ log = logging.getLogger("voice_agent.session")
 SPEC_START_SILENCE = float(os.environ.get("VOICE_AGENT_SPEC_SILENCE", "0.20"))  # start a speculative draft after this much silence (same moment Smart Turn starts)...
 SPEC_START_P = float(os.environ.get("VOICE_AGENT_SPEC_MIN_P", "0"))  # ...whatever the probability (raise to draft less)
 PARTIAL_LAG = 0.60             # a changed partial proves speech this long ago, not "now"
+# Call 23: the transcriber kept REVISING words already spoken ("…if not, I lose it." -> "…if not" -> back
+# again) while the line was silent. Each revision counted as speech 0.6 s ago, so the "more coming" hold
+# kept restarting and the turn ended 2.6 s after the seller stopped. When the voice detector has heard
+# nothing for PARTIAL_LAG + this long, a changed transcript is a revision, not speech. 0 = old behaviour.
+REVISION_QUIET = float(os.environ.get("VOICE_AGENT_REVISION_QUIET", "0.5"))
 # Turn eagerness, like the hosted agent's setting (it runs on "normal"):
 #   eager = jump in sooner, patient = give the seller more room.
 EAGERNESS = os.environ.get("VOICE_AGENT_TURN_EAGERNESS", "normal").strip().lower()
@@ -199,10 +204,16 @@ CHARS_PER_SEC = 15.0           # speech rate used to estimate what the seller he
 
 CONT_WORDS = {"and", "so", "but", "because", "um", "uh", "like", "or", "which", "that", "cause", "then",
               "i", "the", "a", "an", "my", "for", "of", "also", "plus"}
+# Call 20: "So, there's that." was held 2.2 s as unfinished because it ends on "that". These words also END
+# sentences; with a full stop after three or more words, the sentence is over.
+SOFT_CONT = {"that", "then", "so", "like", "which", "also"}
+# A lone one of these before Sam has made a sound ("So-", "Ooh.") is a start or a reaction, not a new turn:
+# on call 20 each threw away a reply that was nearly ready. If the seller does go on, the next word settles it.
+STARTERS = CONT_WORDS | {"well", "ooh", "aw", "aww", "whoa", "now", "see", "look", "they", "we", "he", "she"}
 BACKCHANNEL = {
     "yeah", "yep", "yes", "yup", "ya", "mm", "mhm", "mmhmm", "mm-hmm", "uh-huh", "uhhuh", "okay", "ok",
     "right", "sure", "gotcha", "got", "it", "i", "see", "true", "alright", "cool", "hmm", "huh",
-    "oh", "ah", "wow", "nice", "exactly", "totally", "correct", "uh", "um",
+    "oh", "ah", "ooh", "aw", "aww", "whoa", "wow", "nice", "exactly", "totally", "correct", "uh", "um",
 }
 VOICEMAIL_RX = re.compile(
     r"(leave (a|your) (message|name)|after the (tone|beep)|not available|can'?t (take|come to) "
@@ -236,12 +247,26 @@ def _asked_yes_no(sam_text: str) -> bool:
 FILLERS = ["Okaaay…", "Alright, let me note that…", "Mm, one sec…"]   # after a statement
 HOLD_NOTE_TEXT = "Let me just get this down…"                            # second bridge, if the reply is still not here
 HOLD_NOTE_AFTER = float(os.environ.get("VOICE_AGENT_HOLD_NOTE_AFTER", "4.3"))
+# The waits above were counted from the moment the turn was DECIDED, and started again with every restarted
+# reply. On call 23 that left 5.3 s of dead air with no typing: three short waits, none long enough. Count
+# them from the seller's last sound instead (it does not move when a reply is restarted). Deciding the turn
+# takes about 0.7 s, so the spoken steps and the limit move out by that much; typing does not. 0 = off.
+WAIT_FROM_SOUND = os.environ.get("VOICE_AGENT_WAIT_FROM_SOUND", "1").strip().lower() not in ("0", "false", "no")
+WAIT_SOUND_SHIFT = 0.7
 REPLY_GIVE_UP = float(os.environ.get("VOICE_AGENT_REPLY_GIVE_UP", "7.0"))    # no first word by now: recover, never a longer wait
 FILLERS_Q = ["Yeah, so…", "Sure, so…"]                                # after the seller asked something
 
 
 def _words(t: str) -> list[str]:
     return re.findall(r"[a-z0-9'\-]+", t.lower())
+
+
+def _open_ended(text: str) -> bool:
+    """The words stop on something that normally continues ("…and", "…because", "…the")."""
+    ws = _words(text)
+    if not ws or ws[-1] not in CONT_WORDS:
+        return False
+    return not (ws[-1] in SOFT_CONT and len(ws) >= 3 and text.rstrip().endswith((".", "?", "!")))
 
 
 def _is_backchannel(t: str) -> bool:
@@ -542,6 +567,12 @@ class CallSession:
             self._expect_commits = 0
         return self._expect_commits > 0
 
+    def _revision_only(self, now: float) -> bool:
+        """The transcript changed but the voice detector has heard nobody for a while: a rewrite of
+        words already spoken, not new speech."""
+        return bool(REVISION_QUIET > 0 and self.svad and self.vad_last
+                    and now - self.vad_last > PARTIAL_LAG + REVISION_QUIET)
+
     def _on_partial(self, text: str, p: float | None) -> None:
         if self._echo_pending():
             return  # still the turn we just ended
@@ -549,7 +580,8 @@ class CallSession:
         if text and text != self.partial:
             # Transcripts trail the audio: a new word means speech PARTIAL_LAG ago. Counting it
             # as speech "now" restarted the silence timer after the seller had already stopped.
-            self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
+            if not self._revision_only(now):
+                self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
             self.text_changed_at = now
         self.partial = text
         self.p_turn = p
@@ -604,12 +636,21 @@ class CallSession:
         fw, sw = final.split(), sent.split()
         # (the last word must match too: "$12,000." -> "twelve thousand dollars." is a re-spelling, not new speech)
         if len(fw) >= len(sw) + 2 and len(sw) >= 2 and [_norm(w) for w in fw[1:len(sw)]] == [_norm(w) for w in sw[1:]]:
-            extra, final = " ".join(fw[len(sw):]), " ".join(fw[:len(sw)])
-            self.seg_committed.append(extra)
-            now = time.monotonic()
-            self.text_changed_at = now
-            self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
-            self._ev("carried_over", text=extra)
+            extra = " ".join(fw[len(sw):])
+            decided = getattr(self, "_turn_decided_at", 0.0)
+            if self.svad and decided and self.vad_last <= decided + 0.1:
+                # Call 23: "I lose it." was said BEFORE the turn ended and only written down late. Nobody has
+                # made a sound since: it is the end of the same sentence, not the seller speaking again.
+                # (It was taken as an interruption, the reply was cancelled and a second turn was waited for.)
+                self._ev("late_words_merged", text=extra)
+            else:
+                final = " ".join(fw[:len(sw)])
+                self.seg_committed.append(extra)
+                now = time.monotonic()
+                self.text_changed_at = now
+                if not self._revision_only(now):
+                    self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
+                self._ev("carried_over", text=extra)
         self._ev("turn_text_corrected", was=sent, now=final)
         fixed = (self._sent_turn[: len(self._sent_turn) - len(sent)] + final).strip()
         for m in reversed(self.brain.messages):
@@ -821,7 +862,7 @@ class CallSession:
         # (Applied to every spelled word it added ~2 s to each name correction on call 4.)
         spelling = ("email" in self.last_sam_text.lower() and "@" not in text
                     and not re.search(r"\bat\b", text, re.I) and bool(SPELLING_RX.search(text)))
-        trailing = last in CONT_WORDS or text.rstrip().endswith((",", "-", "…")) or spelling
+        trailing = _open_ended(text) or text.rstrip().endswith((",", "-", "…")) or spelling
         pre_fits = bool(self.pre_draft) and is_plain_yes(text)   # the first reply is already written
         if silence >= SPEC_START_SILENCE and p >= SPEC_START_P and not trailing and not self.spec and not pre_fits:
             self._start_spec(text)
@@ -863,7 +904,7 @@ class CallSession:
         st = self._smart_turn(now)
         if st is None and self.smart_turn and quiet < FLUSH_ST_WAIT:
             return  # the sound judge answers in ~0.15 s: let it have a say
-        open_ = bool(ws) and ((ws[-1] in CONT_WORDS) or text.rstrip().endswith((",", "-", "…"))
+        open_ = bool(ws) and (_open_ended(text) or text.rstrip().endswith((",", "-", "…"))
                               or all(w.strip("-.…,") in FILLER_ONLY for w in ws))
         if (open_ or (st is not None and st <= ST_OPEN)) and quiet < FLUSH_OPEN_AT:
             return
@@ -1041,7 +1082,8 @@ class CallSession:
             long_burst = True   # already held on 0.4 s of real voice: one real word settles it
         pre_audio = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio
                          and not self._cutin_hold)
-        if len(real) >= 2 or (len(real) >= 1 and (long_burst or pre_audio)):
+        starter = len(real) == 1 and (real[0] in STARTERS or text.rstrip().endswith("-"))
+        if len(real) >= 2 or (len(real) >= 1 and (long_burst or (pre_audio and not starter))):
             await self._barge_in(text)
 
     async def _barge_in(self, text: str) -> None:
@@ -1121,6 +1163,7 @@ class CallSession:
 
     # --------------------------------------------------------------- the reply
     async def _end_turn(self, text: str, *, cutin: bool = False, floor: float = 0.0) -> None:
+        self._turn_decided_at = time.monotonic()
         await self._commit_turn()
         self._reset_turn()
         nw = _words(text)
@@ -1271,6 +1314,9 @@ class CallSession:
 
     async def _reply_inner(self, spec: dict | None, note_extra: str, _depth: int) -> None:
         t_turn = time.monotonic()
+        t_wait, shift = t_turn, 0.0          # what the slow-reply steps are counted from
+        if WAIT_FROM_SOUND and self.svad and self.vad_last and 0.0 < t_turn - self.vad_last < 8.0:
+            t_wait, shift = self.vad_last, WAIT_SOUND_SHIFT
         self.reply_turn += 1
         turn = self.reply_turn
         self.reply_text = ""
@@ -1327,7 +1373,7 @@ class CallSession:
             nonlocal filler_played, typing_on
 
             async def until(at: float) -> bool:      # True when Sam's audio arrived before `at`
-                left = at - (time.monotonic() - t_turn)
+                left = at - (time.monotonic() - t_wait)
                 if left <= 0:
                     return first_audio.is_set()
                 try:
@@ -1352,7 +1398,7 @@ class CallSession:
                 self.playout.enqueue(g711.mix_ulaw(clip, bed[:len(clip)]))   # the phrase, with typing under it
                 filler_played = True
                 self._ev("filler", clip=k, **extra)
-                return (time.monotonic() - t_turn) + len(clip) / 8000
+                return (time.monotonic() - t_wait) + len(clip) / 8000
 
             asked = getattr(self, "_last_seller_text", "").rstrip().endswith("?")
             tone = getattr(self, "_tone", None)
@@ -1361,11 +1407,12 @@ class CallSession:
             if TYPING_AFTER > 0:
                 steps.append((TYPING_AFTER, "typing"))
             if FILLER_AFTER > 0:
-                steps.append((FILLER_AFTER, "bridge"))
-                steps.append((max(HOLD_NOTE_AFTER, FILLER_AFTER + 1.5), "note"))
+                steps.append((FILLER_AFTER + shift, "bridge"))
+                steps.append((max(HOLD_NOTE_AFTER, FILLER_AFTER + 1.5) + shift, "note"))
             busy_until = 0.0                          # a phrase is still being said until then
+            give_up = REPLY_GIVE_UP + shift if REPLY_GIVE_UP > 0 else 0.0
             for at, what in steps:
-                if at >= REPLY_GIVE_UP > 0:
+                if at >= give_up > 0:
                     break
                 if await until(max(at, busy_until)):
                     return
@@ -1376,7 +1423,9 @@ class CallSession:
                     if typing_on:
                         self._ev("typing")
                     continue
-                can_say = not easing and (typing_on or not self.playout.speaking)
+                # (call 20: "Okaaay…" started 63 ms before Sam's reply was ready, and the reply then waited behind it)
+                can_say = (not easing and (typing_on or not self.playout.speaking)
+                           and not getattr(self, "_voice_text_sent", False))
                 if what == "bridge":
                     clips = sorted(k for k in self.pre if k.startswith("fillerq" if asked else "filler") and (asked or not k.startswith("fillerq")))
                     echo = getattr(self, "_echo_clip", None)
@@ -1395,18 +1444,18 @@ class CallSession:
                     else:
                         type_on()
             # keep the keyboard going, one stretch at a time, up to the limit
-            while REPLY_GIVE_UP > 0:
-                now = time.monotonic() - t_turn
-                if now >= REPLY_GIVE_UP:
+            while give_up > 0:
+                now = time.monotonic() - t_wait
+                if now >= give_up:
                     break
-                if await until(min(REPLY_GIVE_UP, max(busy_until, now + 0.2))):
+                if await until(min(give_up, max(busy_until, now + 0.2))):
                     return
-                if (time.monotonic() - t_turn) >= busy_until:
+                if (time.monotonic() - t_wait) >= busy_until:
                     type_on()
-                    busy_until = (time.monotonic() - t_turn) + 2.3
-            if REPLY_GIVE_UP > 0 and not first_audio.is_set() and not getattr(self, "_voice_text_sent", False):
+                    busy_until = (time.monotonic() - t_wait) + 2.3
+            if give_up > 0 and not first_audio.is_set() and not getattr(self, "_voice_text_sent", False):
                 self._reply_timed_out = True
-                self._ev("reply_timeout", secs=round(time.monotonic() - t_turn, 1))
+                self._ev("reply_timeout", secs=round(time.monotonic() - t_wait, 1))
                 main_task.cancel()
 
         audio_task = asyncio.create_task(pump_audio())

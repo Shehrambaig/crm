@@ -1261,6 +1261,9 @@ def test_words_before_sam_makes_a_sound_stay_in_the_turn(monkeypatch):
         sess._was_busy = True
         sess.partial = "That"
         await sess._check_barge_in(time.monotonic(), "That")
+        assert not [e for e in sess.events if e["kind"] == "barge_in"]   # one opening word alone settles nothing (call 20: "So-")
+        sess.partial = "That's why"
+        await sess._check_barge_in(time.monotonic(), "That's why")       # they did go on: now it is their turn
         ev = [e for e in sess.events if e["kind"] == "barge_in"][0]
         assert ev["pre_audio"] is True and sess._was_busy is False and sess._unanswered_at
         sess.partial, sess.p_turn = "That's why.", 0.95
@@ -1830,3 +1833,115 @@ def test_voicemail_flag_is_ignored_once_a_person_is_talking(monkeypatch):
     assert ended == [] and "voicemail_ignored" in kinds
     ended, kinds = asyncio.run(run(1))
     assert ended == ["voicemail"]
+
+
+# ----------------------------------------------------------------------------------------------
+# Turn-logic fixes after calls 20 and 23 (reviewed by two outside models, 2026-12-19)
+# ----------------------------------------------------------------------------------------------
+
+def test_a_sentence_ending_on_that_is_finished():
+    from app.voice_agent.session import _open_ended
+    assert _open_ended("I want to sell it now because")
+    assert _open_ended("and then the")
+    assert _open_ended("So.")                                  # too short to call finished
+    assert not _open_ended("So, there's that.")                # call 20: held 2.2 s as "unfinished"
+    assert not _open_ended("We did the floors and the roof.")
+    assert _open_ended("I was going to but.")                  # "but." is still a sentence in progress
+
+
+def test_a_transcript_revision_in_silence_does_not_restart_the_silence_clock(monkeypatch):
+    """Call 23: the transcriber rewrote words already spoken while the line was silent; each rewrite
+    counted as speech and the turn ended 2.6 s late."""
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad = object()                                   # the voice detector is running
+        now = time.monotonic()
+        sess.vad_last = sess.last_speech = now - 1.5           # nobody has made a sound for 1.5 s
+        sess.partial = "I want to sell it now because if not, I lose it."
+        sess._on_partial("I want to sell it now because if not", 0.2)
+        assert sess.last_speech == now - 1.5                   # a rewrite, not speech
+        sess.vad_last = time.monotonic() - 0.3                 # a voice 0.3 s ago: new words are speech
+        before = sess.last_speech
+        sess._on_partial("I want to sell it now because if not, I", 0.2)
+        assert sess.last_speech > before
+    asyncio.run(run())
+
+
+def test_late_words_with_no_new_sound_join_the_same_turn(monkeypatch):
+    """Call 23: "I lose it." was said before the turn ended and written down late. It was treated as
+    the seller speaking again, which cancelled the reply and cost a second wait."""
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.svad = object()
+        sent = "I want to sell it now because if not"
+        sess.brain.messages.append({"role": "user", "content": sent})
+        sess._sent_partial = sess._sent_turn = sent
+        sess.vad_last = time.monotonic() - 2.0
+        sess._turn_decided_at = time.monotonic() - 0.2         # no sound since the turn was decided
+        sess._fix_last_turn("I want to sell it now because if not, I lose it.")
+        kinds = [e["kind"] for e in sess.events]
+        assert "late_words_merged" in kinds and "carried_over" not in kinds
+        assert sess.seg_committed == []                        # not a new turn
+        assert sess.brain.messages[-1]["content"].endswith("I lose it.")
+        # ...but if the seller HAS made a sound since, they are speaking again (the "newborn" case)
+        sess2, _ = make_session(monkeypatch)
+        sess2.svad = object()
+        sess2.brain.messages.append({"role": "user", "content": sent})
+        sess2._sent_partial = sess2._sent_turn = sent
+        sess2._turn_decided_at = time.monotonic() - 1.0
+        sess2.vad_last = time.monotonic() - 0.1
+        sess2._fix_last_turn("I want to sell it now because if not, I lose it.")
+        assert "carried_over" in [e["kind"] for e in sess2.events] and sess2.seg_committed == ["I lose it."]
+    asyncio.run(run())
+
+
+def test_one_opening_word_before_sam_speaks_does_not_cancel_his_reply(monkeypatch):
+    """Call 20: "So-" (and later "Ooh.") threw away a reply that was nearly ready."""
+    async def run():
+        sess, ended = make_session(monkeypatch)
+        sess.playout = FakePlayout()
+        sess.playout.speaking = False
+
+        async def never():
+            await asyncio.sleep(30)
+
+        sess.reply_task = asyncio.create_task(never())
+        sess._reply_has_audio = False
+        sess.reply_started = time.monotonic() - 1.0
+        for word in ("So-", "Ooh.", "Well"):
+            await sess._check_barge_in(time.monotonic(), word)
+        assert not [e for e in sess.events if e["kind"] == "barge_in"] and not sess.reply_task.done()
+        await sess._check_barge_in(time.monotonic(), "Foundation.")     # a real one-word answer still counts (call 7)
+        assert [e for e in sess.events if e["kind"] == "barge_in"]
+    asyncio.run(run())
+
+
+def test_actions_written_as_text_tags_are_read_and_never_spoken():
+    """Timing test 2026-12-19: tools attached to a reply cost 0.7 s of first-word time. Sam writes the
+    action as a tag after </say> instead."""
+    from app.voice_agent import llm
+    acts, rest = llm.take_actions('<end_call>{"outcome": "callback", "reason": "call Friday"}</end_call>')
+    assert acts == [("txt_0", "end_call", {"outcome": "callback", "reason": "call Friday"})] and not rest.strip()
+    acts, rest = llm.take_actions(' <voicemail_detected>{"kind": "voicemail"}</voicemail_detected> ')
+    assert acts[0][1:] == ("voicemail_detected", {"kind": "voicemail"})
+    acts, rest = llm.take_actions("<end_call>not json</end_call>")          # a broken tag still hangs up, safely
+    assert acts == [] or acts[0][2]["outcome"] == "other"
+    assert llm.take_actions("just a note to self") == ([], "just a note to self")
+    assert "<end_call>" in llm._actions_prompt() and "voicemail_detected" in llm._actions_prompt()
+    # the history keeps a text action as text: a tool_use block is not allowed without tools on the request
+    b = llm.Brain.__new__(llm.Brain)
+    b.messages = []
+    b.add_assistant("Talk soon, bye.", [("txt_0", "end_call", {"outcome": "callback", "reason": "x"})])
+    assert len(b.messages) == 1 and b.messages[0]["content"][0]["type"] == "text"
+    assert b.messages[0]["content"][0]["text"].startswith("<say>Talk soon, bye.</say><end_call>")
+
+
+def test_normal_replies_carry_no_tools(monkeypatch):
+    from app.voice_agent import llm
+    b = llm.Brain.__new__(llm.Brain)
+    b.model, b.system = llm.MODEL, []
+    monkeypatch.setattr(llm, "TEXT_ACTIONS", True)
+    monkeypatch.setattr(llm, "BG_TRACKER", True)
+    assert "tools" not in b._params([{"role": "user", "content": "hi"}], 600)
+    monkeypatch.setattr(llm, "TEXT_ACTIONS", False)
+    assert [t["name"] for t in b._params([{"role": "user", "content": "hi"}], 600)["tools"]] == ["end_call", "voicemail_detected"]

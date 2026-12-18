@@ -213,6 +213,7 @@ def build_system(lead: dict) -> list[dict]:
         + ("# FUS Call Script v5.3 (BACKGROUND ONLY on this call, never recite its lines; ▸ lines and tone notes are never spoken)\n" if free else
            "# FUS Call Script v5.3 (your path; ▸ lines and tone notes are never spoken)\n") + f"{script}\n\n"
         + (f"# NEPQ reference (how to ask, not what to say; never quote it)\n{nepq}\n" if nepq else "")
+        + (("\n" + _actions_prompt()) if TEXT_ACTIONS else "")
     )
     info = " · ".join(f"{label}: {str(lead.get(k) or '').strip() or '(blank)'}" for k, label in LEAD_FIELDS)
     lead_block = ("# Lead info for THIS call (may be blank)\n" + info +
@@ -273,6 +274,51 @@ class SayGate:
 # call 18) and made the reply after each save 0.3-0.5 s slower to start. 0 = old behaviour.
 BG_TRACKER = os.environ.get("VOICE_AGENT_BG_TRACKER", "1") != "0"
 REPLY_TOOLS = [t for t in TOOLS if t["name"] != "record_answers"]
+# Timing test on the live server, 2026-12-19 (same request, one thing changed, 6-8 runs each): with the two
+# actions attached Claude's first word took 1.12-1.28 s; with one, 0.61-0.86 s; with none, 0.40-0.47 s.
+# Strict or not made no difference, nor did prompt size (4k / 16k / 38k), effort, the fallback option or the
+# reply length limit. So normal replies carry NO tools: Sam writes an action as a short tag after </say>,
+# which is never spoken, and the code reads it. VOICE_AGENT_REPLY_TOOLS=1 puts the tools back.
+TEXT_ACTIONS = os.environ.get("VOICE_AGENT_REPLY_TOOLS", "0").strip().lower() in ("0", "false", "no", "")
+ACTION_RX = re.compile(r"<(end_call|voicemail_detected)>\s*(\{.*?\})?\s*</\1>", re.S)
+
+
+def _actions_prompt() -> str:
+    end = next(t for t in REPLY_TOOLS if t["name"] == "end_call")
+    vm = next(t for t in REPLY_TOOLS if t["name"] == "voicemail_detected")
+    props = end["input_schema"]["properties"]
+    fields = "; ".join(
+        f'"{k}"' + (f' (one of {", ".join(v["enum"])})' if "enum" in v else "")
+        + (f': {v["description"]}' if v.get("description") else "") for k, v in props.items())
+    return (
+        "# Actions (how to \"call\" `end_call` and `voicemail_detected`)\n"
+        "You have no tools on this call. Wherever these rules say to call `end_call` or `voicemail_detected`, "
+        "write the action as a tag AFTER </say>, on the same reply. It is never spoken and the seller never sees it.\n"
+        f"- `end_call`: {end['description']} Write: <say>your goodbye line</say><end_call>{{\"outcome\": \"callback\", "
+        f"\"reason\": \"asked to be called Friday\"}}</end_call>. JSON fields: {fields}. \"outcome\" and \"reason\" are required.\n"
+        f"- `voicemail_detected`: {vm['description']} Write only: <voicemail_detected>{{\"kind\": \"voicemail\"}}</voicemail_detected> "
+        "(kind is one of voicemail, automated, call_screening) with no <say> at all.\n"
+        "Never write either tag on an ordinary reply, and never inside <say>.\n"
+    )
+
+
+def take_actions(outside: str) -> tuple[list, str]:
+    """Pull action tags out of the unspoken part of a reply -> ([(id, name, input)], what is left)."""
+    found = []
+    for i, m in enumerate(ACTION_RX.finditer(outside)):
+        try:
+            inp = json.loads(m.group(2)) if m.group(2) else {}
+        except ValueError:
+            inp = {}
+        if not isinstance(inp, dict):
+            inp = {}
+        if m.group(1) == "end_call":
+            inp.setdefault("outcome", "other")
+            inp.setdefault("reason", "")
+        else:
+            inp.setdefault("kind", "voicemail")
+        found.append((f"txt_{i}", m.group(1), inp))
+    return found, ACTION_RX.sub("", outside)
 # A list of (field, value) pairs, not one optional property per field: structured outputs cap
 # the number of optional properties, and there are more script fields than that.
 TRACK_SCHEMA = {
@@ -352,7 +398,7 @@ class Brain:
         self.messages: list[dict] = []
 
     def _params(self, messages: list[dict], max_tokens: int) -> dict:
-        return dict(
+        p = dict(
             model=self.model,
             max_tokens=max_tokens,
             system=self.system,
@@ -363,8 +409,13 @@ class Brain:
             betas=[FALLBACK_BETA],
             fallbacks="default",
         )
+        if not p["tools"]:
+            del p["tools"]
+        return p
 
     def reply_tools(self) -> list:
+        if TEXT_ACTIONS and BG_TRACKER:
+            return []          # actions are written as text tags: see TEXT_ACTIONS
         return REPLY_TOOLS if BG_TRACKER else TOOLS
 
     async def keep_warm(self) -> None:
@@ -403,6 +454,14 @@ class Brain:
         content: list[dict] = []
         if text.strip():
             content.append({"type": "text", "text": f"<say>{text.strip()}</say>"})  # the format Sam must keep using
+        written = [t for t in tools or [] if str(t[0]).startswith("txt_")]
+        tools = [t for t in tools or [] if not str(t[0]).startswith("txt_")]
+        if written:      # no tool_use block without tools on the request: keep the tag as the text it was
+            tags = "".join(f"<{name}>{json.dumps(inp)}</{name}>" for _, name, inp in written)
+            if content:
+                content[0]["text"] += tags
+            else:
+                content.append({"type": "text", "text": tags})
         for tid, name, inp in tools or []:
             content.append({"type": "tool_use", "id": tid, "name": name, "input": inp})
         if not content:
@@ -454,6 +513,13 @@ class Brain:
                         result.say_done = True
                         yield ""          # wake the caller: the spoken part is complete
             final = await stream.get_final_message()
+        text_actions: list = []
+        if not gate.inside:
+            text_actions, rest = take_actions(gate.outside + gate.pend)
+            if text_actions:
+                gate.outside, gate.pend = rest, ""
+                if not rest.strip():
+                    gate.seen = True      # an action alone is a complete reply: nothing is owed to the voice
         tail = gate.finish()
         if tail:
             result.text += tail
@@ -473,6 +539,7 @@ class Brain:
             if getattr(b, "type", "") == "tool_use":
                 inp = b.input if isinstance(b.input, dict) else {}
                 result.tools.append((b.id, b.name, inp))
+        result.tools.extend(text_actions)
 
 
 # -----------------------------------------------------------------------------
