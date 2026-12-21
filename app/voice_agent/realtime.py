@@ -24,7 +24,7 @@ import uuid
 import httpx
 import websockets
 
-from . import g711
+from . import g711, live
 from .checklist import Checklist
 from .llm import TOOLS, build_system
 from .playout import Playout
@@ -82,6 +82,7 @@ class RealtimeCallSession:
         self.checklist = Checklist(lead.vars, core_only=self.free)
         self.events: list[dict] = []
         self.t_start = time.monotonic()
+        self.started_wall = time.time()
         self.ended = asyncio.Event()
         self.outcome: dict | None = None
         self.playout: Playout | None = None
@@ -110,7 +111,9 @@ class RealtimeCallSession:
 
     # ------------------------------------------------------------------ helpers
     def _ev(self, kind: str, **kw) -> None:
-        self.events.append({"t": round(time.monotonic() - self.t_start, 3), "kind": kind, **kw})
+        entry = {"t": round(time.monotonic() - self.t_start, 3), "kind": kind, **kw}
+        self.events.append(entry)
+        live.event(self.id, entry)
 
     async def _send(self, obj: dict) -> None:
         if self._ws is None:
@@ -166,6 +169,7 @@ class RealtimeCallSession:
             await self._shutdown("realtime_connect_failed")
             return
         self.playout = Playout(send_json)
+        self.playout.tap = lambda side, frame, voice=None: live.tap(self.id, side, frame, voice)
         self.playout.start(stream_sid)
         self._last_activity = time.monotonic()
         self._ev("connected", call_sid=call_sid)

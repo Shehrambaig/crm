@@ -53,9 +53,69 @@ def tag_sentences(text: str, tag: str) -> str:
     return lead + " ".join(out) + (" " if text.endswith((" ", "\n")) else "")
 
 
+# --- Descriptive style (picked by ear on 2026-12-22, see docs/ai-voice-research/voice-audition-elevenlabs/
+# round-3/WINNING-RECIPE.md). A tag is a local nudge: strongest on the next few words, then the voice
+# drifts back to normal, and a question pulls it bright. So the reply where the mood lands opens with a
+# short descriptive phrase and gets a second, "still ..." phrase in front of its question (or of any
+# sentence that starts 12+ words after the last tag). The whole reply stays in the mood; the replies after
+# the seller answers step back down.
+PHRASES = {"sad": ("speaking gently and sadly", "still gentle and soft"),
+           "grave": ("speaking calmly and seriously", "still calm and steady"),
+           "happy": ("sounding glad and upbeat", "still warm and bright")}
+PHRASE_STEPS = {"sad": [("speaking gently", "still gentle"), ("calm", None)],
+                "grave": [("calm", None)], "happy": [("warm", None)]}
+HOLD_AFTER_WORDS = 12
+_TAG_ANY_RX = re.compile(r"\[[^\]\n]{1,40}\]")
+
+
+def _wc(text: str) -> int:
+    return len(_TAG_ANY_RX.sub(" ", text).split())
+
+
+class ReplyTone:
+    """One reply's tone plan: `open` in front of the reply, `hold` in front of its question."""
+
+    def __init__(self, open_: str | None, hold: str | None) -> None:
+        self.open, self.hold = open_, hold
+        self.since = 0            # words voiced since the last tag
+        self.at_start = True      # the next text begins a sentence
+
+    def voice(self, chunk: str, first: bool) -> str:
+        lead = chunk[: len(chunk) - len(chunk.lstrip())]
+        out = []
+        for i, p in enumerate(x.strip() for x in SENT_RX.split(chunk)):
+            if not p:
+                continue
+            t, rest = split_lead_tag(p)
+            starts = self.at_start or i > 0
+            if first and i == 0 and self.open:
+                p, self.since = f"[{self.open}] {p}", 0
+            elif t and t not in KEEP_INLINE:
+                self.since = 0                                  # Sam tagged this sentence himself
+            elif self.hold and starts and ("?" in p or self.since >= HOLD_AFTER_WORDS):
+                p = f"[{t}] [{self.hold}] {rest}" if t else f"[{self.hold}] {p}"
+                self.since = 0
+            self.since += _wc(p)
+            self.at_start = p.rstrip().endswith((".", "?", "!", "…"))
+            out.append(p)
+        return lead + " ".join(out) + (" " if chunk.endswith((" ", "\n")) else "")
+
+
 class ToneLadder:
     def __init__(self) -> None:
         self.steps: list[tuple[str, bool]] = []     # eased replies still to come
+
+    def plan(self, tag: str | None) -> tuple[str | None, str | None]:
+        """Descriptive style. `tag` is what Sam chose for this reply. Returns (opening tag, hold tag)."""
+        t = (tag or "").strip().lower() or None
+        fam = "sad" if t in SAD else "grave" if t in GRAVE else "happy" if t in HAPPY else None
+        if fam:
+            self.steps = list(PHRASE_STEPS[fam])
+            return PHRASES[fam]
+        if not self.steps or t in PLAIN:
+            self.steps = []
+            return t, None
+        return self.steps.pop(0)
 
     def next(self, tag: str | None) -> tuple[str | None, bool]:
         """`tag` is what Sam chose for this reply (None = none).

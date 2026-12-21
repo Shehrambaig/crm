@@ -270,6 +270,7 @@ class Playout:
         self.record = record
         self.rec_out = bytearray()  # mu-law, Sam side incl. ambience, aligned to the clock
         self.rec_in = bytearray()   # mu-law, caller side, placed by Twilio timestamp
+        self.tap = None             # callback(side, frame, voice=None): the /agents live view
 
     # -- state ---------------------------------------------------------------
     @property
@@ -349,6 +350,8 @@ class Playout:
 
     def add_inbound(self, payload_b64: str, ts_ms: int | None) -> bytes:
         data = base64.b64decode(payload_b64)
+        if self.tap:
+            self.tap("seller", data)
         if self.record:
             pos = int((ts_ms or 0) * 8) if ts_ms is not None else len(self.rec_in)
             if pos < 0 or pos > MAX_REC_BYTES:   # a bogus timestamp must not allocate gigabytes
@@ -378,12 +381,14 @@ class Playout:
                         if len(v) < fb:
                             v += bytes([g711.MULAW_SILENCE]) * (fb - len(v))
                         frame = g711.mix_ulaw(v, self.bed[self.bed_pos])
+                        is_voice = True
                         self.last_voice_frame_at = self.t0 + (self.frames_sent + 1) * 0.02
                         # shift mark offsets
                         fire = [label for off, label in self.marks if off - fb <= 0]
                         self.marks = [(off - fb, label) for off, label in self.marks if off - fb > 0]
                     else:
                         frame = self.bed[self.bed_pos]
+                        is_voice = False
                         if self.voice:      # paused or held mid-line: the marks belong to audio not played yet
                             fire = []
                         else:
@@ -398,6 +403,8 @@ class Playout:
                                               "mark": {"name": label}})
                     if self.record:
                         self.rec_out += frame
+                    if self.tap:
+                        self.tap("sam", frame, voice=is_voice)
                     self.frames_sent += 1
                 nxt = self.t0 + (self.frames_sent - LEAD_FRAMES + 1) * 0.02
                 await asyncio.sleep(max(0.0, nxt - time.monotonic()))
@@ -421,6 +428,11 @@ class Playout:
                 await self._task
             except BaseException:  # noqa: BLE001
                 pass
+
+    def rec_pos(self) -> float:
+        """Where audio enqueued now will start in the recording, in seconds (holds and pauses
+        can push it a little later; the call review snaps it to the voice onset)."""
+        return round((len(self.rec_out) + len(self.voice)) / 8000, 3)
 
     def write_recording(self, path: str) -> str | None:
         """Stereo 8 kHz WAV: left = seller, right = Sam (+ambience)."""

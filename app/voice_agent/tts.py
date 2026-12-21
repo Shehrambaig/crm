@@ -28,7 +28,8 @@ log = logging.getLogger("voice_agent.tts")
 
 VOICE_NICK = "xKhbyU7E3bC6T89Kn26c"
 # Voices that can be picked per call by name ("voice": "patrick"). A raw ElevenLabs voice id works too.
-VOICES = {"nick": VOICE_NICK, "patrick": "nrpkgNCrVFdOm3K0SqBQ"}   # patrick = "Boston Patrick" (Boston accent, middle aged)
+VOICES = {"nick": VOICE_NICK, "patrick": "nrpkgNCrVFdOm3K0SqBQ", "will": "bIHbv24MWmeRgasZH58o",
+          "danny": "W93ubvztnBbrUnasPBDG", "eric": "cjVigY5qzO86Huf0OWal"}   # patrick = "Boston Patrick" (Boston accent, middle aged)
 
 
 def pick_voice(name: str | None) -> str:
@@ -122,9 +123,11 @@ class TTSReply:
 class TTSPool:
     """Keeps one authenticated socket ready. take() returns it and opens the next."""
 
-    def __init__(self, voice: str = VOICE_NICK, stability: float | None = float(os.environ.get("VOICE_AGENT_STABILITY", "0.5"))):
+    def __init__(self, voice: str = VOICE_NICK, stability: float | None = float(os.environ.get("VOICE_AGENT_STABILITY", "0.5")),
+                 similarity: float = 0.8):
         self.voice = voice
         self.stability = stability
+        self.similarity = similarity   # v4 only; the dialogue socket's other voice setting
         self._next: asyncio.Task | None = None
         self._ka: dict[int, asyncio.Task] = {}
         self.format = _fmt()
@@ -135,7 +138,7 @@ class TTSPool:
         init = {"voices": [self.voice], "xi_api_key": os.environ["ELEVENLABS_API_KEY"]}
         if self.stability is not None:
             # same as the hosted Sam: stability 0.4, similarity 0.8 (speed 1 is the default)
-            init["voice_settings"] = {"stability": self.stability, "similarity": 0.8}
+            init["voice_settings"] = {"stability": self.stability, "similarity": self.similarity}
         await ws.send(json.dumps(init))
         self._ka[id(ws)] = asyncio.create_task(self._keepalive(ws))
         return ws

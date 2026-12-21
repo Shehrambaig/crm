@@ -5,6 +5,7 @@ WS   /api/voice-agent/media           Twilio <Connect><Stream> media socket
 POST /api/voice-agent/status          Twilio call status callback (signature-checked)
 GET  /api/voice-agent/calls[/{id}]    admin: transcript, turn timings, outcome
 GET  /api/voice-agent/calls/{id}/recording   admin: stereo WAV (left seller, right Sam)
++ the /agents page endpoints (live view, voice tuning): see agents_api.py
 
 Nothing here is wired to real sellers: the allowlist is the only way in, and the hosted
 ElevenAgents Sam is untouched (side-by-side rollout).
@@ -29,7 +30,7 @@ from app import twilio_telephony as tw
 from app.config import get_settings
 from app.phone_admin import require_admin
 
-from . import postcall
+from . import live, postcall
 from .realtime import RealtimeCallSession, is_realtime
 from .session import MAX_CALL_SECS, CallSession, Lead
 
@@ -137,6 +138,8 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
         raise HTTPException(503, "VOICE_AGENT_FROM / TWILIO_FROM not set")
     await _ensure_table()
     vars_ = body.model_dump(exclude={"to"})
+    from .agents_api import apply_saved   # the voice saved on the /agents page (a voice named here wins)
+    vars_ = await apply_saved(vars_)
     sess = (RealtimeCallSession if is_realtime(vars_) else CallSession)(Lead(to=to, vars=vars_))
     sess.created_by = user.get("email")
     SESSIONS[sess.id] = sess
@@ -322,6 +325,7 @@ async def _finalize(sess: CallSession) -> None:
         log.exception("persist failed for %s", sess.id)
     postcall.start(sess.id, rec, metrics["duration_s"])   # transcribe + extract answers, in the background
     SESSIONS.pop(sess.id, None)
+    live.ended(sess.id)
 
 
 @router.get("/api/voice-agent/calls")
@@ -351,3 +355,6 @@ async def get_recording(cid: str, user: dict = Depends(require_admin)):
     if not cid.isalnum() or not p.exists():
         raise HTTPException(404)
     return FileResponse(p, media_type="audio/wav")
+
+
+from . import agents_api  # noqa: E402,F401 - registers the /agents page endpoints on this router

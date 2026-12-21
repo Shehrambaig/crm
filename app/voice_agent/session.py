@@ -33,10 +33,10 @@ from dataclasses import dataclass, field
 
 from collections import deque
 
-from . import ears, g711, judge
+from . import ears, g711, judge, live
 from .checklist import Checklist
 from .llm import ACTION_SCRAP_RX, BG_TRACKER, Brain, TurnResult, expressive_mode, free_mode, judge_monologue, track_answers
-from .tone import ToneLadder, split_lead_tag, tag_sentences
+from .tone import ReplyTone, ToneLadder, split_lead_tag, tag_sentences
 from .ringback import RingDetector
 from .playout import SilenceCap, typing_clip
 from .playout import AudioConverter, Playout
@@ -93,6 +93,8 @@ SHORT_STREAK = 4               # this many bare yeah/no answers in a row -> Sam 
 # plays, for a plain "Yeah.", and used if the seller's answer is a plain yes. 0 = off.
 MIN_FIRST_SEND = int(os.environ.get("VOICE_AGENT_MIN_FIRST_SEND", "60"))   # characters; ElevenLabs: a shorter first piece is voiced alone, then a long pause
 SILENCE_CAP_MS = int(os.environ.get("VOICE_AGENT_SILENCE_CAP_MS", "260"))   # longest silence left inside a reply; 0 = off
+# "descriptive" (default): phrase tags + a hold tag before the question. "classic": one palette tag per reply.
+TONE_STYLE = os.environ.get("VOICE_AGENT_TONE_STYLE", "descriptive")
 TAG_EVERY_SENTENCE = os.environ.get("VOICE_AGENT_TAG_EVERY_SENTENCE", "0") == "1"   # ElevenLabs 2026-12-18: a tag per sentence can add breaths
 VOICEMAIL_MAX_TURNS = int(os.environ.get("VOICEMAIL_MAX_TURNS", "3"))   # after this many seller turns, "voicemail" is never believed
 ONE_QUESTION_CUT = os.environ.get("VOICE_AGENT_ONE_QUESTION_CUT", "0") == "1"   # off: Sam re-asked every question that was cut (call 19)
@@ -291,6 +293,15 @@ def _is_backchannel(t: str) -> bool:
     return 0 < len(w) <= 3 and all(x in BACKCHANNEL for x in w)
 
 
+def _num_var(vars_: dict, key: str, default: float) -> float:
+    """A 0..1 voice setting from the call's vars (saved /agents settings or the test-call body), else the default."""
+    try:
+        v = float(vars_.get(key))
+    except (TypeError, ValueError):
+        return default
+    return v if 0.0 <= v <= 1.0 else default
+
+
 @dataclass
 class Lead:
     to: str
@@ -313,8 +324,12 @@ class CallSession:
         self._short_streak = 0
         self._short_cooldown = 0
         self.tts = (BlandPool() if use_bland(lead.vars) else
-                    TTSPool(voice=pick_voice(lead.vars.get("voice")), stability=float(os.environ.get("VOICE_AGENT_TONE_STABILITY", "0.65"))) if self.expressive
-                    else TTSPool(voice=pick_voice(lead.vars.get("voice"))))   # Sam's voice: ElevenLabs (default) or Bland
+                    TTSPool(voice=pick_voice(lead.vars.get("voice")),
+                            stability=_num_var(lead.vars, "tone_stability", float(os.environ.get("VOICE_AGENT_TONE_STABILITY", "0.42"))),
+                            similarity=_num_var(lead.vars, "similarity", 0.75)) if self.expressive
+                    else TTSPool(voice=pick_voice(lead.vars.get("voice")),
+                                 stability=_num_var(lead.vars, "stability", float(os.environ.get("VOICE_AGENT_STABILITY", "0.45"))),
+                                 similarity=_num_var(lead.vars, "similarity", 0.75)))   # Sam's voice: ElevenLabs (default) or Bland
         self.conv_fmt = self.tts.format
         self.playout: Playout | None = None
         self.stt: ScribeStream | None = None
@@ -323,6 +338,7 @@ class CallSession:
         self.outcome: dict = {}
         self.events: list[dict] = []  # transcript + timings, persisted at the end
         self.t_start = time.monotonic()
+        self.started_wall = time.time()
         # pre-rendered audio (mu-law)
         self.pre: dict[str, bytes] = {}
         self._prep_task: asyncio.Task | None = None
@@ -395,8 +411,17 @@ class CallSession:
         self.opener_text = ""
 
     # ------------------------------------------------------------------ logging
+    def _rec_at(self) -> float | None:
+        """Recording position for a line about to be queued (for the /agents playback). Never raises."""
+        try:
+            return self.playout.rec_pos() if self.playout else None
+        except Exception:  # noqa: BLE001
+            return None
+
     def _ev(self, kind: str, **kw) -> None:
-        self.events.append({"t": round(time.monotonic() - self.t_start, 3), "kind": kind, **kw})
+        entry = {"t": round(time.monotonic() - self.t_start, 3), "kind": kind, **kw}
+        self.events.append(entry)
+        live.event(self.id, {**entry, "phase": getattr(self, "phase", "")})
 
     def _shadow(self, about: str, questions: dict, seller_text: str) -> None:
         """Second opinion from the OpenAI Decisions API, logged only: it never changes what Sam does."""
@@ -462,6 +487,7 @@ class CallSession:
         self.playout = Playout(send_json)
         self.playout.on_stall = lambda ms, speaking: self._ev("clock_late", ms=ms, speaking=speaking)
         self.playout.on_gap = lambda ms: self._ev("voice_gap", ms=ms)
+        self.playout.tap = lambda side, frame, voice=None: live.tap(self.id, side, frame, voice)
         self.playout.start(stream_sid)
         self.stt = self._new_stt()
         await self.stt.connect()
@@ -605,6 +631,7 @@ class CallSession:
             if grew or not self._revision_only(now):
                 self.last_speech = max(self.last_speech, now - PARTIAL_LAG)
             self.text_changed_at = now
+            live.partial(self.id, text)
         self.partial = text
         self.p_turn = p
 
@@ -720,6 +747,16 @@ class CallSession:
         on = getattr(self, "expressive", None)
         if not (expressive_mode() if on is None else on):
             return TAG_RX.sub("", chunk)
+        if TONE_STYLE == "descriptive":
+            if first:
+                chosen, chunk = split_lead_tag(chunk)
+                if not hasattr(self, "_tone"):
+                    self._tone = ToneLadder()
+                self._rt = ReplyTone(*self._tone.plan(chosen))
+                if self._rt.open != chosen:
+                    self._ev("tone_eased", chosen=chosen, voiced=self._rt.open, hold=self._rt.hold)
+            rt = getattr(self, "_rt", None)
+            return rt.voice(chunk, first) if rt else chunk
         if first:
             chosen, chunk = split_lead_tag(chunk)
             if not hasattr(self, "_tone"):
@@ -1068,8 +1105,9 @@ class CallSession:
         audio = self.pre.get(key)
         if audio and self.playout:
             self.reply_turn += 1
+            rec_at = self._rec_at()
             self.playout.enqueue(audio, mark=f"fx{self.reply_turn}")
-            self._ev("sam", text=self._fixed_text(key), fixed=key)
+            self._ev("sam", text=self._fixed_text(key), fixed=key, rec_at=rec_at)
             return
         # not rendered in time: speak it live
         await self._speak_text(self._fixed_text(key))
@@ -1442,7 +1480,8 @@ class CallSession:
                     self._wait_anchor = 0.0          # Sam is heard: the next wait starts fresh
                     self._reply_has_audio = True
                     self.reply_started = time.monotonic()
-                    self._ev("first_audio", ms=round((self.reply_started - t_turn) * 1000))
+                    self._ev("first_audio", ms=round((self.reply_started - t_turn) * 1000),
+                             rec_at=self._rec_at())
                 label = f"r{turn}:{n}"
                 self.reply_marks.append((label, total))  # mu-law bytes of this reply up to this mark
                 self.playout.enqueue(ul, mark=label, stream=True)
@@ -1747,10 +1786,13 @@ class CallSession:
         conv = AudioConverter(self.conv_fmt)
         await tts.feed(text, flush=True)
         await tts.finish()
+        rec_at = None
         async for raw in tts.audio():
             if self.playout:
+                if rec_at is None:
+                    rec_at = self._rec_at()
                 self.playout.enqueue(conv.convert(raw))
-        self._ev("sam", text=text, live=True)
+        self._ev("sam", text=text, live=True, rec_at=rec_at)
 
     # --------------------------------------------------------------- shutdown
     async def _shutdown(self, why: str) -> None:

@@ -1569,6 +1569,7 @@ def test_tone_ladder_eases_bad_and_good_news_back_to_normal():
 def test_voice_out_applies_the_ladder_only_in_expressive_mode(monkeypatch):
     import app.voice_agent.session as _sess
     monkeypatch.setattr(_sess, "TAG_EVERY_SENTENCE", True)   # the per-sentence mode is off by default since 2026-12-18
+    monkeypatch.setattr(_sess, "TONE_STYLE", "classic")
     from app.voice_agent.session import CallSession
     s = CallSession.__new__(CallSession); s._ev = lambda *a, **k: None
     monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "0")
@@ -1716,7 +1717,34 @@ def test_reply_tools_have_no_answer_saving():
     assert "record_answers" not in txt
 
 
+def test_descriptive_tone_holds_through_the_question_then_steps_down(monkeypatch):
+    from app.voice_agent.session import CallSession
+    s = CallSession.__new__(CallSession); s._ev = lambda *a, **k: None
+    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "1")
+    # the winning recipe: phrase tag at the start, a "still ..." tag in front of the question
+    assert s._voice_out("[empathetic] I'm sorry you're dealing with that, Linda...", first=True) == "[speaking gently and sadly] I'm sorry you're dealing with that, Linda..."
+    assert s._voice_out(" I know that's a lot of stress to carry...", first=False) == " I know that's a lot of stress to carry..."
+    assert s._voice_out(" So the sale is set for the twelfth of February, is that right?", first=False) == " [still gentle and soft] So the sale is set for the twelfth of February, is that right?"
+    # after the seller answers: a step softer, question still held; then calm; then normal
+    assert s._voice_out("Okay, the twelfth. And is it just you on the title?", first=True) == "[speaking gently] Okay, the twelfth. [still gentle] And is it just you on the title?"
+    assert s._voice_out("[casual] Got it. And how long have you owned it?", first=True) == "[calm] Got it. And how long have you owned it?"
+    assert s._voice_out("[casual] Okay. And the roof?", first=True) == "[casual] Okay. And the roof?"
+    # good news holds the same way; a long mood reply with no question is re-tagged after 12 words
+    assert s._voice_out("[cheerful] Oh, that's great news! So how many bedrooms does it have?", first=True) == "[sounding glad and upbeat] Oh, that's great news! [still warm and bright] So how many bedrooms does it have?"
+    s2 = CallSession.__new__(CallSession); s2._ev = lambda *a, **k: None
+    out = s2._voice_out("[concerned] I'm so sorry to hear that, that sounds like a really hard year for you. Take whatever time you need.", first=True)
+    assert out == "[speaking gently and sadly] I'm so sorry to hear that, that sounds like a really hard year for you. [still gentle and soft] Take whatever time you need."
+    # pushback ends it at once; plain calls never carry tags
+    s3 = CallSession.__new__(CallSession); s3._ev = lambda *a, **k: None
+    s3._voice_out("[concerned] Oh no.", first=True)
+    assert s3._voice_out("[matter-of-fact] It's so the specialist has the full picture. What's owed?", first=True) == "[matter-of-fact] It's so the specialist has the full picture. What's owed?"
+    monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "0")
+    assert s3._voice_out("[concerned] Oh no.", first=True) == "Oh no."
+
+
 def test_tone_tag_once_per_reply_by_default(monkeypatch):
+    import app.voice_agent.session as _sess
+    monkeypatch.setattr(_sess, "TONE_STYLE", "classic")
     from app.voice_agent.session import CallSession
     s = CallSession.__new__(CallSession); s._ev = lambda *a, **k: None
     monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "1")
