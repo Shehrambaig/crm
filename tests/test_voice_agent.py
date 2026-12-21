@@ -1832,8 +1832,10 @@ def test_slow_reply_is_bridged_then_given_up_on(monkeypatch):
 
 
 def test_voice_can_be_picked_per_call():
-    from app.voice_agent.tts import pick_voice, VOICE_NICK, VOICES
-    assert pick_voice("") == VOICE_NICK and pick_voice(None) == VOICE_NICK and pick_voice("bland") == VOICE_NICK
+    from app.voice_agent.tts import pick_voice, VOICE_NICK, VOICES, DEFAULT_VOICE
+    assert DEFAULT_VOICE == VOICES["will"]            # the default since 2026-12-22
+    assert pick_voice("") == DEFAULT_VOICE and pick_voice(None) == DEFAULT_VOICE and pick_voice("bland") == DEFAULT_VOICE
+    assert pick_voice("nick") == VOICE_NICK
     assert pick_voice("Patrick") == VOICES["patrick"] != VOICE_NICK
     assert pick_voice("abcdefghij0123456789") == "abcdefghij0123456789"
 

@@ -32,11 +32,15 @@ VOICES = {"nick": VOICE_NICK, "patrick": "nrpkgNCrVFdOm3K0SqBQ", "will": "bIHbv2
           "danny": "W93ubvztnBbrUnasPBDG", "eric": "cjVigY5qzO86Huf0OWal"}   # patrick = "Boston Patrick" (Boston accent, middle aged)
 
 
+# Sam's voice when a call names none. Will since 2026-12-22 (the user's pick); VOICE_AGENT_VOICE=nick puts Nick back.
+DEFAULT_VOICE = VOICES.get(os.environ.get("VOICE_AGENT_VOICE", "will").strip().lower(), VOICES["will"])
+
+
 def pick_voice(name: str | None) -> str:
     n = (name or "").strip()
     if n.lower() in VOICES:
         return VOICES[n.lower()]
-    return n if (len(n) == 20 and n.isalnum()) else VOICE_NICK
+    return n if (len(n) == 20 and n.isalnum()) else DEFAULT_VOICE
 # v4 Turbo is the real-time model on the raw API and takes audio tags ([warm], [serious]…).
 # The hosted expressive Sam's "eleven_v3_conversational" is an Agents-platform model.
 MODEL = os.environ.get("VOICE_AGENT_TTS_MODEL", "eleven_v4_turbo")
@@ -123,7 +127,7 @@ class TTSReply:
 class TTSPool:
     """Keeps one authenticated socket ready. take() returns it and opens the next."""
 
-    def __init__(self, voice: str = VOICE_NICK, stability: float | None = float(os.environ.get("VOICE_AGENT_STABILITY", "0.5")),
+    def __init__(self, voice: str = DEFAULT_VOICE, stability: float | None = float(os.environ.get("VOICE_AGENT_STABILITY", "0.5")),
                  similarity: float = 0.8):
         self.voice = voice
         self.stability = stability
