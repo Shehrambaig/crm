@@ -59,10 +59,10 @@ def tag_sentences(text: str, tag: str) -> str:
 # short descriptive phrase and gets a second, "still ..." phrase in front of its question (or of any
 # sentence that starts 12+ words after the last tag). The whole reply stays in the mood; the replies after
 # the seller answers step back down.
-PHRASES = {"sad": ("speaking gently and sadly", "still gentle and soft"),
+PHRASES = {"sad": ("speaking gently", "still gentle"),          # "gently and sadly" was flagged by ear (tone-flag-set clip 07)
            "grave": ("speaking calmly and seriously", "still calm and steady"),
            "happy": ("sounding glad and upbeat", "still warm and bright")}
-PHRASE_STEPS = {"sad": [("speaking gently", "still gentle"), ("calm", None)],
+PHRASE_STEPS = {"sad": [("speaking gently", None), ("calm", None)],
                 "grave": [("calm", None)], "happy": [("warm", None)]}
 HOLD_AFTER_WORDS = 12
 _TAG_ANY_RX = re.compile(r"\[[^\]\n]{1,40}\]")
@@ -110,14 +110,14 @@ JAKE_TONES = {
     "casual": (None, None),
     "neutral": (None, None),
     "warm": ("warm and friendly", None),
-    "curious": ("curious, a little slower", None),
+    "curious": (None, None),            # call 29: "a little slower" on a short question came out halting
     "direct": ("matter-of-fact", None),
-    "calm": ("calm and unhurried", "still calm and steady"),
-    "concerned": ("speaking slowly and softly, with concern", "still soft and slow"),
-    "empathetic": ("speaking gently and softly", "still gentle and soft"),
-    "serious": ("speaking lower and slower, seriously", "still calm and steady"),
+    "calm": ("calm", "still calm"),
+    "concerned": (None, None),          # call 29: slow and soft on a plain question ("what date is the sale?") sounded creepy
+    "empathetic": ("speaking gently", "still gentle"),   # only for a reply to bad news the seller just shared
+    "serious": ("seriously", "still calm"),
 }
-JAKE_HEAVY = {"concerned", "empathetic", "serious"}
+JAKE_HEAVY = {"empathetic", "serious"}   # no pace or loudness words anywhere: they change how a short line is spoken
 JAKE_EASE = ("speaking gently", None)
 
 

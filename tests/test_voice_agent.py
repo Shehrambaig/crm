@@ -1724,18 +1724,18 @@ def test_descriptive_tone_holds_through_the_question_then_steps_down(monkeypatch
     s = CallSession.__new__(CallSession); s._ev = lambda *a, **k: None
     monkeypatch.setenv("VOICE_AGENT_EXPRESSIVE", "1")
     # the winning recipe: phrase tag at the start, a "still ..." tag in front of the question
-    assert s._voice_out("[empathetic] I'm sorry you're dealing with that, Linda...", first=True) == "[speaking gently and sadly] I'm sorry you're dealing with that, Linda..."
+    assert s._voice_out("[empathetic] I'm sorry you're dealing with that, Linda...", first=True) == "[speaking gently] I'm sorry you're dealing with that, Linda..."
     assert s._voice_out(" I know that's a lot of stress to carry...", first=False) == " I know that's a lot of stress to carry..."
-    assert s._voice_out(" So the sale is set for the twelfth of February, is that right?", first=False) == " [still gentle and soft] So the sale is set for the twelfth of February, is that right?"
-    # after the seller answers: a step softer, question still held; then calm; then normal
-    assert s._voice_out("Okay, the twelfth. And is it just you on the title?", first=True) == "[speaking gently] Okay, the twelfth. [still gentle] And is it just you on the title?"
+    assert s._voice_out(" So the sale is set for the twelfth of February, is that right?", first=False) == " [still gentle] So the sale is set for the twelfth of February, is that right?"
+    # after the seller answers: gentle at the start only (a step lighter); then calm; then normal
+    assert s._voice_out("Okay, the twelfth. And is it just you on the title?", first=True) == "[speaking gently] Okay, the twelfth. And is it just you on the title?"
     assert s._voice_out("[casual] Got it. And how long have you owned it?", first=True) == "[calm] Got it. And how long have you owned it?"
     assert s._voice_out("[casual] Okay. And the roof?", first=True) == "[casual] Okay. And the roof?"
     # good news holds the same way; a long mood reply with no question is re-tagged after 12 words
     assert s._voice_out("[cheerful] Oh, that's great news! So how many bedrooms does it have?", first=True) == "[sounding glad and upbeat] Oh, that's great news! [still warm and bright] So how many bedrooms does it have?"
     s2 = CallSession.__new__(CallSession); s2._ev = lambda *a, **k: None
     out = s2._voice_out("[concerned] I'm so sorry to hear that, that sounds like a really hard year for you. Take whatever time you need.", first=True)
-    assert out == "[speaking gently and sadly] I'm so sorry to hear that, that sounds like a really hard year for you. [still gentle and soft] Take whatever time you need."
+    assert out == "[speaking gently] I'm so sorry to hear that, that sounds like a really hard year for you. [still gentle] Take whatever time you need."
     # pushback ends it at once; plain calls never carry tags
     s3 = CallSession.__new__(CallSession); s3._ev = lambda *a, **k: None
     s3._voice_out("[concerned] Oh no.", first=True)
@@ -2344,14 +2344,14 @@ def test_jake_tones_map_to_voice_phrases_and_ease_back():
     from app.voice_agent.tone import ReplyTone, ToneLadder
     t = ToneLadder(jake=True)
     assert t.plan("casual") == (None, None) and t.plan("neutral") == (None, None)
-    assert t.plan("curious") == ("curious, a little slower", None)
+    assert t.plan("curious") == (None, None) and t.plan("concerned") == (None, None)   # plain voice on questions (call 29)
     assert t.plan("cheerful") == (None, None)                            # not one of the nine: never voiced
     open_, hold = t.plan("empathetic")
     out = ReplyTone(open_, hold).voice("Okay… I'm sorry you're dealing with that. And has the lender sent anything about a sale date?", True)
-    assert out.startswith("[speaking gently and softly] Okay…") and "[still gentle and soft] And has the lender" in out
+    assert out.startswith("[speaking gently] Okay…") and "[still gentle] And has the lender" in out
     assert t.plan("neutral") == ("speaking gently", None)                # the reply after it is eased, not snapped
     assert t.plan("neutral") == (None, None)                             # then the plain voice
-    t.plan("concerned")
+    t.plan("serious")
     assert t.plan("direct") == ("matter-of-fact", None)                  # pushback is answered straight
     assert t.plan("warm") == ("warm and friendly", None)
 
@@ -2375,7 +2375,7 @@ def test_jake_session_uses_his_script_settings(monkeypatch):
     async def run():
         s = CallSession(Lead(to="+15555550100", vars=dict(JAKE_LEAD, transfer_to="+15555550101", transfer_from="+15555550102")))
         assert s.jake and s.expressive and s.rant_check_secs == 90 and s.checklist.transfer_ready
-        assert s._voice_out("[concerned] Okay… so that's twelve days from now.", True).startswith("[speaking slowly and softly, with concern] Okay…")
+        assert s._voice_out("[concerned] Okay… so that's twelve days from now.", True).startswith("Okay…")   # no slow, soft voice
         sam = CallSession(Lead(to="+15555550100", vars={"seller_first_name": "Linda"}))
         assert not sam.jake and sam.rant_check_secs != 90 and not sam.transfer_to
     asyncio.run(run())
@@ -2474,3 +2474,62 @@ def test_jake_circles_back_to_open_questions_before_the_ending():
     assert "CIRCLE BACK" not in c.note() and "5. Bridge Into The Ending" in c.note()
     c.mark_said(JAKE_SAID[-1])
     assert c.ending() == "B"
+
+
+def _finished_draft(deltas):
+    """A draft whose model stream has already ended when the reply starts using it."""
+    q = asyncio.Queue()
+    res = S.TurnResult()
+    for d in deltas:
+        res.text += d
+        q.put_nowait(d)
+        if d == "":
+            res.say_done = True
+    res.say_done = True                     # </say> was seen long before the queue is read
+    q.put_nowait(None)
+    return {"key": "x", "task": None, "q": q, "res": res, "note": ""}
+
+
+def test_finished_draft_is_voiced_as_one_piece(monkeypatch):
+    """Call 29 (Jake): a short reply was drafted and finished before the seller's turn ended. Reading it
+    back, 'the spoken part is complete' was already true on the first words, so the first words were
+    sent and flushed alone and the rest followed as a second utterance: "any | body else"."""
+    async def run():
+        for deltas in (["[neutral] Got it", ". Okay. And about how many months", " behind is it?", ""],
+                       ["[neutral] Got it. Okay. And about how many months", " behind is it?", ""],
+                       ["[curious] Okay… and who's on title? Just you, or any", "body else?", ""],
+                       ["[curious] Got it. And is the property occupied or", " vacant right now?", ""]):
+            sess, _ = make_session(monkeypatch)
+            sess.tts, sess.playout = _FakePool(), _StubPlayout()
+            sess.brain.add_assistant = lambda *a, **k: None
+            await sess._reply(_finished_draft(deltas), "")
+            said = sess.tts.all[-1].said
+            assert len(said) == 1, said
+            assert said[0].rstrip().endswith(("behind is it?", "anybody else?", "vacant right now?"))
+
+    asyncio.run(run())
+
+
+def test_live_stream_still_speaks_as_soon_as_say_closes(monkeypatch):
+    """The fix must not delay a live reply: once </say> arrives the text goes out, tool text or not."""
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        sess.tts, sess.playout = _FakePool(), _StubPlayout()
+        sess.brain.add_assistant = lambda *a, **k: None
+        fed_at = []
+
+        async def stream_reply(pending, note, res):
+            for d in ("Got it. ", "And is it vacant?"):
+                res.text += d
+                yield d
+            res.say_done = True
+            yield ""
+            fed_at.append(list(sess.tts.all[-1].said))      # what the voice had when </say> was signalled
+            await asyncio.sleep(0)
+
+        sess.brain.stream_reply = stream_reply
+        await sess._reply(None, "")
+        assert fed_at and "".join(fed_at[0]).strip().endswith("vacant?")
+        assert len(sess.tts.all[-1].said) == 1
+
+    asyncio.run(run())

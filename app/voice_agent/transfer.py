@@ -49,10 +49,12 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
                         on_event=lambda *a, **k: None, before_move=None, poll: float = 1.0) -> bool:
     """True once the seller and the specialist are in the conference. False = nobody answered;
     the seller's call was not touched."""
+    browser = to.startswith("client:")       # the team's Chrome extension: no voicemail to detect
     try:
-        call = await tw._rest("POST", "/Calls.json", {
-            "To": to, "From": from_, "Twiml": conference_twiml(room),
-            "MachineDetection": "Enable", "Timeout": RING_SECS})
+        params = {"To": to, "From": from_, "Twiml": conference_twiml(room), "Timeout": RING_SECS}
+        if not browser:
+            params["MachineDetection"] = "Enable"
+        call = await tw._rest("POST", "/Calls.json", params)
     except Exception as e:  # noqa: BLE001
         on_event("transfer_dial_failed", error=str(e)[:160])
         return False
@@ -74,7 +76,7 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
             if by.startswith("machine") or by == "fax":
                 on_event("transfer_voicemail", answered_by=by)
                 break
-            if by in ("human", "unknown") or time.monotonic() - answered_at > 6:
+            if browser or by in ("human", "unknown") or time.monotonic() - answered_at > 6:
                 ok = True
                 break
     if not ok:

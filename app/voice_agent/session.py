@@ -473,7 +473,7 @@ class CallSession:
         if self.jake:
             lines["screening"] = fixed["screening"]
             if self.transfer_to:      # ending A: Jake's introduction, played to both when the specialist joins
-                lines["transfer_intro"] = ("[calm and unhurried] " if self.expressive else "") + jk.transfer_intro(self.lead.vars)
+                lines["transfer_intro"] = ("[calm] " if self.expressive else "") + jk.transfer_intro(self.lead.vars)
         for i, f in enumerate(FILLERS):
             lines[f"filler{i}"] = f
         lines["holdnote"] = HOLD_NOTE_TEXT
@@ -1726,7 +1726,11 @@ class CallSession:
                         sent_any = True
                         asked = ONE_QUESTION_CUT and "?" in TAG_RX.sub("", piece)
                     break
-                if getattr(res, "say_done", False) and not said_all:
+                # A draft's stream may have ended before its text is read back here, so `say_done`
+                # alone is true from the first words. The stream marks the end of the spoken part
+                # with an empty piece, in order: for a draft, only that marker counts. (Call 29: the
+                # first words were sent and flushed alone, the rest as a second utterance.)
+                if getattr(res, "say_done", False) and not said_all and (spec is None or d == ""):
                     said_all = True                      # the spoken part is complete: speak it now,
                     buf = after_question(buf)
                     if buf.strip() and not screening:    # don't wait for the tool call to finish
@@ -1857,9 +1861,20 @@ class CallSession:
         async def before_move():
             # the specialist is on: record the result before Twilio takes the seller off our stream
             self.outcome = self._vet_end_call({"outcome": "pass_off", "ending": "A", "reason": "live transfer to the specialist"})
+        to = self.transfer_to
+        if to == "extension":                 # ring whoever on the team has waited longest
+            from . import ext_api
+            who = ext_api.pick()
+            if who:
+                ext_api.save_card(self.id, self._passoff_card())
+                to = f"client:{who}?card={self.id}"
+                self._ev("transfer_extension", agent=who)
+            else:
+                self._ev("transfer_extension_nobody")
+                to = ""
         try:
-            ok = await xfer.warm_transfer(
-                seller_call_sid=self.call_sid, to=self.transfer_to, from_=self.transfer_from,
+            ok = bool(to) and await xfer.warm_transfer(
+                seller_call_sid=self.call_sid, to=to, from_=self.transfer_from,
                 room=f"jake-{self.id}", intro_ulaw=self.pre.get("transfer_intro"),
                 on_event=lambda kind, **kw: self._ev(kind, **kw), before_move=before_move)
         except asyncio.CancelledError:
@@ -1876,6 +1891,20 @@ class CallSession:
         self.checklist.transfer_failed = True
         self._system_turn("[SYSTEM: the specialist did not pick up. Do not try the transfer again. Go on with ending B now, "
                           "from \"He's on another call right now\".]")
+
+    def _passoff_card(self) -> dict:
+        """What the specialist sees while the pass-off rings: who, which house, what Jake collected."""
+        v = self.lead.vars
+        slots = {k: x for k, x in (getattr(self.checklist, "slots", {}) or {}).items() if not k.startswith("bp_")}  # big_problems sums those up
+        verdict = None
+        try:
+            d = self.checklist.verdict() if hasattr(self.checklist, "verdict") else None
+            verdict = {"band": d.band, "note": d.note()} if d else None
+        except Exception:  # noqa: BLE001
+            pass
+        return {"call": self.id, "seller": v.get("seller_first_name") or "", "address": v.get("address") or v.get("street") or "",
+                "phone": self.lead.to, "sale_date": v.get("sale_date") or "", "answers": slots, "decision": verdict,
+                "agent": "Jake" if self.jake else "Sam"}
 
     def _system_turn(self, note: str) -> None:
         """Jake speaks next without a seller turn (same path as the silence nudge)."""

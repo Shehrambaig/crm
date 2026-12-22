@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "CRM Phone",
+  "description": "Rings when a seller is passed to you, and shows what the voice agent collected.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "action": { "default_popup": "popup.html", "default_icon": { "16": "icons/icon_16.png", "48": "icons/icon_48.png" } },
+  "icons": { "16": "icons/icon_16.png", "48": "icons/icon_48.png", "128": "icons/icon_128.png" },
+  "background": { "service_worker": "sw.js" },
+  "permissions": ["storage", "offscreen", "notifications", "alarms"],
+  "host_permissions": ["https://crm.360homeoffers.com/*", "http://localhost:8000/*"]
+}

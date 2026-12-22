@@ -158,7 +158,9 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
     await _ensure_table()
     vars_ = body.model_dump(exclude={"to"})
     if jk.jake_mode(vars_):
-        if vars_.get("transfer_to"):
+        if str(vars_.get("transfer_to") or "").strip().lower() == "extension":
+            vars_["transfer_to"], vars_["transfer_from"] = "extension", from_     # the team's Chrome extension
+        elif vars_.get("transfer_to"):
             xto = _us_e164(vars_["transfer_to"])
             if not xto or xto not in _allowlist() or xto == to:
                 raise HTTPException(403, "transfer_to must be a different number from VOICE_AGENT_TEST_NUMBERS (test-only build)")
@@ -423,3 +425,5 @@ async def get_recording(cid: str, user: dict = Depends(require_admin)):
 
 
 from . import agents_api  # noqa: E402,F401 - registers the /agents page endpoints on this router
+from . import ext_api  # noqa: E402
+router.include_router(ext_api.router)          # /api/voice-agent/ext/* - the team's Chrome extension

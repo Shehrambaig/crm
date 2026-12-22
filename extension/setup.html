@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CRM Phone setup</title><link rel="stylesheet" href="style.css">
+<style>body{background:var(--bg)} main{max-width:520px;margin:48px auto;background:#fff;border:1px solid var(--line);border-radius:12px;padding:24px 28px}</style></head><body>
+<main>
+  <h1>Set up CRM Phone</h1><p class="mute">Two steps, once. After that, calls passed to you ring in Chrome even with no CRM tab open.</p>
+  <h2>1. Microphone</h2>
+  <div class="row"><span><span class="dot" id="dMic"></span><span id="micText">Not allowed yet</span></span><button id="mic" class="go">Allow microphone</button></div>
+  <div id="micHelp" class="note" hidden>Chrome blocked the microphone. Click the icon at the left of the address bar, set Microphone to Allow, then press the button again.</div>
+  <h2>2. Sign in to the CRM</h2>
+  <div class="row"><span><span class="dot" id="dLogin"></span><span id="loginText">Checking…</span></span><button id="login">Open the CRM</button></div>
+  <h2>Ready?</h2><div id="ready" class="mute">Finish both steps above.</div>
+</main><script src="setup.js"></script></body></html>

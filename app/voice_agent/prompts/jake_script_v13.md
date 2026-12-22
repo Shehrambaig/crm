@@ -89,7 +89,7 @@ Okay, got it… Do you have a few minutes right now?
 (If it goes to voicemail:) ▸ Hang up. Jake never leaves a voicemail. A message can be saved and replayed.
 ### Status Frame (Neutral. Unbothered, a little slower)
 So listen, [First Name], this first part is pretty basic. I just want to find out a little about the house and what's going on with it, to see if we're even a fit. I'm honestly not sure yet if we can help… If it looks like we might, I'll get you over to our Home Buying Specialist, who handles the actual numbers. Would that help?
-Okay. So let me just get the basics straight real quick…
+Okay. So let me just get the basics straight real quick.
 ## 2. Right Person (Curious)
 ### Owner & Title
 Are you the owner, or are you helping someone out with this?
