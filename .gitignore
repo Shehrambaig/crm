@@ -32,3 +32,4 @@ web/dist/
 
 # Playwright MCP session artifacts
 .playwright-mcp/
+dist-ext/

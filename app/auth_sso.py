@@ -260,3 +260,31 @@ async def login_buttons() -> Response:
         providers.append({"name": "Slack", "href": "/auth/slack/login"})
     return Response(BUTTONS_JS.replace("__PROVIDERS__", json.dumps(providers)), media_type="application/javascript",
                     headers={"Cache-Control": "no-cache"})
+
+
+# ---- privacy policy for the CRM Phone browser extension (the Chrome Web Store asks for a public link) ----
+PRIVACY = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CRM Phone: privacy policy</title><style>
+body{margin:0;background:#f4f6f8;font:16px/1.6 -apple-system,"Segoe UI",Roboto,sans-serif;color:#1c2630}
+main{max-width:720px;margin:0 auto;padding:40px 22px 60px}h1{font-size:26px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 6px}
+p,li{color:#33404d}.d{color:#6b7785;margin:0 0 20px}</style></head><body><main>
+<h1>CRM Phone: privacy policy</h1><p class="d">360 Home Offers &middot; last updated 23 December 2026</p>
+<p>CRM Phone is a browser extension for staff of 360 Home Offers. It lets a signed-in team member receive phone calls that the company's CRM passes to them, and shows the notes for that call. It is not offered to the public.</p>
+<h2>What the extension handles</h2><ul>
+<li><b>Your CRM sign-in.</b> It uses the session your browser already has with crm.360homeoffers.com to confirm who you are. It never sees or stores your password.</li>
+<li><b>Call audio.</b> While you are on a call, your microphone audio and the caller's audio are carried by Twilio, the company's phone provider. The microphone is used only during a call you answered. The extension does not record or store audio.</li>
+<li><b>Call notes.</b> When a call is passed to you, the extension shows the caller's name, phone number, property address and the answers collected earlier in the call. This comes from the CRM, is shown on screen, and is not saved by the extension.</li>
+<li><b>Status.</b> About every 30 seconds it tells the CRM whether you are available and whether your phone line is connected, with the extension's version and, if the line is down, the error message.</li>
+<li><b>Settings.</b> Your "taking pass-offs" switch is stored in your browser.</li></ul>
+<h2>What it does not do</h2><ul>
+<li>It does not read your browsing history or the pages you visit. It can only contact crm.360homeoffers.com and the phone provider.</li>
+<li>It contains no advertising or analytics, and no data is sold or shared with anyone for their own use.</li>
+<li>Data is not used for anything unrelated to receiving these calls.</li></ul>
+<h2>Who receives data</h2><p>The company's own CRM, and Twilio as the phone provider that connects the call. Calls may be recorded by the CRM under the company's own call-recording practice; that recording is not made by the extension.</p>
+<h2>Removing it</h2><p>Removing the extension from Chrome deletes its stored setting. For questions, or to ask about data held in the CRM, contact your CRM administrator at 360 Home Offers.</p>
+</main></body></html>"""
+
+
+@router.get("/auth/crm-phone-privacy", response_class=HTMLResponse)
+async def crm_phone_privacy() -> HTMLResponse:
+    return HTMLResponse(PRIVACY)

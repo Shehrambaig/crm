@@ -141,3 +141,8 @@ def test_slack_is_offered_only_when_switched_on(client, monkeypatch):
     assert '"/auth/google/login"' in js.text and "/auth/slack/login" not in js.text
     monkeypatch.setattr(auth_sso, "_slack_ready", lambda: True)
     assert '"/auth/slack/login"' in client.get("/auth/login-buttons.js").text
+
+
+def test_privacy_page_is_public_and_names_what_is_handled(client):
+    r = client.get("/auth/crm-phone-privacy")
+    assert r.status_code == 200 and "microphone" in r.text and "does not record" in r.text
