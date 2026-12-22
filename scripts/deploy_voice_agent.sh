@@ -25,7 +25,7 @@ echo "==> shipping app/auth_sso.py (sign in with Google / Slack)"
 rsync -az -e "$SSH" "$DIR/app/auth_sso.py" "$HOST:/home/ubuntu/crm/app/auth_sso.py"
 
 echo "==> syncing voice-agent env (values never printed)"
-grep -E '^(ELEVENLABS_API_KEY|anthropic_voice|VOICE_AGENT_[A-Z_]+|GOOGLE_OAUTH_CLIENT_ID|GOOGLE_OAUTH_CLIENT_SECRET|SLACK_TEAM_ID)=' "$DIR/.env" | $SSH "$HOST" '
+grep -E '^(ELEVENLABS_API_KEY|anthropic_voice|VOICE_AGENT_[A-Z_]+|GOOGLE_OAUTH_CLIENT_ID|GOOGLE_OAUTH_CLIENT_SECRET|google_client_id|google_client_secret|SLACK_TEAM_ID)=' "$DIR/.env" | $SSH "$HOST" '
   umask 077
   cd /home/ubuntu/crm
   cp .env ".env.bak.voice.$(date +%s)"

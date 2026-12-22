@@ -14,7 +14,7 @@ Rules that keep this from widening access:
     edit their own Slack / Google name, and a matching name must not hand them someone else's role;
   - Slack: when SLACK_TEAM_ID is set, the sign-in must come from that workspace.
 
-Settings (env): GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET; SLACK_CLIENT_ID,
+Settings (env): GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET (or google_client_id, google_client_secret); SLACK_CLIENT_ID,
 SLACK_CLIENT_SECRET (the CRM's Slack app), optional SLACK_TEAM_ID. Redirect addresses to register
 with each provider: {CRM_APP_URL}/auth/google/callback and {CRM_APP_URL}/auth/slack/callback.
 """
@@ -50,7 +50,8 @@ def _env(key: str) -> str:
 
 
 def _google() -> tuple[str, str]:
-    return _env("GOOGLE_OAUTH_CLIENT_ID"), _env("GOOGLE_OAUTH_CLIENT_SECRET")
+    # either spelling: the .env on this project uses the lowercase pair
+    return (_env("GOOGLE_OAUTH_CLIENT_ID") or _env("google_client_id")), (_env("GOOGLE_OAUTH_CLIENT_SECRET") or _env("google_client_secret"))
 
 
 def _slack() -> tuple[str, str]:
