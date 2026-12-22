@@ -63,13 +63,17 @@ async function connectOnce() {
 }
 function retry(ms) { clearTimeout(tokenTimer); tokenTimer = setTimeout(() => { tokenTimer = null; connect(); }, ms); }
 
+// This background page only has the messaging part of chrome.runtime (no getManifest), so the version is read from the file.
+let VERSION = "";
+fetch("manifest.json").then((r) => r.json()).then((m) => { VERSION = m.version || ""; }).catch(() => {});
+
 async function beat() {
   if (!state.signedIn) return;
   try {
     const r = await api("/api/voice-agent/ext/heartbeat", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ available: state.available && !call, registered: state.registered && state.micOk,
-        version: chrome.runtime.getManifest().version, line_error: state.registered ? "" : state.lineError }),
+        version: VERSION, line_error: state.registered ? "" : state.lineError }),
     });
     if (r.status === 401) { state.signedIn = false; publish(); retry(1000); return; }
     if (r.ok) { const j = await r.json(); state.name = j.name || state.name; }
