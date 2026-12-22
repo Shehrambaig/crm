@@ -1,3 +1,5 @@
+import os as _os
+_os.environ.setdefault("VOICE_AGENT_SCRIPT", "sam")   # these tests were written for Sam's path; Jake's tests name "script": "jake"
 """The /agents page backend: live meters, viewer queues, line placement, saved voice merge."""
 import asyncio
 import json

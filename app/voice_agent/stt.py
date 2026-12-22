@@ -38,7 +38,8 @@ class ScribeStream:
     """One per call. on_partial(text, turn_probability) and on_commit(text) are sync callbacks."""
 
     def __init__(self, on_partial, on_commit, *, previous_text: str = "", on_closed=None,
-                 extra_keyterms: list[str] | None = None):
+                 extra_keyterms: list[str] | None = None, language: str = "en"):
+        self.language = language if language in ("en", "es") else "en"
         self.on_partial = on_partial
         self.on_commit = on_commit
         self.on_closed = on_closed          # called once if the socket dies on its own
@@ -55,7 +56,7 @@ class ScribeStream:
 
     async def connect(self) -> None:
         q = [("model_id", "scribe_v3_live"), ("audio_format", "ulaw_8000"),
-             ("commit_strategy", "manual"), ("language_code", "en")]
+             ("commit_strategy", "manual"), ("language_code", self.language)]
         if os.environ.get("VOICE_AGENT_FILTER_BACKGROUND", "1") != "0":
             q.append(("filter_background_audio", "true"))  # hosted Sam: background voice detection on
         q += [("keyterms", k) for k in self.keyterms]

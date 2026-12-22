@@ -101,13 +101,44 @@ class ReplyTone:
         return lead + " ".join(out) + (" " if chunk.endswith((" ", "\n")) else "")
 
 
+# --- Jake (script v13): nine tones, one per reply, written by the script. Each becomes the descriptive
+# phrase the voice engine acts on, with a "still ..." phrase held in front of the reply's question.
+# Casual and neutral are the plain voice. Jake is never cheerful, so there is no "happy" family.
+# After a soft or serious reply the next one is eased (one step), whatever its own tone, unless it is
+# [direct]: pushback is answered straight.
+JAKE_TONES = {
+    "casual": (None, None),
+    "neutral": (None, None),
+    "warm": ("warm and friendly", None),
+    "curious": ("curious, a little slower", None),
+    "direct": ("matter-of-fact", None),
+    "calm": ("calm and unhurried", "still calm and steady"),
+    "concerned": ("speaking slowly and softly, with concern", "still soft and slow"),
+    "empathetic": ("speaking gently and softly", "still gentle and soft"),
+    "serious": ("speaking lower and slower, seriously", "still calm and steady"),
+}
+JAKE_HEAVY = {"concerned", "empathetic", "serious"}
+JAKE_EASE = ("speaking gently", None)
+
+
 class ToneLadder:
-    def __init__(self) -> None:
+    def __init__(self, jake: bool = False) -> None:
         self.steps: list[tuple[str, bool]] = []     # eased replies still to come
+        self.jake = jake
 
     def plan(self, tag: str | None) -> tuple[str | None, str | None]:
         """Descriptive style. `tag` is what Sam chose for this reply. Returns (opening tag, hold tag)."""
         t = (tag or "").strip().lower() or None
+        if self.jake:
+            if t in JAKE_HEAVY:
+                self.steps = [JAKE_EASE]
+                return JAKE_TONES[t]
+            if self.steps and t != "direct":
+                step = self.steps.pop(0)
+                own = JAKE_TONES.get(t or "neutral", (None, None))
+                return (step[0], own[1])            # ease the opening; keep this tone's own hold, if any
+            self.steps = []
+            return JAKE_TONES.get(t or "neutral", (None, None))   # an unknown tag is never voiced
         fam = "sad" if t in SAD else "grave" if t in GRAVE else "happy" if t in HAPPY else None
         if fam:
             self.steps = list(PHRASE_STEPS[fam])

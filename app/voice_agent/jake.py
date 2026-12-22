@@ -1,0 +1,339 @@
+"""Jake: the "AI Bot Call Script (Jake) v13" call mode (2026-12-23).
+
+Kept apart from Sam's FUS v5.3 path: its own tracked fields in script order, the decision that
+picks the ending (dealmath), the fixed lines said before the model speaks, and the lead info.
+Jake is the default. Per call: lead "script": "sam" (or VOICE_AGENT_SCRIPT=sam) brings Sam back.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import os
+import re
+
+from . import dealmath
+from .checklist import Checklist, _has_major_problem, _num, money
+
+
+def _is_no(v: str) -> bool:
+    return bool(re.match(r"\s*(no|none|nope|nothing|n/?a|not that i know)\b", v or "", re.I))
+
+COMPANY = "Auction Proof"
+# ---- The pointer: every step of the script, in order -------------------------------------------------
+# Big-problems list: each item is tracked by itself, so a seller who answers three of eleven is asked
+# for "the rest" and nothing is lost.
+BIG_ITEMS = {
+    "bp_roof": "roof or water leaks", "bp_fire": "fire damage", "bp_mold": "mold", "bp_foundation": "foundation problems",
+    "bp_floors": "soft or sagging floors", "bp_plumbing": "plumbing or sewer problems", "bp_electrical": "electrical problems",
+    "bp_pests": "termites or pests", "bp_cleanout": "a lot to clean out", "bp_code": "code violations",
+    "bp_permits": "work done without permits",
+}
+# What the background note-taker listens for on a Jake call (the shared fields it needs + Jake's own).
+FIELDS = {
+    "decision_maker": "Is the seller the owner, or helping someone (and their connection to the owner)?",
+    "on_title": "Who is on title: 'just me', or the other names.",
+    "property_details": "Beds / baths / square feet as confirmed or given by the seller.",
+    "occupancy": "Occupied or vacant; who lives there, or how long it has been vacant.",
+    "last_inside": "When they were last inside (only if they do not live there).",
+    "condition_1_10": "The ONE condition number they picked on the 1-10 scale.",
+    **{k: f"Big-problems list item '{v}': 'no', or 'yes' plus what they said. If the seller answers the rep's whole list "
+          "with one no ('no, none of that', 'nope, nothing'), write 'no' for EVERY item the rep's line named."
+       for k, v in BIG_ITEMS.items()},
+    "updates": "Updates in the last 5 years, or 'none'.",
+    "motivation": "Why they want to sell now, in their words.",
+    "importance_now": "How important it is to handle now ('now' / 'down the road').",
+    "mortgage_status": "'current' or 'behind'.",
+    "sale_date": "Foreclosure sale / auction date, or 'none set', or 'already happened'.",
+    "total_owed": "Total payoff, everything owed all together, in digits; or 'unknown' / 'declined'.",
+    "payoff_includes": "What their total includes (just the mortgage, or past due, liens, taxes, fees too).",
+    "monthly_payment": "Monthly payment, if they gave it.",
+    "months_behind": "Months behind, or the last month they paid.",
+    "bankruptcy": "never / active / dismissed / discharged / not sure.",
+    "email": "Email address as they said it.",
+}
+_AUCTION = lambda c: auction_set(c.lead)  # noqa: E731
+# (id, label shown to Jake, how the line starts, a pattern that recognises the line once Jake has SAID it,
+#  the fields that answer it, when it applies). No fields = a line that only has to be said.
+STEPS = [
+    ("status_frame", "Status Frame", "So listen, [First Name], this first part is pretty basic.", r"see if we'?re even a fit", [], None),
+    ("decision_maker", "2. Owner", "Are you the owner, or are you helping someone out with this?", r"are you the owner", ["decision_maker"], None),
+    ("on_title", "2. Title", "Okay… and who's on title? Just you, or anybody else?", r"who'?s on title", ["on_title"], None),
+    ("property_details", "3. Confirm The Property", "Alright, [First Name], let's talk about the house itself.",
+     r"does that sound right|how many bedrooms and bathrooms", ["property_details"], None),
+    ("occupancy", "3. Occupied Or Vacant", "Got it. And is the property occupied or vacant right now?", r"occupied or vacant", ["occupancy"], None),
+    ("last_inside", "3. Last time inside (ONLY if they do not live there; if they do, skip it)", "And when's the last time you were actually inside?", r"last time you were actually inside",
+     ["last_inside"], lambda c: not c._lives_there()),
+    ("condition_1_10", "3. Condition scale (all six numbers, 10 down to 1)", "Okay, makes sense. Now I want to get a feel for the shape it's in.",
+     r"which one sounds closest|a 10 is brand new|if you had to pick one", ["condition_1_10"], None),
+    ("condition_why", "3. \"What makes it a [N]?\"", "A [N]… okay. What makes it a [N]?", r"what makes it a", [], None),
+    ("big_problems", "3. Big Problems (the whole list)", "Gotcha. And is there anything bigger going on with it? I'll run through a quick list…",
+     r"anything bigger going on|and the rest", list(BIG_ITEMS), None),
+    ("updates", "3. Updates", "Okay, good to know. And anything updated in the last five years?", r"anything updated in the last five years", ["updates"], None),
+    ("motivation", "4. Why Now", "So [First Name]… what's got you looking at selling it now?", r"what'?s got you looking at selling",
+     ["motivation"], lambda c: not _AUCTION(c)),
+    ("importance_now", "4. Lock It In", "Okay… and how important is it for you to get this handled now, versus down the road?",
+     r"how important is it for you", ["importance_now"], lambda c: not _AUCTION(c)),
+    ("numbers_bridge", "5. Bridge", "Okay, [First Name]. I just want to make sure this is something we can actually buy…", r"couple quick numbers", [], None),
+    ("mortgage_status", "5. Payments current or behind", "On the mortgage, are the payments current right now, or has it gotten behind?",
+     r"payments current right now", ["mortgage_status"], lambda c: not _AUCTION(c)),
+    ("sale_date", "5. Sale Date", "Do you know what date the sale is set for?  (no auction yet: \"And has the lender sent anything about a sale date…\")",
+     r"what date the sale is set for|sent anything about a sale date|record i'?m seeing shows", ["sale_date"],
+     lambda c: _AUCTION(c) or c._behind()),
+    ("total_owed", "5. Total Payoff", "Alright. Now, the total payoff… Counting everything:", r"owed all together", ["total_owed"], None),
+    ("payoff_includes", "5. \"what's included in that?\" (only if they gave a number)", "Okay, about [$X]… And what's included in that?", r"what'?s included in that", [],
+     lambda c: money(c.slots.get("total_owed"), assume_k=True) is not None),
+    ("months_behind", "5. Months Behind", "Okay. And about how many months behind is it?", r"how many months behind", ["months_behind"],
+     lambda c: _AUCTION(c) or c._behind()),
+    ("bankruptcy", "5. Bankruptcy", "Got it. Last one, and no judgment at all… have you ever filed bankruptcy",
+     r"filed bankruptcy", ["bankruptcy"], None),
+    ("thanks_bridge", "5. Bridge Into The Ending", "Okay. I really appreciate you walking me through all that, [First Name].",
+     r"appreciate you walking me through", [], None),
+]
+ORDER = [s[0] for s in STEPS]
+_STEP = {s[0]: s for s in STEPS}
+_SAID = {s[0]: re.compile(s[3], re.I) for s in STEPS}
+ENDINGS = ("A", "B", "C", "D", "E")
+_DECLINED = re.compile(r"declin|refus|won'?t say|don'?t know|not sure|unknown|no idea", re.I)
+
+
+def jake_mode(lead: dict | None = None) -> bool:
+    """Jake v13 is the default script (user decision 2026-12-23). Sam's FUS v5.3 path runs when a call
+    says "script": "sam", when VOICE_AGENT_SCRIPT=sam, or in the free / speech-to-speech test modes,
+    which were built on Sam's prompt."""
+    lead = lead or {}
+    s = str(lead.get("script") or os.environ.get("VOICE_AGENT_SCRIPT", "")).strip().lower()
+    if s in ("sam", "fus"):
+        return False
+    if s == "jake":
+        return True
+    mode = str(lead.get("mode") or os.environ.get("VOICE_AGENT_MODE", "")).strip().lower()
+    return mode in ("", "script")
+
+
+def auction_set(lead: dict) -> bool:
+    t = str(lead.get("seller_type") or "").strip().lower()
+    if t in ("auction", "auction set", "auction_set"):
+        return True
+    if t in ("no_auction", "no auction", "pre-foreclosure", "preforeclosure"):
+        return False
+    return bool(str(lead.get("sale_date") or "").strip())
+
+
+def opener_kind(lead: dict) -> str:
+    k = str(lead.get("opener") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if k in ("call_now", "callnow"):
+        return "call_now"
+    if k in ("inbound", "calls_in", "seller_calls_in") or str(lead.get("call_direction") or "").lower() == "inbound":
+        return "inbound"
+    return "appointment"
+
+
+def fixed_lines(lead: dict) -> dict:
+    """What is said before the model speaks. The opener is only the script's first beat
+    ("Hey, Linda?…"): the seller answers, then the model continues the opener from the script."""
+    name = (lead.get("seller_first_name") or "").strip()
+    if opener_kind(lead) == "inbound":
+        opener = "Hello, this is Jake."
+    else:
+        opener = f"Hey, {name}?" if name else "Hello?"
+    return {"opener": opener, "hello": "Hello?",
+            "screening": f"Hi, this is Jake. Is {name} around?" if name else "Hi, this is Jake."}
+
+
+def transfer_intro(lead: dict) -> str:
+    """Ending A, said to both once the specialist is on."""
+    hbs = (lead.get("hbs_name") or "").strip() or "Hey"
+    name = (lead.get("seller_first_name") or "").strip()
+    where = (lead.get("address") or lead.get("street") or "").strip()
+    a = f"{hbs}, I've got {name or 'the homeowner'} on with me" + (f" about {where}" if where else "") + "…"
+    return a + (f" {name}, you're in good hands." if name else " You're in good hands.") + " I'll let you two talk."
+
+
+def lead_block(lead: dict, today: _dt.date | None = None) -> str:
+    today = today or _dt.date.today()
+    g = lambda k: str(lead.get(k) or "").strip() or "(blank)"  # noqa: E731
+    lines = [
+        "# Lead info for THIS call (never read aloud as a list)",
+        f"Today's date: {today.strftime('%A, %B %-d, %Y')}",
+        f"How the call started: {opener_kind(lead)} (use that opener; you have ALREADY said its first words, see the conversation)",
+        f"Seller type: {'auction set' if auction_set(lead) else 'no auction yet'}",
+        f"First name: {g('seller_first_name')} · Street: {g('street')} · Beds: {g('beds')} · Baths: {g('baths')} · Square feet: {g('sqft')}",
+        f"Sale date on our record: {g('sale_date')}",
+        f"Home Buying Specialist [HBS]: {g('hbs_name')} · his number: {g('hbs_number')}",
+        f"Times to offer in ending B: [option A] = {g('slot_a')} · [option B] = {g('slot_b')}",
+        "If beds/baths/square feet are blank, use the script's \"(If nothing shows on our end:)\" line.",
+    ]
+    return "\n".join(lines)
+
+
+class JakeChecklist(Checklist):
+    """Jake's place in the script, held in code.
+
+    Two things are tracked for every step: has Jake SAID its line (seen in his own spoken words, so
+    there is no lag), and has the seller ANSWERED it (the note-taker's fields, which can be one turn
+    behind). A step is done when it is answered, or when it has been asked twice ("never push twice
+    on the same question"), or, for a line with no answer to collect, once it has been said.
+    Nothing ends the call as a pass-off or a dead deal while a step is open.
+    """
+
+    def __init__(self, lead: dict | None = None, **_):
+        super().__init__(lead)
+        self.transfer_ready = False       # set by the session when a live transfer can be tried
+        self.transfer_failed = False
+        self.asked: dict[str, int] = {}   # step -> how many of Jake's replies contained its line
+        self.last_step: str | None = None
+        self.pointer_on = True            # off once the call goes on in Spanish (the lines are no longer recognisable)
+
+    # -- what Jake said -------------------------------------------------------------------
+    def mark_said(self, text: str) -> list[str]:
+        """Call with each reply Jake has spoken. Returns the steps it contained."""
+        hit = [k for k in ORDER if _SAID[k].search(text or "")]
+        for k in hit:
+            self.asked[k] = self.asked.get(k, 0) + 1
+        if hit:
+            self.last_step = hit[-1]
+        return hit
+
+    def record(self, answers: dict) -> list[str]:
+        changed = []
+        for k, v in (answers or {}).items():
+            if k in FIELDS and isinstance(v, str) and v.strip() and v.strip().lower() not in ("", "none?", "unknown?"):
+                if self.slots.get(k) != v.strip():
+                    self.slots[k] = v.strip()
+                    changed.append(k)
+        if any(k in BIG_ITEMS for k in changed):          # one summary line for the deal check and the outcome
+            yes = [f"{BIG_ITEMS[k]}: {self.slots[k]}" for k in BIG_ITEMS if k in self.slots and not _is_no(self.slots[k])]
+            self.slots["big_problems"] = "; ".join(yes) if yes else ("none" if not self.open_items() else "none so far")
+        return changed
+
+    # -- applicability / progress ---------------------------------------------------------
+    def applies(self, slot: str) -> bool:
+        st = _STEP.get(slot)
+        if not st:
+            return False
+        return True if st[5] is None else bool(st[5](self))
+
+    def open_items(self) -> list[str]:
+        """Big-problems items the seller has not answered yet."""
+        return [k for k in BIG_ITEMS if not self.slots.get(k)]
+
+    def _answered(self, step: str) -> bool:
+        fields = _STEP[step][4]
+        return bool(fields) and all(self.slots.get(f) for f in fields)
+
+    def done(self, step: str) -> bool:
+        n = self.asked.get(step, 0)
+        if not _STEP[step][4]:                            # a line that only has to be said
+            return n >= 1 or not self.pointer_on
+        return self._answered(step) or n >= 2
+
+    def missing(self) -> list[str]:
+        return [k for k in ORDER if self.applies(k) and not self.done(k)]
+
+    def blockers(self) -> list[str]:
+        v = self.verdict()
+        return [v.note()] if v and v.band == "stop" else []
+
+    def verdict(self):
+        """dealmath on what the seller said + the value on the lead. None until the numbers are in."""
+        if self.missing():
+            return None
+        s, L = self.slots, self.lead
+        value = dealmath.market_value(money(str(L.get("zillow_value") or ""), assume_k=True),
+                                      money(str(L.get("realtor_value") or ""), assume_k=True),
+                                      money(str(L.get("propstream_value") or ""), assume_k=True))
+        raw = s.get("total_owed", "")
+        total = None if _DECLINED.search(raw) else money(raw, assume_k=True)
+        if total is None and re.search(r"\b(none|nothing|paid off|no mortgage|free and clear)\b", raw, re.I):
+            total = 0.0
+        owed = dealmath.estimate_owed(seller_total=total,
+                                      propstream_open=money(str(L.get("propstream_owed") or ""), assume_k=True))
+        # market condition and velocity from the lead (Podio "(Auto)" fields / the lookup service); blank = no discount
+        market = {k: _num(str(L.get(f) or "")) for k, f in (("pending", "market_pending"), ("dom", "market_dom"),
+                  ("sold_30", "sold_30"), ("sold_90", "sold_90"), ("sold_180", "sold_180"))}
+        return dealmath.evaluate(value, owed, condition=_num(s.get("condition_1_10")),
+                                 big_problems=_has_major_problem(s.get("big_problems")) or any(
+                                     k in s and not _is_no(s[k]) for k in ("bp_roof", "bp_fire", "bp_mold", "bp_foundation")),
+                                 **{k: v for k, v in market.items() if v is not None})
+
+    def ending(self) -> str | None:
+        """A/B = pass-off, C = dead deal. None while fields are missing. Stop only when it is clear
+        (user decision 2026-12-23): no house value or no payoff number means pass-off."""
+        forced = str(self.lead.get("force_ending") or "").strip().upper()
+        if forced in ENDINGS:
+            return forced
+        v = self.verdict()
+        if v is None:
+            return None
+        if v.band == "stop":
+            return "C"
+        return "A" if (self.transfer_ready and not self.transfer_failed) else "B"
+
+    def _pointer(self) -> list[str]:
+        miss = self.missing()
+        total = [k for k in ORDER if self.applies(k)]
+        lines = [f"POINTER: {len(total) - len(miss)} of {len(total)} script steps are done."]
+        if not miss:
+            return lines + ["Every script step is done."]
+        cue = lambda k: f"{_STEP[k][1]} → it starts: \"{_STEP[k][2]}\""  # noqa: E731
+        last = self.last_step
+        # Anything left open is either asked right away or circled back to before the ending (user, 2026-12-23).
+        # The closing bridge ("I really appreciate you walking me through all that") is never offered while a
+        # question is still open: the open ones come first, one at a time, in the script's words.
+        left = [k for k in miss if k not in ("thanks_bridge", last)]
+        nxt = next((k for k in miss if last and ORDER.index(k) > ORDER.index(last)), None) if last else miss[0]
+        circling = nxt in (None, "thanks_bridge") and bool(left)
+        if circling:
+            nxt = left[0]
+        nxt_txt = cue(nxt) if nxt else "the ending the DECISION names"
+        if last and last in miss:
+            # the seller's answer to it may not be in the notes yet: Jake heard it, the notes did not
+            lines.append(f"The last script step you said: {_STEP[last][1]}. If the seller just answered it, your next line is: "
+                         + nxt_txt + ". If they did not answer it (an objection, a question, side talk), deal with that from the "
+                         "objection buckets, then either ask it again now in the script's words or go on and come back to it later.")
+        else:
+            lines.append("Your next line is: " + nxt_txt + ".")
+        if circling:
+            lines.append("CIRCLE BACK before the ending: these are still open. Ask them now, one per reply, in the script's words, "
+                         "then say the closing bridge: " + " | ".join(cue(k) for k in left))
+        else:
+            later = [k for k in left if k != nxt and last and ORDER.index(k) < ORDER.index(last)]
+            if later:
+                lines.append("Still open from earlier (ask one now if it fits here; otherwise the system brings it back before the "
+                             "ending, nothing is dropped): " + ", ".join(_STEP[k][1] for k in later))
+        items = self.open_items()
+        if self.asked.get("big_problems") and items and len(items) < len(BIG_ITEMS) and self.asked["big_problems"] < 3:
+            lines.append("Big-problems items with NO answer in the notes yet: " + ", ".join(BIG_ITEMS[k] for k in items)
+                         + ". Unless the seller covered them in their last turn, say the script's line: \"And the rest: "
+                         + ", ".join(BIG_ITEMS[k] for k in items) + "?\" before the numbers.")
+        return lines
+
+    def note(self) -> str:
+        have = [f"{k}={v}" for k, v in self.slots.items() if k in FIELDS and k not in BIG_ITEMS or k == "big_problems"]
+        miss = self.missing()
+        lines = ["CALL STATE (system note, never read aloud; kept for you by the system; the seller's answers in it can be one turn behind):"]
+        if have:
+            lines.append("Already answered (do not ask again): " + "; ".join(have))
+        lines += self._pointer() if self.pointer_on else (
+            ["Script parts still needed, in order: " + " → ".join(_STEP[k][1] for k in miss)] if miss else [])
+        fresh = [msg for key, msg in self._checks() if self._seen.get(key, 0) < 2]
+        if fresh and "total_owed" in self.slots:
+            lines.append("The numbers may not add up (" + " | ".join(fresh) + "): use the script's \"When The Numbers Don't Add Up\" line, once.")
+        e = self.ending()
+        if e in ("A", "B"):
+            v = self.verdict()
+            flag = " (borderline: flagged for the specialist)" if v is not None and v.band == "borderline" else ""
+            if e == "A":
+                lines.append("DECISION: pass-off" + flag + ". Use ending A. After the seller says yes, get the email and say it back, "
+                             "say \"Okay. Stay on with me, I'm bringing him on now.\" and write the transfer action. "
+                             "Do NOT say the \"[HBS], I've got…\" line yourself: the system says it when he joins.")
+            else:
+                why = "the specialist did not pick up" if self.transfer_failed else "no closer is free right now"
+                lines.append(f"DECISION: pass-off{flag}; {why}. Use ending B (scheduled), then end_call with pass_off.")
+        elif e == "C":
+            lines.append("DECISION: dead deal. Use ending C, then end_call with not_qualified.")
+        elif e in ("D", "E"):
+            lines.append(f"DECISION (test call): use ending {e}.")
+        else:
+            lines.append("No DECISION yet: finish the script steps above first. Do not use ending A, B or C yet.")
+        lines.append("A fact the seller gave in their very last turn may not be listed yet: trust what you heard.")
+        return "\n".join(lines)

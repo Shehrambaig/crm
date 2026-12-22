@@ -35,6 +35,7 @@ from collections import deque
 
 from . import ears, g711, judge, live
 from .checklist import Checklist
+from . import jake as jk, transfer as xfer
 from .llm import ACTION_SCRAP_RX, BG_TRACKER, Brain, TurnResult, expressive_mode, free_mode, judge_monologue, track_answers
 from .tone import ReplyTone, ToneLadder, split_lead_tag, tag_sentences
 from .ringback import RingDetector
@@ -315,7 +316,16 @@ class CallSession:
         self.brain = Brain(lead.vars)
         self.free = free_mode(lead.vars)
         self.expressive = expressive_mode(lead.vars)   # tone tags + eased step-down, per call
-        self.checklist = Checklist(lead.vars, core_only=self.free)
+        self.jake = jk.jake_mode(lead.vars)             # the "AI Bot Call Script (Jake) v13" path
+        self.checklist = jk.JakeChecklist(lead.vars) if self.jake else Checklist(lead.vars, core_only=self.free)
+        # Jake's script: cut in on a long story only after about 90 s (Sam: 30 s, and 18 s on condition talk)
+        self.rant_check_secs = float(os.environ.get("VOICE_AGENT_JAKE_RANT_SECS", "90")) if self.jake else RANT_CHECK_SECS
+        self.rant_first_secs = self.rant_check_secs if self.jake else RANT_FIRST_SECS
+        self.transfer_to = str(lead.vars.get("transfer_to") or "").strip() if self.jake else ""
+        self.transfer_from = str(lead.vars.get("transfer_from") or os.environ.get("VOICE_AGENT_FROM") or "").strip()
+        self._transfer_task: asyncio.Task | None = None
+        if self.jake:
+            self.checklist.transfer_ready = bool(self.transfer_to and self.transfer_from)
         self.judge_model = judge_model or os.environ.get("VOICE_AGENT_RANT_MODEL", "claude-haiku-5-5")
         self._judge_task: asyncio.Task | None = None
         self.rant_gist = ""
@@ -453,17 +463,23 @@ class CallSession:
         opener = (f"Hey {name}, it's just Sam with Auction-Proof. " if name else "Hey, it's just Sam with Auction-Proof. ")
         opener += (f"I noticed you reached out about possibly selling the place on {street}, right..?"
                    if street else "I noticed you reached out about possibly selling your place, right..?")
+        fixed = jk.fixed_lines(self.lead.vars) if self.jake else {}
+        opener = fixed.get("opener", opener)
         self.opener_text = opener
         if self.expressive:  # the tag shapes the pre-rendered audio; history keeps the plain words
-            opener = "[warm] " + opener
+            opener = ("[warm and friendly] " if self.jake else "[warm] ") + opener
         lines = {"opener": opener, "hello": "Hello?", "recover": RECOVER_TEXT, "screening": "Hi, it's Sam with Auction-Proof, calling "
                  f"{'for ' + name + ' ' if name else ''}about the house{' on ' + street if street else ''}."}
+        if self.jake:
+            lines["screening"] = fixed["screening"]
+            if self.transfer_to:      # ending A: Jake's introduction, played to both when the specialist joins
+                lines["transfer_intro"] = ("[calm and unhurried] " if self.expressive else "") + jk.transfer_intro(self.lead.vars)
         for i, f in enumerate(FILLERS):
             lines[f"filler{i}"] = f
         lines["holdnote"] = HOLD_NOTE_TEXT
         for i, f in enumerate(FILLERS_Q):
             lines[f"fillerq{i}"] = f
-        if name:
+        if name and not self.jake:      # Jake's interrupt line already starts with the name
             lines["name"] = f"{name}…"
         self.tts.warm()
 
@@ -498,9 +514,26 @@ class CallSession:
 
     def _new_stt(self, previous_text: str = "") -> ScribeStream:
         v = self.lead.vars
-        return ScribeStream(self._on_partial, self._on_commit, on_closed=self._stt_closed,
+        return ScribeStream(self._on_partial, self._on_commit, on_closed=self._stt_closed, language=getattr(self, "stt_lang", "en"),
                             previous_text=previous_text,
                             extra_keyterms=[v.get("seller_first_name"), v.get("street"), v.get("hbs_name")])
+
+    async def _switch_language(self, lang: str) -> None:
+        """Jake went on in Spanish (the seller asked): the transcriber has to listen in Spanish too."""
+        if getattr(self, "stt_lang", "en") == lang or self.ended.is_set():
+            return
+        self.stt_lang = lang
+        self._ev("language", lang=lang)
+        try:
+            st = self._new_stt(previous_text=self.last_sam_text)
+            await st.connect()
+            old, self.stt = self.stt, st
+            self._expect_commits = 0
+            if old:
+                await old.close()
+        except Exception as e:  # noqa: BLE001
+            self.stt_lang = "en"
+            self._ev("language_failed", error=str(e)[:160])
 
     def _stt_closed(self) -> None:
         if not self.ended.is_set():
@@ -751,7 +784,7 @@ class CallSession:
             if first:
                 chosen, chunk = split_lead_tag(chunk)
                 if not hasattr(self, "_tone"):
-                    self._tone = ToneLadder()
+                    self._tone = ToneLadder(jake=getattr(self, "jake", False))
                 self._rt = ReplyTone(*self._tone.plan(chosen))
                 if self._rt.open != chosen:
                     self._ev("tone_eased", chosen=chosen, voiced=self._rt.open, hold=self._rt.hold)
@@ -775,7 +808,7 @@ class CallSession:
         n = self.checklist.note()
         if self.badline_uses:
             n += f"\nBad-line moves used: {self.badline_uses} of 3." + (" Do not use it again." if self.badline_uses >= 3 else "")
-        recent = [o for o in self._openers[-4:] if o]
+        recent = [] if self.jake else [o for o in self._openers[-4:] if o]   # Jake's openers are the script's
         if recent:
             n += ("\nYour recent replies opened with: " + ", ".join(f'"{o}"' for o in dict.fromkeys(recent))
                   + ". Do NOT open this reply with any of those. Best: no acknowledgement word at all, start with the content.")
@@ -919,7 +952,7 @@ class CallSession:
 
         # Seller holds the floor: monologue watch.
         floor = now - self.floor_start if self.floor_start else 0.0
-        if silence < MICRO_PAUSE and floor >= RANT_FIRST_SECS:
+        if silence < MICRO_PAUSE and floor >= self.rant_first_secs:
             await self._watch_monologue(now, floor, text)
             return
         if self._mono_armed_at and silence >= MICRO_PAUSE:
@@ -1094,7 +1127,8 @@ class CallSession:
                 await self._shutdown("no_speech")
 
     def _fixed_text(self, key: str) -> str:
-        return {"opener": getattr(self, "opener_text", ""), "hello": "Hello?"}.get(key, "Hi, it's Sam with Auction-Proof.")
+        return {"opener": getattr(self, "opener_text", ""), "hello": "Hello?"}.get(
+            key, "Hi, this is Jake." if getattr(self, "jake", False) else "Hi, it's Sam with Auction-Proof.")
 
     async def _play_fixed(self, key: str) -> None:
         if not self.pre.get(key) and self._prep_task and not self._prep_task.done():
@@ -1130,11 +1164,11 @@ class CallSession:
     async def _judge(self, text: str, floor: float) -> None:
         self._shadow("rant", {"offtopic": judge.Q_OFFTOPIC, "sensitive": judge.Q_SENSITIVE}, text)
         v = await judge_monologue(self.brain.client, self.judge_model, self.last_sam_text, text,
-                                  elapsed=floor, general_after=RANT_CHECK_SECS)
+                                  elapsed=floor, general_after=self.rant_check_secs)
         self._ev("rant_check", floor=round(floor, 1), verdict=v)
         reason = (v or {}).get("reason") or "offtopic"
         early_ok = reason in ("scale", "condition")   # the two cases Oscar wants cut short at 15-20 s
-        if (v and v.get("interrupt") and not v.get("sensitive") and (early_ok or floor >= RANT_CHECK_SECS)
+        if (v and v.get("interrupt") and not v.get("sensitive") and (early_ok or floor >= self.rant_check_secs)
                 and self.phase == "talk" and self._turn_text()):
             self.rant_gist = v.get("gist") or ""
             self.rant_reason = reason
@@ -1268,7 +1302,7 @@ class CallSession:
         elif not cutin:
             self._short_streak = 0
         self._short_cooldown = max(0, self._short_cooldown - 1)
-        if self._short_streak >= SHORT_STREAK and not self._short_cooldown and not cutin:
+        if self._short_streak >= SHORT_STREAK and not self._short_cooldown and not cutin and not self.jake:
             self._short_cooldown = 10
             self._ev("short_answers", streak=self._short_streak)
             note_extra = (f"\n[SYSTEM: the seller's last {self._short_streak} answers were bare one-word replies (yeah / no / mm-hm). "
@@ -1293,6 +1327,10 @@ class CallSession:
                           + (how or "Under ~15 words: briefly restate the useful part (or a soft acknowledgement), then ONE "
                              "closed question: the next unanswered script question, phrased yes/no or as two choices. "
                              "On a repeat cut-in you may use the bad-line move instead (never if sensitive).]"))
+            if self.jake:   # the script has its own line for this, said whole
+                note_extra = (f"\n[SYSTEM: the seller has been talking for about {int(floor)} seconds. You are cutting in NOW. "
+                              "Say the script's interrupt line, word for word, starting \"Hey [First Name], if I may interrupt you "
+                              "for a second…\", and nothing else.]")
             if name and "name" in self.pre and self.playout:
                 self.playout.enqueue(self.pre["name"])  # instant attention-getter while Sonnet writes the line
                 self._ev("sam", text=f"{name}…", fixed="name")
@@ -1321,7 +1359,8 @@ class CallSession:
         self.spec = None
         self._ev("draft", used=bool(spec), **({"pre": True} if used_pre else {}))
         self._echo_clip, self._echo_said = None, ""
-        et = echo_bridge_text(text) if (ECHO_BRIDGE and not cutin and not note_extra) else ""
+        # Jake's script: the seller's answer is said back only where the script writes it
+        et = echo_bridge_text(text) if (ECHO_BRIDGE and not cutin and not note_extra and not self.jake) else ""
         tone = getattr(self, "_tone", None)
         if et and not (tone and tone.steps):
             async def render_echo(txt=et, turn_no=self.reply_turn):
@@ -1366,6 +1405,13 @@ class CallSession:
         """The model proposes; code decides. A pass-off with gaps, open contradictions or no room
         is recorded as blocked, never as a pass-off."""
         outcome = dict(inp)
+        if self.jake:
+            v = self.checklist.verdict()
+            outcome["decision_ending"] = self.checklist.ending()
+            if v is not None:
+                outcome["deal_check"] = v.note()
+            if self.checklist.slots.get("email") and not outcome.get("email"):
+                outcome["email"] = self.checklist.slots["email"]
         if outcome.get("outcome") == "pass_off":
             miss, contra, block = (self.checklist.missing(), self.checklist.contradictions(),
                                    self.checklist.blockers())
@@ -1412,7 +1458,8 @@ class CallSession:
         """Background: note what the seller just said. Never delays Sam's reply; the checklist
         he sees is updated for the next turn."""
         t0 = time.monotonic()
-        got = await track_answers(self.brain.client, self.judge_model, last_sam, seller, dict(self.checklist.slots))
+        got = await track_answers(self.brain.client, self.judge_model, last_sam, seller, dict(self.checklist.slots),
+                                  fields=jk.FIELDS if self.jake else None)
         if not got or self.ended.is_set():
             return
         changed = self.checklist.record(got)
@@ -1759,12 +1806,21 @@ class CallSession:
         self._openers.append(m_ack.group(1).lower() if m_ack else "")
         self._ack_only = bool(said.strip()) and "?" not in said and len(_words(said)) <= 3 and not ending
         self.last_sam_text = self.reply_text or self.last_sam_text
+        if self.jake:
+            said = self.checklist.mark_said(self.reply_text or "")     # the pointer: which script steps this reply said
+            if said:
+                self._ev("script_step", steps=said, open=len(self.checklist.missing()))
+        if self.jake and re.search(r"seguir en espa[ñn]ol", self.reply_text or "", re.I):
+            self.checklist.pointer_on = False
+            await self._switch_language("es")
         if re.search(r"cut out on me", self.reply_text, re.I):
             self.badline_uses += 1
         outcome = None
         for _, name, inp in res.tools:
             if name == "end_call":
                 outcome = self._vet_end_call(inp)
+            elif name == "transfer":
+                self._start_transfer(inp)
             elif name == "voicemail_detected":
                 if getattr(self, "_seller_turns", 0) <= VOICEMAIL_MAX_TURNS:
                     outcome = {**inp, "outcome": "voicemail"}
@@ -1780,6 +1836,61 @@ class CallSession:
         if not spoke and "record_answers" in tool_names and _depth == 0:
             # Saved answers before speaking: get the spoken line now (history ends in the tool result).
             await self._reply_inner(None, "", 1)
+
+    # ------------------------------------------------------------- live transfer
+    def _start_transfer(self, inp: dict) -> None:
+        """Ending A. The model proposes; code decides: only with a pass-off decision, a specialist
+        number, and no transfer already tried."""
+        ok = (self.jake and self.checklist.ending() == "A" and self.call_sid
+              and not (self._transfer_task and not self._transfer_task.done()))
+        if inp.get("email"):
+            self.checklist.record({"email": str(inp["email"])})
+        if not ok:
+            self._ev("transfer_refused", ending=self.checklist.ending() if self.jake else None)
+            self.checklist.transfer_failed = True
+            self._system_turn("[SYSTEM: the transfer is not available. Do not try it again. Go on with ending B now, "
+                              "from \"He's on another call right now\".]")
+            return
+        self._transfer_task = asyncio.create_task(self._transfer())
+
+    async def _transfer(self) -> None:
+        async def before_move():
+            # the specialist is on: record the result before Twilio takes the seller off our stream
+            self.outcome = self._vet_end_call({"outcome": "pass_off", "ending": "A", "reason": "live transfer to the specialist"})
+        try:
+            ok = await xfer.warm_transfer(
+                seller_call_sid=self.call_sid, to=self.transfer_to, from_=self.transfer_from,
+                room=f"jake-{self.id}", intro_ulaw=self.pre.get("transfer_intro"),
+                on_event=lambda kind, **kw: self._ev(kind, **kw), before_move=before_move)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self._ev("transfer_error", error=str(e)[:200])
+            ok = False
+        if ok:
+            await self._shutdown("transfer")
+            return
+        if self.ended.is_set():
+            return
+        self.outcome = None
+        self.checklist.transfer_failed = True
+        self._system_turn("[SYSTEM: the specialist did not pick up. Do not try the transfer again. Go on with ending B now, "
+                          "from \"He's on another call right now\".]")
+
+    def _system_turn(self, note: str) -> None:
+        """Jake speaks next without a seller turn (same path as the silence nudge)."""
+        async def go():
+            while self.reply_task and not self.reply_task.done():      # let the line in progress finish
+                await asyncio.sleep(0.1)
+            if self.ended.is_set():
+                return
+            self.brain.add_user(note)
+            self._wait_anchor = 0.0
+            self.idle_since = 0.0
+            self.reply_task = asyncio.create_task(self._reply(None, ""))
+        t = asyncio.create_task(go())
+        self._track_tasks.add(t)
+        t.add_done_callback(self._track_tasks.discard)
 
     async def _speak_text(self, text: str) -> None:
         tts = await self.tts.take()
@@ -1814,6 +1925,9 @@ class CallSession:
             self.reply_task.cancel()
         if self._judge_task and not self._judge_task.done():
             self._judge_task.cancel()
+        tt = getattr(self, "_transfer_task", None)
+        if tt and not tt.done() and cur is not tt:
+            tt.cancel()
         if self._tick_task and asyncio.current_task() is not self._tick_task:
             self._tick_task.cancel()
         if self.playout:

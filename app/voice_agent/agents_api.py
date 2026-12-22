@@ -39,7 +39,10 @@ from app.phone_admin import is_admin, require_admin
 
 from . import g711, live
 from .routes import REC_DIR, SESSIONS, router
-from .tts import MODEL, VOICES, TTSPool, pcm16k_to_8k, pick_voice
+from .tts import DEFAULT_VOICE, MODEL, VOICES, TTSPool, pcm16k_to_8k, pick_voice
+
+# Sam's default voice by name (tts.DEFAULT_VOICE is an id; env VOICE_AGENT_VOICE picks it)
+DEFAULT_VOICE_NAME = next((k for k, v in VOICES.items() if v == DEFAULT_VOICE), DEFAULT_VOICE)
 
 log = logging.getLogger("voice_agent.agents")
 
@@ -64,7 +67,7 @@ _settings_ddl_done = False
 
 def default_settings() -> dict:
     return {
-        "voice": "nick",
+        "voice": DEFAULT_VOICE_NAME,
         "stability": float(os.environ.get("VOICE_AGENT_STABILITY", "0.45")),
         "tone_stability": float(os.environ.get("VOICE_AGENT_TONE_STABILITY", "0.42")),
         "similarity": 0.75,
@@ -199,7 +202,7 @@ async def list_voices(user: dict = Depends(require_admin)) -> dict:
 
 class PreviewIn(BaseModel):
     text: str = Field(min_length=1, max_length=600)
-    voice: str = "nick"
+    voice: str = DEFAULT_VOICE_NAME
     stability: float = Field(0.45, ge=0.0, le=1.0)
     similarity: float = Field(0.75, ge=0.0, le=1.0)
     phone: bool = True    # through the 8 kHz mu-law phone line, like a real call
@@ -388,7 +391,7 @@ def snapshot(sess) -> dict:
         "engine": "realtime" if type(sess).__name__ == "RealtimeCallSession" else "chain",
         "mode": "free" if getattr(sess, "free", False) else "script",
         "expressive": bool(getattr(sess, "expressive", False)),
-        "voice": v.get("voice") or "nick",
+        "voice": v.get("voice") or DEFAULT_VOICE_NAME,
         "created_by": getattr(sess, "created_by", None),
         "seller": {k: v.get(k) for k in SELLER_FIELDS if v.get(k)},
         "answers": dict(cl.slots) if cl else {},

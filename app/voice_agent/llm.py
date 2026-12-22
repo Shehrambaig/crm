@@ -192,6 +192,9 @@ def expressive_mode(lead: dict | None = None) -> bool:
         return True
     if t in ("off", "0", "false", "no", "steady"):
         return False
+    from .jake import jake_mode
+    if jake_mode(lead):
+        return True          # Jake's script carries a tone on every part: on unless switched off
     return os.environ.get("VOICE_AGENT_EXPRESSIVE", "0").strip().lower() not in ("0", "false", "no")
 
 
@@ -199,6 +202,17 @@ def build_system(lead: dict, *, text_actions: bool | None = None) -> list[dict]:
     """Two blocks. (1) Static: rules + procedures + script + NEPQ, identical for every
     call, with the cache breakpoint, so calls close together share one cache entry.
     (2) Small per-lead block after it (lead info; the team-test line when enabled)."""
+    from . import jake
+    if jake.jake_mode(lead):
+        # Jake v13: every spoken word is in the two documents, so no NEPQ reference and no procedures.
+        parts = [(PROMPT_DIR / "jake_system.md").read_text()]
+        if expressive_mode(lead):
+            parts.append((PROMPT_DIR / "jake_tones.md").read_text())
+        parts.append("# " + (PROMPT_DIR / "jake_script_v13.md").read_text().lstrip("# "))
+        parts.append("# " + (PROMPT_DIR / "jake_objections_v13.md").read_text().lstrip("# "))
+        parts.append(_actions_prompt(jake=True))
+        return [{"type": "text", "text": "\n\n".join(parts), "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": jake.lead_block(lead)}]
     sam = (PROMPT_DIR / "sam_system.md").read_text()
     procedures = (PROMPT_DIR / "procedures.md").read_text()
     script = (PROMPT_DIR / "fus_script_v5_3.md").read_text()
@@ -224,7 +238,7 @@ def build_system(lead: dict, *, text_actions: bool | None = None) -> list[dict]:
             {"type": "text", "text": lead_block}]
 
 
-ACTION_NAMES = ("end_call", "voicemail_detected")
+ACTION_NAMES = ("end_call", "voicemail_detected", "transfer")
 
 
 def _strip_partial_action(text: str) -> str:
@@ -320,13 +334,30 @@ REPLY_TOOLS = [t for t in TOOLS if t["name"] != "record_answers"]
 TEXT_ACTIONS = os.environ.get("VOICE_AGENT_REPLY_TOOLS", "0").strip().lower() in ("0", "false", "no", "")
 # Review 2026-12-19: the first pattern matched only <name>{json}</name>. A missing closing tag, a
 # self-closing tag or plain text inside meant no hang-up, and with no <say> the raw tag was spoken.
-ACTION_RX = re.compile(r"<(end_call|voicemail_detected)\b[^>]*?(?:/>|>(.*?)(</\1\s*>|\Z))", re.S | re.I)
-ACTION_SCRAP_RX = re.compile(r"<\s*/?\s*(?:end_call|voicemail_detected)\b[^>]*>?", re.I)
-END_CALL_KEYS = ("outcome", "reason", "temperature", "not_qualified_reasons", "follow_up_when", "model_outcome")
+ACTION_RX = re.compile(r"<(end_call|voicemail_detected|transfer)\b[^>]*?(?:/>|>(.*?)(</\1\s*>|\Z))", re.S | re.I)
+ACTION_SCRAP_RX = re.compile(r"<\s*/?\s*(?:end_call|voicemail_detected|transfer)\b[^>]*>?", re.I)
+END_CALL_KEYS = ("outcome", "reason", "temperature", "not_qualified_reasons", "follow_up_when", "model_outcome",
+                 "ending", "email")
 OUTCOMES = ("pass_off", "not_qualified", "callback", "stop_request", "wrong_person", "other")
 
 
-def _actions_prompt() -> str:
+def _actions_prompt(jake: bool = False) -> str:
+    if jake:
+        return (
+            "# Actions\n"
+            "You have no tools. An action is a short tag written AFTER </say>, in the same reply. It is never spoken.\n"
+            "- End the call: <say>the script's last line</say><end_call>{\"outcome\": \"callback\", \"ending\": \"D\", "
+            "\"reason\": \"check back Friday\"}</end_call>. \"outcome\" is one of pass_off (ending B), not_qualified (ending C), "
+            "callback (ending D, a set callback, or back to Zack by text), stop_request (ending E), wrong_person, other. "
+            "\"ending\" is A, B, C, D or E when one was used. \"reason\": one short line for the CRM. "
+            "Add \"follow_up_when\" with the day and time the seller agreed to, and \"email\" when they gave one.\n"
+            "- Live transfer (ending A only, and only when the CALL STATE note says ending A): "
+            "<say>[calm] Okay. Stay on with me, I'm bringing him on now.</say><transfer>{\"email\": \"the email they gave\"}</transfer>. "
+            "The system dials the specialist. If he joins, the system introduces him and you are done. If he does not, the system tells you, "
+            "and you go on with ending B.\n"
+            "- Voicemail greeting, an automated message, or a call-screening assistant: write only "
+            "<voicemail_detected>{\"kind\": \"voicemail\"}</voicemail_detected> with no <say> at all. Jake never leaves a message.\n"
+            "Never write a tag on an ordinary reply, and never inside <say>.\n")
     end = next(t for t in REPLY_TOOLS if t["name"] == "end_call")
     vm = next(t for t in REPLY_TOOLS if t["name"] == "voicemail_detected")
     props = end["input_schema"]["properties"]
@@ -408,7 +439,15 @@ def take_actions(outside: str, spoken: str | None = None) -> tuple[list, str]:
             inp.pop("not_qualified_reasons", None)
         if "follow_up_when" in inp:
             inp["follow_up_when"] = str(inp["follow_up_when"])[:120]
+        if str(inp.get("ending", "")).strip().upper() in ("A", "B", "C", "D", "E"):
+            inp["ending"] = str(inp["ending"]).strip().upper()
+        else:
+            inp.pop("ending", None)
+        if "email" in inp:
+            inp["email"] = str(inp["email"])[:120]
         inp["reason"] = str(inp.get("reason") or "")[:300]
+    elif name == "transfer":
+        inp = {"email": str(inp.get("email") or "")[:120]}
     else:
         kind = inp.get("kind")
         inp = {"kind": kind if kind in ("voicemail", "automated", "call_screening") else "voicemail"}
@@ -427,26 +466,38 @@ TRACK_SCHEMA = {
     "required": ["answers"], "additionalProperties": False,
 }
 FIELD_GUIDE = "\n".join(f"- {k}: {d}" for k, d in SLOT_DESCRIPTIONS.items())
-TRACK_SYSTEM = (
+_TRACK_HEAD = (
     "You keep the notes for a phone call between a rep and a home seller. You get the rep's last line, what the "
     "seller just said, and the notes so far. Return ONLY the fields the seller stated or corrected in what they "
     "just said, in the seller's own terms and as short as possible (condition_1_10: \"6\"). Money in digits "
     "(total_owed: \"150000\"). Use \"declined\" if they refused to answer the rep's question, \"n/a\" if it "
     "plainly does not apply. Never guess, never copy a value that is already in the notes unchanged, never take a "
     "fact from the rep's line unless the seller confirmed it. If nothing new was said, return an empty list.\n\n"
-    "Fields:\n" + FIELD_GUIDE)
+    "Fields:\n")
+TRACK_SYSTEM = _TRACK_HEAD + FIELD_GUIDE
+
+
+def _track_spec(fields: dict | None) -> tuple[str, dict]:
+    if not fields:
+        return TRACK_SYSTEM, TRACK_SCHEMA
+    schema = json.loads(json.dumps(TRACK_SCHEMA))
+    schema["properties"]["answers"]["items"]["properties"]["field"]["enum"] = list(fields)
+    return _TRACK_HEAD + "\n".join(f"- {k}: {d}" for k, d in fields.items()), schema
 
 
 async def track_answers(client: AsyncAnthropic, model: str, last_sam: str, seller: str, known: dict,
-                        timeout: float = 8.0) -> dict | None:
-    """New or corrected answers in the seller's last turn, or None on timeout/error."""
+                        timeout: float = 8.0, fields: dict | None = None) -> dict | None:
+    """New or corrected answers in the seller's last turn, or None on timeout/error.
+    `fields` = this call's own field list (Jake); default is Sam's."""
+    system, schema = _track_spec(fields)
+    allowed = fields or SLOT_DESCRIPTIONS
     try:
         r = await asyncio.wait_for(client.messages.create(
             model=model,
-            max_tokens=600,
+            max_tokens=900 if fields else 600,
             thinking={"type": "disabled"},
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": TRACK_SCHEMA}},
-            system=TRACK_SYSTEM,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
+            system=system,
             messages=[{"role": "user", "content":
                        f"Notes so far: {json.dumps(known) if known else '(none)'}\n\n"
                        f"Rep's last line: {last_sam or '(none)'}\n\nSeller just said: {seller[-3000:]}"}],
@@ -455,7 +506,7 @@ async def track_answers(client: AsyncAnthropic, model: str, last_sam: str, selle
             return None
         out = json.loads(next((b.text for b in r.content if b.type == "text"), "") or "{}")
         return {a["field"]: str(a["value"]).strip() for a in out.get("answers", [])
-                if a.get("field") in SLOT_DESCRIPTIONS and str(a.get("value", "")).strip()}
+                if a.get("field") in allowed and str(a.get("value", "")).strip()}
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 - a missed note is caught by the after-call extraction

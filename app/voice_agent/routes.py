@@ -22,7 +22,7 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from app import db
@@ -30,7 +30,7 @@ from app import twilio_telephony as tw
 from app.config import get_settings
 from app.phone_admin import require_admin
 
-from . import live, postcall
+from . import jake as jk, live, postcall, transfer as xfer
 from .realtime import RealtimeCallSession, is_realtime
 from .session import MAX_CALL_SECS, CallSession, Lead
 
@@ -120,6 +120,25 @@ class TestCallIn(BaseModel):
     hbs_name: str = "Mike"
     tone: str = ""   # "on" = tone tags with the eased step-down; blank/"off" = steady voice
     voice: str = ""  # blank = the default voice (Will); "nick" = ElevenLabs Nick; "patrick" = ElevenLabs Boston Patrick; an ElevenLabs voice id; "bland" = Bland's voice
+    # --- Jake (AI Bot Call Script v13) is the default script. script="sam" = the older Sam (FUS v5.3) path
+    script: str = ""
+    opener: str = ""          # "appointment" (default), "call_now", "inbound"
+    seller_type: str = ""     # "auction" / "no_auction"; blank = auction when sale_date is given
+    sale_date: str = ""       # the sale date on our record, if any
+    address: str = ""         # full address for the transfer introduction (else the street)
+    zillow_value: str = ""    # house value on the lead: feeds the pass-off / dead-deal decision
+    realtor_value: str = ""
+    propstream_value: str = ""
+    market_pending: str = ""  # market condition: Zillow pending rate in % (e.g. "16"), and days on market
+    market_dom: str = ""
+    sold_30: str = ""         # market velocity: homes sold in the last 30 / 90 / 180 days
+    sold_90: str = ""
+    sold_180: str = ""
+    hbs_number: str = ""      # the specialist's callback number said in ending B (blank = the number Jake calls from)
+    slot_a: str = ""          # the two times offered in ending B (blank = worked out from the clock)
+    slot_b: str = ""
+    transfer_to: str = ""     # ending A: the specialist's phone. Must be in VOICE_AGENT_TEST_NUMBERS in this build
+    force_ending: str = ""    # test calls: "A".."E" makes the decision land on that ending
     mode: str = ""   # "free" = goal-led; blank/"script" = the script in order; "realtime" / "realtime-script" = speech-to-speech model
 
 
@@ -138,6 +157,13 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
         raise HTTPException(503, "VOICE_AGENT_FROM / TWILIO_FROM not set")
     await _ensure_table()
     vars_ = body.model_dump(exclude={"to"})
+    if jk.jake_mode(vars_):
+        if vars_.get("transfer_to"):
+            xto = _us_e164(vars_["transfer_to"])
+            if not xto or xto not in _allowlist() or xto == to:
+                raise HTTPException(403, "transfer_to must be a different number from VOICE_AGENT_TEST_NUMBERS (test-only build)")
+            vars_["transfer_to"], vars_["transfer_from"] = xto, from_
+        vars_.update(_jake_defaults(vars_, from_))
     from .agents_api import apply_saved   # the voice saved on the /agents page (a voice named here wins)
     vars_ = await apply_saved(vars_)
     sess = (RealtimeCallSession if is_realtime(vars_) else CallSession)(Lead(to=to, vars=vars_))
@@ -182,6 +208,45 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
         raise
     _spawn(_reap(sess))
     return {"id": sess.id, "call_sid": sess.call_sid, "to": to, "from": from_}
+
+
+def _say_phone(e164: str) -> str:
+    d = re.sub(r"\D", "", e164)[-10:]
+    return f"{d[:3]}, {d[3:6]}, {d[6:]}" if len(d) == 10 else e164
+
+
+def _jake_defaults(v: dict, from_: str, now: float | None = None) -> dict:
+    """Ending B needs two times and the specialist's number. On a test call they come from the clock
+    (US Eastern) and the number Jake calls from, unless the caller of this endpoint gave them."""
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    t = dt.datetime.fromtimestamp(now or time.time(), ZoneInfo("America/New_York"))
+    out = {}
+    if not v.get("slot_a") or not v.get("slot_b"):
+        if t.hour < 14:
+            a, b = "today at 4 PM", "tomorrow at 10 AM"
+        else:
+            a, b = "tomorrow at 10 AM", "tomorrow at 2 PM"
+        out["slot_a"], out["slot_b"] = v.get("slot_a") or a, v.get("slot_b") or b
+    if not v.get("hbs_number"):
+        out["hbs_number"] = _say_phone(from_)
+    return out
+
+
+@router.get("/api/voice-agent/audio/{name}")
+async def transfer_audio(name: str):
+    """Jake's transfer introduction, fetched by Twilio. The name is a one-time random token."""
+    hit = xfer.AUDIO.get(name.removesuffix(".wav"))
+    if not hit or hit[0] < time.time():
+        raise HTTPException(404, "not found")
+    return Response(hit[1], media_type="audio/wav")
+
+
+@router.api_route("/api/voice-agent/announce/{token}", methods=["GET", "POST"])
+async def transfer_announce(token: str):
+    if token not in xfer.AUDIO:
+        raise HTTPException(404, "not found")
+    return Response(xfer.announce_twiml(token), media_type="text/xml")
 
 
 @router.post("/api/voice-agent/status")

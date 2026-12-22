@@ -1,5 +1,7 @@
 """Offline tests for our own voice agent (no network, no API spend)."""
 from __future__ import annotations
+import os as _os
+_os.environ.setdefault("VOICE_AGENT_SCRIPT", "sam")   # these tests were written for Sam's path; Jake's tests name "script": "jake"
 
 import asyncio
 import base64
@@ -2216,3 +2218,259 @@ def test_failed_goodbye_on_a_complete_pass_off_is_still_a_pass_off(monkeypatch):
         return sess.outcome["outcome"]
     assert asyncio.run(run([])) == "pass_off"
     assert asyncio.run(run(["total_owed"])) == "pass_off_blocked"
+
+
+# ----------------------------------------------------------------------------- Jake (AI Bot Call Script v13)
+JAKE_LEAD = {"script": "jake", "seller_first_name": "Linda", "street": "Maple Street", "beds": "3", "baths": "2",
+             "sqft": "1,400", "sale_date": "January 4", "hbs_name": "Mike", "zillow_value": "200000"}
+JAKE_SAID = [   # Jake's lines, as the script writes them, in order (auction set)
+    "So listen, Linda, this first part is pretty basic. I just want to find out a little about the house, to see if we're even a fit. Would that help?",
+    "Are you the owner, or are you helping someone out with this?", "Okay… and who's on title? Just you, or anybody else?",
+    "Alright, Linda, let's talk about the house itself. I'm showing 3 beds, 2 baths. Does that sound right?",
+    "Got it. And is the property occupied or vacant right now?",
+    "Okay, makes sense. A 10 is brand new… And a 1 is a full teardown. Which one sounds closest to your place?",
+    "A five… okay. What makes it a five?",
+    "Gotcha. And is there anything bigger going on with it? Any roof or water leaks?… Fire damage?… Mold?",
+    "Okay, good to know. And anything updated in the last five years?",
+    "Okay, Linda. I just want to make sure this is something we can actually buy… So a couple quick numbers.",
+    "Do you know what date the sale is set for?",
+    "Alright. Now, the total payoff… Do you have a rough idea of what's owed all together?",
+    "Okay, about a hundred and twenty… And what's included in that? Just the mortgage, or other stuff too?",
+    "Okay. And about how many months behind is it?",
+    "Got it. Last one, and no judgment at all… have you ever filed bankruptcy, or is anything going on with that right now?",
+    "Okay. I really appreciate you walking me through all that, Linda.",
+]
+JAKE_ANSWERS = {"decision_maker": "owner", "on_title": "just me", "property_details": "3/2 1400 confirmed",
+                "occupancy": "owner lives there", "condition_1_10": "5", "updates": "none", "sale_date": "January 4",
+                "months_behind": "6", "bankruptcy": "never",
+                **{k: "no" for k in ("bp_roof", "bp_fire", "bp_mold", "bp_foundation", "bp_floors", "bp_plumbing",
+                                     "bp_electrical", "bp_pests", "bp_cleanout", "bp_code", "bp_permits")}}
+
+
+def _jake_call(lead=None, said=JAKE_SAID, **answers):
+    from app.voice_agent.jake import JakeChecklist
+    c = JakeChecklist({**JAKE_LEAD, **(lead or {})})
+    for line in said:
+        c.mark_said(line)
+    c.record({**JAKE_ANSWERS, **answers})
+    return c
+
+
+def test_jake_prompt_is_the_two_documents_and_nothing_of_sams():
+    from app.voice_agent import llm
+    blocks = llm.build_system(dict(JAKE_LEAD))
+    static, lead = blocks[0]["text"], blocks[1]["text"]
+    assert "AI Bot Call Script (Jake) v13" in static and "AI Bot Objection Buckets (Jake) v13" in static
+    assert "A 10 is brand new." in static and "I'm an assistant with Auction Proof." in static
+    assert "[OPEN" not in static and "Notes For Review" not in static
+    import re as _re
+    assert "NEPQ" not in static and "FUS Call Script" not in static and not _re.search(r"\bSam\b", static)
+    assert "<transfer>" in static and "[empathetic]" in static          # the action and the nine tones
+    assert "not an AI" in static and "INTERNAL TEST" not in lead        # the script's own line for the AI question
+    assert "Seller type: auction set" in lead and "appointment" in lead
+    assert llm.expressive_mode(dict(JAKE_LEAD)) and not llm.expressive_mode({**JAKE_LEAD, "tone": "off"})
+    assert _re.search(r"\bSam\b", llm.build_system({"seller_first_name": "Linda", "script": "sam"})[0]["text"])
+
+
+
+def test_jake_checklist_follows_the_script_and_the_seller_type():
+    from app.voice_agent.jake import JakeChecklist, fixed_lines, opener_kind, transfer_intro
+    c = JakeChecklist(dict(JAKE_LEAD))                                  # auction set: no "Why Now"
+    assert "motivation" not in c.missing() and "mortgage_status" not in c.missing() and "months_behind" in c.missing()
+    n = JakeChecklist({**JAKE_LEAD, "sale_date": "", "seller_type": "no_auction"})
+    assert "motivation" in n.missing() and "importance_now" in n.missing() and "months_behind" not in n.missing()
+    n.record({"mortgage_status": "behind"})
+    assert "months_behind" in n.missing() and "sale_date" in n.missing()
+    assert c.missing()[0] == "status_frame" and "Status Frame" in c.note() and "No DECISION yet" in c.note()
+    assert fixed_lines(JAKE_LEAD)["opener"] == "Hey, Linda?" and opener_kind({"opener": "Call Now"}) == "call_now"
+    assert fixed_lines({**JAKE_LEAD, "opener": "inbound"})["opener"] == "Hello, this is Jake."
+    assert transfer_intro(JAKE_LEAD) == "Mike, I've got Linda on with me about Maple Street… Linda, you're in good hands. I'll let you two talk."
+
+
+def test_jake_pointer_knows_where_he_is_and_what_he_skipped():
+    from app.voice_agent.jake import JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    assert c.mark_said(JAKE_SAID[0]) == ["status_frame"] and c.done("status_frame")
+    c.mark_said(JAKE_SAID[1])                                            # asked "are you the owner": the answer is not noted yet
+    n = c.note()
+    assert "The last script step you said: 2. Owner" in n and "your next line is: 2. Title" in n and "SKIPPED" not in n
+    c.record({"decision_maker": "owner"})
+    c.mark_said(JAKE_SAID[4])                                            # jumped to "occupied or vacant": title and the property were never said
+    n = c.note()
+    assert "Still open from earlier" in n and "2. Title" in n and "3. Confirm The Property" in n and "nothing is dropped" in n
+    assert c.ending() is None and "No DECISION yet" in n                 # nothing ends while a step is open
+    c.mark_said(JAKE_SAID[2])
+    c.mark_said(JAKE_SAID[2])                                            # asked twice with no answer: never a third time
+    assert c.done("on_title") and "on_title" not in c.missing()
+    c.pointer_on = False                                                 # the call went on in Spanish: lines that only need saying stop counting
+    assert c.done("numbers_bridge") and not c.done("total_owed")
+
+
+def test_jake_pointer_tracks_every_item_of_the_big_problems_list():
+    from app.voice_agent.jake import BIG_ITEMS, JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID[:8]:
+        c.mark_said(line)
+    c.record({"bp_roof": "yes, leaks in the back bedroom", "bp_fire": "no", "bp_mold": "no"})      # the seller cut in after three items
+    assert len(c.open_items()) == len(BIG_ITEMS) - 3 and not c.done("big_problems")
+    n = c.note()
+    assert "Big-problems items with NO answer" in n and "And the rest: foundation problems, soft or sagging floors" in n
+    assert c.slots["big_problems"].startswith("roof or water leaks: yes")
+    c.record({k: "no" for k in c.open_items()})
+    assert c.done("big_problems") and "Big-problems items with NO answer" not in c.note()
+    assert c.slots["big_problems"] == "roof or water leaks: yes, leaks in the back bedroom"
+    assert c.record({"asking_price": "200000"}) == []                    # not one of Jake's fields
+
+
+def test_jake_decision_stops_only_when_it_is_clear():
+    def ending(lead=None, said=JAKE_SAID, **answers):
+        return _jake_call(lead, said, **answers)
+    assert ending().ending() is None                                     # the payoff is still missing
+    assert ending(said=JAKE_SAID[:-1], total_owed="120000").ending() is None      # the last bridge line was not said yet
+    assert ending(total_owed="120000").ending() == "B"                   # 120k + repairs + costs on a 200k house: pass-off
+    assert ending(total_owed="290000").ending() == "C"                   # owes far more than the house: dead deal
+    assert "ending C" in ending(total_owed="290000").note() and ending(total_owed="290000").blockers()
+    assert ending({"zillow_value": ""}, total_owed="290000").ending() == "B"      # no house value on file: pass-off
+    assert ending(total_owed="declined").ending() == "B"                 # no payoff number: pass-off
+    c = ending(total_owed="120000")
+    c.transfer_ready = True
+    assert c.ending() == "A" and "transfer action" in c.note()
+    c.transfer_failed = True
+    assert c.ending() == "B" and "did not pick up" in c.note()
+    assert ending({"force_ending": "c"}).ending() == "C"                 # a test call can force any ending
+
+
+def test_jake_tones_map_to_voice_phrases_and_ease_back():
+    from app.voice_agent.tone import ReplyTone, ToneLadder
+    t = ToneLadder(jake=True)
+    assert t.plan("casual") == (None, None) and t.plan("neutral") == (None, None)
+    assert t.plan("curious") == ("curious, a little slower", None)
+    assert t.plan("cheerful") == (None, None)                            # not one of the nine: never voiced
+    open_, hold = t.plan("empathetic")
+    out = ReplyTone(open_, hold).voice("Okay… I'm sorry you're dealing with that. And has the lender sent anything about a sale date?", True)
+    assert out.startswith("[speaking gently and softly] Okay…") and "[still gentle and soft] And has the lender" in out
+    assert t.plan("neutral") == ("speaking gently", None)                # the reply after it is eased, not snapped
+    assert t.plan("neutral") == (None, None)                             # then the plain voice
+    t.plan("concerned")
+    assert t.plan("direct") == ("matter-of-fact", None)                  # pushback is answered straight
+    assert t.plan("warm") == ("warm and friendly", None)
+
+
+def test_jake_actions_transfer_and_ending():
+    from app.voice_agent.llm import SayGate, take_actions
+    g = SayGate()
+    spoken = g.feed("<say>[calm] Okay. Stay on with me, I'm bringing him on now.</say><transfer>{\"email\": \"linda@example.com\"}</transfer>") + g.finish()
+    assert spoken.strip() == "[calm] Okay. Stay on with me, I'm bringing him on now."
+    acts, rest = take_actions(g.outside, spoken)
+    assert acts == [("txt_0", "transfer", {"email": "linda@example.com"})] and not rest.strip()
+    acts, _ = take_actions('<end_call>{"outcome": "stop_request", "ending": "e", "reason": "asked to stop"}</end_call>', "Take care.")
+    assert acts[0][2]["ending"] == "E" and acts[0][2]["outcome"] == "stop_request"
+    assert take_actions("I should not write <transfer>{}</transfer> yet", "And who's on title?")[0] == []
+
+
+def test_jake_session_uses_his_script_settings(monkeypatch):
+    import asyncio
+    from app.voice_agent.session import CallSession, Lead
+
+    async def run():
+        s = CallSession(Lead(to="+15555550100", vars=dict(JAKE_LEAD, transfer_to="+15555550101", transfer_from="+15555550102")))
+        assert s.jake and s.expressive and s.rant_check_secs == 90 and s.checklist.transfer_ready
+        assert s._voice_out("[concerned] Okay… so that's twelve days from now.", True).startswith("[speaking slowly and softly, with concern] Okay…")
+        sam = CallSession(Lead(to="+15555550100", vars={"seller_first_name": "Linda"}))
+        assert not sam.jake and sam.rant_check_secs != 90 and not sam.transfer_to
+    asyncio.run(run())
+
+
+def test_live_transfer_moves_the_seller_only_after_a_person_answers(monkeypatch):
+    import asyncio
+    from app.voice_agent import transfer as xfer
+
+    def make(statuses):
+        calls, it = [], iter(statuses)
+
+        async def rest(method, path, data=None):
+            calls.append((method, path, data))
+            if method == "POST" and path == "/Calls.json":
+                return {"sid": "CAspec"}
+            if method == "GET" and path == "/Calls/CAspec.json":
+                return next(it)
+            if path.startswith("/Conferences.json"):
+                return {"conferences": [{"sid": "CF1"}]}
+            if path.endswith("/Participants.json"):
+                return {"participants": [{}, {}]}
+            return {}
+
+        async def hang(sid):
+            calls.append(("HANGUP", sid, None))
+        monkeypatch.setattr(xfer.tw, "_rest", rest)
+        monkeypatch.setattr(xfer.tw, "hangup_call", hang)
+        monkeypatch.setattr(xfer.tw, "public_url", lambda p: "https://x.test" + p)
+        return calls
+
+    async def go(statuses, intro=None):
+        calls, events = make(statuses), []
+        ok = await xfer.warm_transfer(seller_call_sid="CAseller", to="+15555550101", from_="+15555550102", room="jake-1",
+                                      intro_ulaw=intro, on_event=lambda k, **kw: events.append(k), poll=0.001)
+        await asyncio.sleep(0.05)
+        return ok, calls, events
+
+    ok, calls, events = asyncio.run(go([{"status": "ringing"}, {"status": "in-progress", "answered_by": "human"}], intro=b"\xff" * 800))
+    assert ok and ("POST", "/Calls/CAseller.json", {"Twiml": xfer.conference_twiml("jake-1")}) in calls
+    assert calls[0][2]["MachineDetection"] == "Enable" and "transfer_intro_played" in events
+    ann = next(c for c in calls if c[1] == "/Conferences/CF1.json")[2]["AnnounceUrl"]
+    token = ann.rsplit("/", 1)[1]
+    assert xfer.AUDIO[token][1][:4] == b"RIFF" and token in xfer.announce_twiml(token)
+
+    for bad in ([{"status": "ringing"}, {"status": "no-answer"}],
+                [{"status": "in-progress", "answered_by": "machine_start"}]):
+        ok, calls, events = asyncio.run(go(bad))
+        assert not ok and ("HANGUP", "CAspec", None) in calls                   # nobody there, or a mailbox
+        assert not any(c[1] == "/Calls/CAseller.json" for c in calls)           # the seller's call was never touched
+
+
+def test_jake_defaults_for_ending_b():
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    from app.voice_agent.routes import _jake_defaults
+    morning = dt.datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York")).timestamp()
+    evening = dt.datetime(2026, 12, 23, 18, 0, tzinfo=ZoneInfo("America/New_York")).timestamp()
+    assert _jake_defaults({}, "+18633493709", morning) == {"slot_a": "today at 4 PM", "slot_b": "tomorrow at 10 AM", "hbs_number": "863, 349, 3709"}
+    assert _jake_defaults({}, "+18633493709", evening)["slot_a"] == "tomorrow at 10 AM"
+    assert _jake_defaults({"slot_a": "Friday at 3", "slot_b": "Monday at 9", "hbs_number": "x"}, "+18633493709") == {}
+
+
+def test_jake_is_the_default_script(monkeypatch):
+    from app.voice_agent import llm
+    from app.voice_agent.jake import jake_mode
+    monkeypatch.delenv("VOICE_AGENT_SCRIPT", raising=False)
+    monkeypatch.delenv("VOICE_AGENT_MODE", raising=False)
+    assert jake_mode({}) and jake_mode({"seller_first_name": "Linda"}) and jake_mode(None)
+    assert "AI Bot Call Script (Jake) v13" in llm.build_system({"seller_first_name": "Linda"})[0]["text"]
+    assert not jake_mode({"script": "sam"}) and not jake_mode({"mode": "free"}) and not jake_mode({"mode": "realtime"})
+    monkeypatch.setenv("VOICE_AGENT_SCRIPT", "sam")
+    assert not jake_mode({}) and jake_mode({"script": "jake"})
+
+
+def test_jake_decision_uses_the_market_numbers_on_the_lead():
+    from app.voice_agent.jake import JakeChecklist
+
+    def verdict(**lead):
+        return _jake_call(lead, total_owed="150000").verdict()
+    plain, slow = verdict(), verdict(sold_30="2", sold_90="30", sold_180="70", market_pending="5", market_dom="120")
+    assert plain.market_factor == 1.0 and slow.market_factor < 1.0       # a market that has slowed discounts the value
+    assert slow.owed_share > plain.owed_share and plain.costs > 0        # the fixed costs apply on every call
+
+
+def test_jake_circles_back_to_open_questions_before_the_ending():
+    c = _jake_call(said=[x for i, x in enumerate(JAKE_SAID[:-1]) if i != 2], total_owed="120000", on_title="")   # "who's on title" never said
+    c.slots.pop("on_title", None)
+    c.slots.pop("bankruptcy", None)                                      # asked, and the seller talked about something else
+    n = c.note()
+    assert "CIRCLE BACK before the ending" in n and "2. Title" in n and "5. Bankruptcy" not in n.split("CIRCLE BACK")[1]
+    assert "your next line is: 2. Title" in n and "5. Bridge Into The Ending →" not in n.split("CIRCLE BACK")[0]
+    assert c.ending() is None                                            # no ending while anything is open
+    c.mark_said(JAKE_SAID[2])
+    c.record({"on_title": "just me", "bankruptcy": "never"})
+    assert "CIRCLE BACK" not in c.note() and "5. Bridge Into The Ending" in c.note()
+    c.mark_said(JAKE_SAID[-1])
+    assert c.ending() == "B"
