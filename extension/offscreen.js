@@ -1,8 +1,8 @@
 // The hidden phone page. It holds the phone line (a Twilio Device registered as the signed-in
 // agent), so a passed-off call rings with no tab open. It can use only chrome.runtime here.
 const state = { signedIn: false, registered: false, available: true, micOk: false, online: navigator.onLine, serverOk: true, down: false,
-  identity: "", name: "", error: "", call: null };
-let base = "", device = null, call = null, tokenTimer = null, missedBeats = 0, notReadySince = 0;
+  identity: "", name: "", error: "", lineError: "", call: null };
+let base = "", device = null, call = null, tokenTimer = null, missedBeats = 0, notReadySince = 0, tries = 0, connecting = false;
 
 // "down" = this agent would miss a pass-off: no internet, CRM unreachable, phone line off, signed out or no mic.
 // It is only raised after 20 s, so a short blip (a Wi-Fi hop, a token refresh) doesn't cry wolf.
@@ -25,6 +25,12 @@ async function micAllowed() {
 }
 
 async function connect() {
+  if (connecting) return;                       // one attempt at a time: overlapping ones only add load
+  connecting = true;
+  try { await connectOnce(); } finally { connecting = false; }
+}
+
+async function connectOnce() {
   clearTimeout(tokenTimer);
   state.micOk = await micAllowed();
   let cfg;
@@ -36,24 +42,26 @@ async function connect() {
   } catch (e) {
     state.error = "Can't reach the CRM: " + (e.message || e); state.registered = false; publish(); return retry(15000);
   }
-  state.signedIn = true; state.identity = cfg.identity; state.error = "";
+  state.signedIn = true; state.identity = cfg.identity; state.error = state.lineError;
   try {
     if (device) { device.updateToken(cfg.twilio_token); if (device.state !== "registered") await device.register(); }
     else {
       device = new Twilio.Device(cfg.twilio_token, { closeProtection: false, codecPreferences: ["opus", "pcmu"] });
-      device.on("registered", () => { state.registered = true; state.error = ""; publish(); beat(); });
-      device.on("unregistered", () => { state.registered = false; publish(); if (!call) retry(5000); });   // get the line back
-      device.on("error", (e) => { state.error = (e && e.message) || String(e); publish(); });
+      device.on("registered", () => { state.registered = true; state.error = ""; state.lineError = ""; tries = 0; publish(); beat(); });
+      device.on("unregistered", () => { state.registered = false; publish(); if (!call) retry(Math.min(120000, 10000 * 2 ** tries++)); });   // get the line back, backing off
+      // the reason the line is down stays on screen until the line is back (a retry must not wipe it)
+      device.on("error", (e) => { state.lineError = ((e && e.code) ? e.code + ": " : "") + ((e && e.message) || String(e)); state.error = state.lineError; publish(); });
       device.on("tokenWillExpire", () => connect());
       device.on("incoming", onIncoming);
       await device.register();
     }
   } catch (e) {
-    state.error = "Phone line failed: " + (e.message || e); state.registered = false; publish(); return retry(20000);
+    state.lineError = "Phone line failed: " + (e.message || e); state.error = state.lineError; state.registered = false; publish();
+    return retry(Math.min(120000, 10000 * 2 ** tries++));        // 10 s, 20 s, 40 s ... up to 2 min
   }
   publish();
 }
-function retry(ms) { clearTimeout(tokenTimer); tokenTimer = setTimeout(connect, ms); }
+function retry(ms) { clearTimeout(tokenTimer); tokenTimer = setTimeout(() => { tokenTimer = null; connect(); }, ms); }
 
 async function beat() {
   if (!state.signedIn) return;
@@ -74,7 +82,7 @@ setInterval(async () => {
   const mic = await micAllowed();
   if (mic !== state.micOk) { state.micOk = mic; publish(); }
   if (state.online !== navigator.onLine) { state.online = navigator.onLine; publish(); }
-  if (state.signedIn && !state.registered && !call) connect();      // the line dropped and didn't come back by itself
+  if (state.signedIn && !state.registered && !call && !tokenTimer) connect();   // dropped, and no retry is already waiting
   beat();
 }, 30000);
 
@@ -105,7 +113,7 @@ chrome.runtime.onMessage.addListener((m, _s, reply) => {
   if (m.type === "hangup" && call) call.disconnect();
   if (m.type === "mute" && call) { call.mute(!!m.on); state.call.muted = !!m.on; publish(); }
   if (m.type === "setAvailable") { state.available = !!m.available; publish(); beat(); }
-  if (m.type === "refresh") connect();
+  if (m.type === "refresh") { tries = 0; if (!state.registered) connect(); }      // nothing to do while the line is up
   return false;
 });
 
