@@ -23,7 +23,7 @@ $("mic").addEventListener("click", async () => {
   } catch (e) { $("micHelp").hidden = false; }
   check();
 });
-$("login").addEventListener("click", () => chrome.tabs.create({ url: base + "/" }));
+$("login").addEventListener("click", () => chrome.tabs.create({ url: base + "/auth/signin" }));
 window.addEventListener("focus", check);
 
 (async () => {

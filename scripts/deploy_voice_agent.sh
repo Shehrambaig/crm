@@ -21,9 +21,11 @@ chmod 600 "$KEY" 2>/dev/null || true
 echo "==> shipping app/voice_agent only"
 rsync -az -e "$SSH" --delete --exclude='__pycache__/' --exclude='*.pyc' \
   "$DIR/app/voice_agent/" "$HOST:/home/ubuntu/crm/app/voice_agent/"
+echo "==> shipping app/auth_sso.py (sign in with Google / Slack)"
+rsync -az -e "$SSH" "$DIR/app/auth_sso.py" "$HOST:/home/ubuntu/crm/app/auth_sso.py"
 
 echo "==> syncing voice-agent env (values never printed)"
-grep -E '^(ELEVENLABS_API_KEY|anthropic_voice|VOICE_AGENT_[A-Z_]+)=' "$DIR/.env" | $SSH "$HOST" '
+grep -E '^(ELEVENLABS_API_KEY|anthropic_voice|VOICE_AGENT_[A-Z_]+|GOOGLE_OAUTH_CLIENT_ID|GOOGLE_OAUTH_CLIENT_SECRET|SLACK_TEAM_ID)=' "$DIR/.env" | $SSH "$HOST" '
   umask 077
   cd /home/ubuntu/crm
   cp .env ".env.bak.voice.$(date +%s)"
@@ -68,8 +70,10 @@ if "/api/voice-agent/status" not in s:
     s = s.replace("_OPEN_EXACT = {", "_OPEN_EXACT = {\n    \"/api/voice-agent/status\",  # Twilio status callback, signature-verified", 1); changed = True
 if "voice_agent_routes" not in s:
     s += "\n\n# --- own voice agent (test-only) ---\nfrom app.voice_agent import routes as voice_agent_routes  # noqa: E402\napp.include_router(voice_agent_routes.router)\n"; changed = True
+if "auth_sso" not in s:
+    s += "\n\n# --- sign in with Google / Slack (/auth/*) ---\nfrom app import auth_sso  # noqa: E402\napp.include_router(auth_sso.router)\n"; changed = True
 open(p, "w").write(s)
-print("  main.py patched" if changed else "  main.py already had the voice agent")
+print("  main.py patched" if changed else "  main.py already had the voice agent and the sign-in routes")
 PY
   if ! ./.venv/bin/python -c "
 import app.main

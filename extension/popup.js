@@ -34,7 +34,7 @@ async function load() {
 
 chrome.runtime.onMessage.addListener((m) => { if (m && m.src === "phone" && m.type === "state") render(m.state); });
 $("avail").addEventListener("change", (e) => chrome.runtime.sendMessage({ dst: "sw", type: "setAvailable", available: e.target.checked }));
-$("login").addEventListener("click", () => chrome.tabs.create({ url: base + "/" }));
+$("login").addEventListener("click", () => chrome.tabs.create({ url: base + "/auth/signin" }));
 $("retry").addEventListener("click", () => chrome.runtime.sendMessage({ dst: "phone", type: "refresh" }));
 $("mic").addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") }));
 load();
