@@ -29,7 +29,7 @@ from urllib.parse import urlencode
 import httpx
 from dotenv import dotenv_values
 from fastapi import APIRouter, Cookie
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from app import auth
 from app.config import get_settings
@@ -57,6 +57,12 @@ def _google() -> tuple[str, str]:
 def _slack() -> tuple[str, str]:
     s = get_settings()
     return (s.slack_client_id or _env("SLACK_CLIENT_ID")), (getattr(s, "slack_client_secret", None) or _env("SLACK_CLIENT_SECRET"))
+
+
+def _slack_ready() -> bool:
+    """Slack sign-in is offered only once SLACK_SIGNIN=1: the Slack app needs the redirect address and
+    the openid/email/profile scopes first, and until then Slack refuses every attempt."""
+    return all(_slack()) and _env("SLACK_SIGNIN") == "1"
 
 
 def _base() -> str:
@@ -147,7 +153,7 @@ async def google_callback(code: str | None = None, state: str | None = None, err
 @router.get("/auth/slack/login")
 async def slack_login() -> RedirectResponse:
     cid, secret = _slack()
-    if not (cid and secret):
+    if not _slack_ready():
         return _fail("slack_off")
     params = {"client_id": cid, "redirect_uri": f"{_base()}/auth/slack/callback", "response_type": "code",
               "scope": "openid email profile", "nonce": secrets.token_urlsafe(12)}
@@ -217,5 +223,40 @@ async def signin(error: str | None = None) -> HTMLResponse:
         return f'<a class="b" href="{href}">{label}</a>' if on else f'<a class="b off" aria-disabled="true">{label} (not set up yet)</a>'
     err = f'<div class="err" role="alert">{html.escape(ERRORS.get(error or "", "Sign-in failed. Please try again."))}</div>' if error else ""
     page = (PAGE.replace("__ERR__", err).replace("__GOOGLE__", btn(all(_google()), "/auth/google/login", "Continue with Google"))
-            .replace("__SLACK__", btn(all(_slack()), "/auth/slack/login", "Continue with Slack")))
+            .replace("__SLACK__", btn(_slack_ready(), "/auth/slack/login", "Continue with Slack")))
     return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+# ---- buttons on the CRM's own login screen -------------------------------------------------
+# The web app's login screen has one link, "Sign in with Podio". This small script, loaded by one
+# line in index.html, adds a matching link under it for each provider that is set up. It copies the
+# Podio link's own styling, so it fits whichever build of the web app is live, and does nothing
+# once the web app ships these buttons itself.
+BUTTONS_JS = """(function () {
+  var providers = __PROVIDERS__;
+  function add() {
+    var podio = document.querySelector('a[href$="/api/auth/login"]');
+    if (!podio || document.querySelector('a[data-sso]') || document.querySelector('a[href*="/auth/google/login"]')) return;
+    var after = podio;
+    providers.forEach(function (p) {
+      var a = podio.cloneNode(false);
+      a.href = p.href; a.textContent = "Sign in with " + p.name; a.setAttribute("data-sso", p.name);
+      a.style.marginTop = "12px"; a.style.animationDelay = "";
+      after.insertAdjacentElement("afterend", a); after = a;
+    });
+  }
+  new MutationObserver(add).observe(document.documentElement, { childList: true, subtree: true });
+  add();
+})();"""
+
+
+@router.get("/auth/login-buttons.js")
+async def login_buttons() -> Response:
+    import json
+    providers = []
+    if all(_google()):
+        providers.append({"name": "Google", "href": "/auth/google/login"})
+    if _slack_ready():
+        providers.append({"name": "Slack", "href": "/auth/slack/login"})
+    return Response(BUTTONS_JS.replace("__PROVIDERS__", json.dumps(providers)), media_type="application/javascript",
+                    headers={"Cache-Control": "no-cache"})

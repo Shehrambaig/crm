@@ -43,6 +43,7 @@ def client(monkeypatch):
            "SLACK_CLIENT_SECRET": "ssec", "SLACK_TEAM_ID": "T1"}
     monkeypatch.setattr(auth_sso, "_env", lambda k: env.get(k, ""))
     monkeypatch.setattr(auth_sso, "_slack", lambda: ("sid", "ssec"))
+    monkeypatch.setattr(auth_sso, "_slack_ready", lambda: True)
     monkeypatch.setattr(auth_sso, "_base", lambda: "https://crm.example.com")
     monkeypatch.setattr(auth_sso.httpx, "AsyncClient", _Http)
     monkeypatch.setattr(auth_sso, "pool", lambda: _Pool())
@@ -129,3 +130,14 @@ def test_signin_page_shows_what_is_set_up(client, monkeypatch):
     monkeypatch.setattr(auth_sso, "_env", lambda k: "")
     assert "Continue with Google (not set up yet)" in client.get("/auth/signin").text
     assert "<script" not in client.get("/auth/signin?error=%3Cscript%3E").text.replace("</script>", "")
+
+
+def test_slack_is_offered_only_when_switched_on(client, monkeypatch):
+    monkeypatch.setattr(auth_sso, "_slack_ready", lambda: False)
+    assert client.get("/auth/slack/login").headers["location"].endswith("error=slack_off")
+    assert "Continue with Slack (not set up yet)" in client.get("/auth/signin").text
+    js = client.get("/auth/login-buttons.js")
+    assert js.headers["content-type"].startswith("application/javascript")
+    assert '"/auth/google/login"' in js.text and "/auth/slack/login" not in js.text
+    monkeypatch.setattr(auth_sso, "_slack_ready", lambda: True)
+    assert '"/auth/slack/login"' in client.get("/auth/login-buttons.js").text

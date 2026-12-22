@@ -9,6 +9,7 @@ Everything is in memory: a restart only means the extensions re-announce within 
 """
 from __future__ import annotations
 
+import logging
 import time
 
 from fastapi import APIRouter, Cookie, HTTPException
@@ -17,6 +18,7 @@ from pydantic import BaseModel
 from app import auth
 from app import twilio_telephony as tw
 
+log = logging.getLogger("crm.voice_agent.ext")
 router = APIRouter()
 FRESH_SECS = 75            # two missed heartbeats = gone
 CARD_TTL = 4 * 3600
@@ -34,6 +36,8 @@ def _user(crm_session: str | None) -> dict:
 class BeatIn(BaseModel):
     available: bool = False
     registered: bool = False       # the extension's phone connection is up
+    version: str = ""              # extension version, so we can tell an old copy is still loaded
+    line_error: str = ""           # why the phone line is down, in Twilio's words
 
 
 @router.post("/api/voice-agent/ext/heartbeat")
@@ -43,6 +47,11 @@ async def heartbeat(body: BeatIn, crm_session: str | None = Cookie(default=None)
     a = AGENTS.setdefault(ident, {"last_rung": 0.0})
     a.update(email=user.get("email"), name=user.get("name") or user.get("email") or ident,
              available=bool(body.available and body.registered), seen=time.time())
+    report = (body.version[:20], bool(body.registered), body.line_error[:300])
+    if a.get("report") != report:              # log on change only, not every 30 s
+        a["report"] = report
+        log.info("extension %s v%s line %s%s", ident, report[0] or "?", "UP" if report[1] else "DOWN",
+                 f": {report[2]}" if report[2] else "")
     return {"identity": ident, "name": a["name"], "available": a["available"]}
 
 
