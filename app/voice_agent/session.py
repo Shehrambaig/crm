@@ -1829,6 +1829,10 @@ class CallSession:
         self._ack_only = bool(said.strip()) and "?" not in said and len(_words(said)) <= 3 and not ending
         self.last_sam_text = self.reply_text or self.last_sam_text
         self._lead_in = bool(self.jake and not tool_names and not ending and jk.lead_in_hanging(self.reply_text or ""))
+        if self.jake and jk.RETRACT_RX.search(self.reply_text or ""):
+            gone = self.checklist.retract()
+            if gone:
+                self._ev("notes_retracted", fields=gone)
         if self.jake:
             said = self.checklist.mark_said(self.reply_text or "")     # the pointer: which script steps this reply said
             if said:

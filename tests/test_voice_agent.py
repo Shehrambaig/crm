@@ -2639,3 +2639,28 @@ def test_no_are_you_still_there_while_the_specialist_rings(monkeypatch):
         assert went == []
         sess._transfer_task.cancel()
     asyncio.run(run())
+
+
+def test_a_misheard_answer_does_not_leave_notes_behind():
+    """Call 39: "it's occupied" was heard as "it's auctioned"; a sale date was saved from it and the
+    sale-date question was then skipped."""
+    from app.voice_agent import jake as J, stt
+    assert {"occupied", "vacant"} <= set(stt.KEYTERMS)
+    c = J.JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID:
+        c.mark_said(line)
+        if "occupied or vacant" in line:
+            break
+    c.record({"decision_maker": "owner"}); c.turn_done()
+    c.record({"sale_date": "already happened"}); c.turn_done()          # "it's auctioned"
+    c.turn_done()                                                       # "When did what happen?"
+    c.record({"sale_date": "declined"}); c.turn_done()                  # "What sale?"
+    assert "sale_date" not in c.missing()
+    assert J.RETRACT_RX.search("[calm] Sorry, I may have gotten that wrong. I thought you said the house was auctioned.")
+    assert not J.RETRACT_RX.search("Okay, got it. And is the property occupied or vacant right now?")
+    assert c.retract() == ["sale_date"] and "sale_date" in c.missing()  # the question will be asked properly
+    assert c.slots.get("decision_maker") == "owner"                     # an answer to a question he asked stays
+    c.record({"occupancy": "vacant"})
+    assert c.retract() == []                                            # asked for: not touched
+    p = open("app/voice_agent/prompts/jake_system.md").read()
+    assert "SOUNDS like one of the answers you offered" in p and "Sorry, I may have gotten that wrong." in p

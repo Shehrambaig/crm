@@ -28,6 +28,9 @@ KEYTERMS = [
     "months behind", "auction", "mortgage", "principal", "reverse mortgage", "tenant",
     "Section 8", "appraisal", "listed", "realtor", "title", "deed", "inherited", "septic",
     "foundation", "roof", "sheriff sale", "escrow", "month to month", "PropStream", "payoff",
+    # Everyday answers to the script's either-or questions. Call 39: "it's occupied" came back as "it's auctioned",
+    # because "auction" was on this list and "occupied" was not.
+    "occupied", "vacant", "owner occupied", "rented out", "current", "behind",
 ]
 
 
