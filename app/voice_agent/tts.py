@@ -29,11 +29,15 @@ log = logging.getLogger("voice_agent.tts")
 VOICE_NICK = "xKhbyU7E3bC6T89Kn26c"
 # Voices that can be picked per call by name ("voice": "patrick"). A raw ElevenLabs voice id works too.
 VOICES = {"nick": VOICE_NICK, "patrick": "nrpkgNCrVFdOm3K0SqBQ", "will": "bIHbv24MWmeRgasZH58o",
-          "danny": "W93ubvztnBbrUnasPBDG", "eric": "cjVigY5qzO86Huf0OWal"}   # patrick = "Boston Patrick" (Boston accent, middle aged)
+          "danny": "W93ubvztnBbrUnasPBDG", "eric": "cjVigY5qzO86Huf0OWal",   # patrick = "Boston Patrick" (Boston accent, middle aged)
+          "trevor": "69SAlwj2jajrSXUGnYAA",   # "Trevor - Natural Conversational Authentic" (ElevenLabs library, American, middle aged)
+          "erikson": "zk0X3tA9s2Z6q362UrZs"}  # instant clone of a team member, made 2026-12-23 from his own call recordings
 
 
-# Sam's voice when a call names none. Will since 2026-12-22 (the user's pick); VOICE_AGENT_VOICE=nick puts Nick back.
-DEFAULT_VOICE = VOICES.get(os.environ.get("VOICE_AGENT_VOICE", "will").strip().lower(), VOICES["will"])
+# Sam's voice when a call names none. The Erikson clone since 2026-12-24 (the user's pick: a voice nobody else uses,
+# after "Will sounds generic"). Will was the default 2026-12-22..24; Trevor was set for a few hours and never deployed.
+# VOICE_AGENT_VOICE=will (or trevor, nick) puts an earlier one back.
+DEFAULT_VOICE = VOICES.get(os.environ.get("VOICE_AGENT_VOICE", "erikson").strip().lower(), VOICES["erikson"])
 
 
 def pick_voice(name: str | None) -> str:

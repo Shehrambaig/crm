@@ -320,6 +320,9 @@ class _StubPlayout:
     def end_stream(self):
         pass
 
+    async def fade_out(self):
+        pass
+
     async def clear(self):
         return []
 
@@ -954,16 +957,26 @@ def test_lone_word_under_sam_is_never_a_turn(monkeypatch):
 class FakePlayout:
     def __init__(self):
         self.speaking, self.paused, self.cleared = True, False, False
+        self.ducked, self.faded = False, False
         self.last_voice_frame_at = 0.0
 
     def pause(self):
         self.paused = True
 
     def resume(self):
-        self.paused = False
+        self.paused, self.ducked = False, False
+
+    def duck(self):
+        self.ducked = True
+
+    def unduck(self):
+        self.ducked = False
+
+    async def fade_out(self):
+        self.faded = True
 
     async def clear(self):
-        self.cleared, self.paused = True, False
+        self.cleared, self.paused, self.ducked = True, False, False
         return []
 
 
@@ -1026,26 +1039,169 @@ def test_voice_under_sam_pauses_him_and_no_words_resumes(monkeypatch):
     sess, _ = make_session(monkeypatch)
     sess.svad = object()
     sess.playout = FakePlayout()
+    t0 = time.monotonic()                                     # the seller's voice starts here
+    sess.reply_started = t0 - 2.0
+    sess.vad_speech, sess.speech_onset = True, t0
+
+    def at(secs, text=""):
+        sess.vad_last = t0 + secs if sess.vad_speech else sess.vad_last
+        sess._check_pause(t0 + secs, text)
+
+    at(0.2)
+    assert not sess.playout.ducked and not sess.playout.paused   # 0.2 s of sound is not enough
+    at(0.45)
+    assert sess.playout.ducked and not sess.playout.paused and sess.events[-1]["kind"] == "ducked"   # quieter, still talking
+    at(0.8)
+    assert not sess.playout.paused                            # under a second of voice: he talks on
+    at(1.05)
+    assert sess.playout.paused and sess.events[-1]["kind"] == "paused"   # the voice kept going and no words yet: hold
+    sess.vad_speech = False                                   # the voice stops at 1.05
+    at(1.35)
+    assert sess.playout.paused                                # still waiting to see if words arrive
+    at(1.85)
+    assert not sess.playout.paused and not sess.playout.ducked and sess.events[-1]["why"] == "no_words"
+    sess.vad_speech = True                                    # the same burst of voice carries on
+    at(1.9)
+    assert not sess.playout.paused and not sess.playout.ducked   # one give-way per burst: no flicker
+    sess.speech_onset = t0 + 2.5                              # a new burst
+    at(2.95)
+    assert sess.playout.ducked and not sess.playout.paused
+
+
+def test_a_short_sound_under_sam_never_stops_him(monkeypatch):
+    """Call 40: "Mm-hmm" paused Sam for 0.6 s. Now he gets quieter, keeps talking, and comes back."""
+    sess, _ = make_session(monkeypatch)
+    sess.svad = object()
+    sess.playout = FakePlayout()
     now = time.monotonic()
     sess.reply_started = now - 2.0
-    sess.vad_speech, sess.speech_onset, sess.vad_last = True, now - 0.2, now
+    sess.vad_speech, sess.speech_onset, sess.vad_last = True, now - 0.45, now
     sess._check_pause(now, "")
-    assert not sess.playout.paused                            # 0.2 s of sound is not enough
-    sess.speech_onset = now - 0.45
+    assert sess.playout.ducked and not sess.playout.paused
+    sess.vad_speech, sess.vad_last = False, now - 0.4          # the sound is over
+    sess._check_pause(now, "Mm-hmm.")
+    assert not sess.playout.ducked and not sess.playout.paused
+    assert sess.events[-1]["kind"] == "talked_through" and sess.events[-1]["why"] == "listening"
+    assert not [e for e in sess.events if e["kind"] == "paused"]
+    # a long "yeah, yeah, right" is still only listening: quiet, never held
+    sess.vad_speech, sess.speech_onset, sess.vad_last = True, now - 0.45, now
+    sess._pause_onset = 0.0
     sess._check_pause(now, "")
-    assert sess.playout.paused and sess.events[-1]["kind"] == "paused"
-    sess.vad_speech, sess.vad_last = False, now - 0.3
-    sess._check_pause(now, "")
-    assert sess.playout.paused                                # still waiting to see if words arrive
-    sess.vad_last = now - 0.8
-    sess._check_pause(now, "")
-    assert not sess.playout.paused and sess.events[-1]["why"] == "no_words"
-    sess.vad_speech, sess.vad_last = True, now                # the same burst of voice carries on
-    sess._check_pause(now, "")
-    assert not sess.playout.paused                            # one hold per burst: no flicker
-    sess.speech_onset = now - 0.41                            # a new burst
-    sess._check_pause(now, "")
-    assert sess.playout.paused
+    sess.speech_onset = now - 1.6
+    sess._check_pause(now, "Yeah, yeah. Right.")
+    assert sess.playout.ducked and not sess.playout.paused
+
+
+def test_a_courtesy_over_sam_does_not_cancel_his_line(monkeypatch):
+    """Call 40: "You're welcome." cancelled the line Sam had just started and he began it again."""
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        sess.svad = object()
+        sess.playout = FakePlayout()
+        now = time.monotonic()
+        sess.reply_started = now - 2.0
+        sess.reply_text = "From what you've told me, this looks like something we may be able to help with."
+        sess.vad_speech, sess.speech_onset, sess.vad_last = True, now - 0.7, now
+        for said in ("You're welcome.", "Uh, you're welcome.", "No problem.", "Yeah, sounds good.", "Thank you."):
+            await sess._check_barge_in(now, said)
+            assert not sess.playout.cleared, said
+        assert not [e for e in sess.events if e["kind"] == "barge_in"]
+        assert S._is_courtesy("Uh, you're welcome.") and not S._is_courtesy("Sounds good.") and not S._is_courtesy("No.")
+        await sess._check_barge_in(now, "Wait, who is Mike?")
+        assert sess.playout.cleared and sess.playout.faded      # a real interruption: he trails off, then stops
+    asyncio.run(run())
+
+
+def test_a_cut_off_line_is_picked_up_where_it_stopped():
+    full = ("[neutral] Okay, cool… So listen, Erikson, this first part is pretty basic. I just want to find out a little "
+            "about the house and what's going on with it, to see if we can help. Is that okay?")
+    cut = S._cut_split(full, "[neutral] Okay, cool… So listen, Erikson, this first part is pretty basic. I just want to")
+    assert cut["heard"].endswith("pretty basic.") and cut["rest"].startswith("I just want to find out")   # the cut sentence is said whole
+    cut2 = S._cut_split(full, full[:full.index("to see if")])
+    assert cut2["rest"] == "Is that okay?"                    # most of a sentence was out: it is not said again
+    assert S._cut_split("[calm] From what you've told me, this looks like something we may be able to help with.", "[calm] From what") is None
+    assert S._cut_split(full, full) is None                   # nothing left to say
+    assert S._continues(cut, "[neutral] I just want to find out a little about the house.") and not S._continues(cut, "Mike is our specialist.")
+
+
+def test_the_cut_off_note_reaches_the_next_reply_and_the_pointer_counts_both_halves(monkeypatch):
+    sess, _ = make_session(monkeypatch)
+    assert "CUT OFF" not in sess._note()
+    sess._cut_line = {"heard": "Okay, cool… So listen, this first part is pretty basic.", "rest": "I just want to find out a little about the house."}
+    n = sess._note()
+    assert "CUT OFF" in n and "I just want to find out a little about the house." in n and "pretty basic." in n
+    assert "never say again" in n
+
+
+def test_playout_gives_way_softly_and_picks_the_phrase_up_again():
+    """A stop trails off (no frame goes from full level to nothing) and carrying on goes back to the
+    last gap between words, so no word is lost or left half said."""
+    import array
+    import math
+
+    def tone(ms, amp=9000):
+        return g711.pcm_to_ulaw(array.array("h", [int(amp * math.sin(2 * math.pi * 300 * i / 8000)) for i in range(8 * ms)]))
+
+    async def run():
+        sent = []
+
+        async def send(o):
+            sent.append(o)
+
+        p = Playout(send, record=False)
+        p.bed = [bytes([0xFF]) * 160]                         # no line hiss: levels below are the voice alone
+        p.start("MZ1")
+        word, gap = tone(300), bytes([0xFF]) * 160 * 3
+        p.enqueue(word + gap + word + gap + word + gap + word, mark="end")
+        await asyncio.sleep(0.50)                             # in the middle of the second word
+        n0 = len([o for o in sent if o["event"] == "media"])
+        p.pause()
+        assert not p.paused                                   # mid-word: it trails off first
+        await asyncio.sleep(0.4)
+        assert p.paused
+        frames = [base64.b64decode(o["media"]["payload"]) for o in sent if o["event"] == "media"]
+        levels = [g711.rms_dbfs(f) for f in frames[n0:n0 + 12]]
+        loud = [lv for lv in levels if lv > -60]
+        assert loud and all(a >= b - 0.5 for a, b in zip(loud, loud[1:]))     # each frame quieter than the one before
+        assert levels[-1] < -60                                # then silence: held
+        left = len(p.voice)
+        assert len(p._rewind) > 0 and not [o for o in sent if o["event"] == "mark"]
+        p.resume()
+        assert len(p.voice) == left + len(p._rewind or b"") or len(p.voice) > left   # what he was saying is queued again
+        assert p.voice[:160] != bytes([0xFF]) * 160            # and it starts on the word, not on silence
+        await asyncio.sleep(1.2)
+        assert [o for o in sent if o["event"] == "mark"]       # the line is said to its end
+        # quieter while the seller may only be saying "mm-hmm", back to full afterwards
+        p.enqueue(tone(1000), mark="b")
+        await asyncio.sleep(0.1)
+        p.duck()
+        await asyncio.sleep(0.3)
+        frames = [base64.b64decode(o["media"]["payload"]) for o in sent if o["event"] == "media"]
+        quiet = g711.rms_dbfs(frames[-1])
+        p.unduck()
+        await asyncio.sleep(0.3)
+        frames = [base64.b64decode(o["media"]["payload"]) for o in sent if o["event"] == "media"]
+        assert 4.5 < g711.rms_dbfs(frames[-1]) - quiet < 7.5   # half level is about 6 dB down
+        await p.stop()
+    asyncio.run(run())
+
+
+def test_money_and_dates_are_voiced_as_words_and_the_rest_is_left_alone(monkeypatch):
+    from app.voice_agent.spoken import speakable
+    assert speakable("So you owe about $187,400 on it, is that right?") == \
+        "So you owe about one hundred eighty-seven thousand four hundred dollars on it, is that right?"
+    assert speakable("$12,000.") == "twelve thousand dollars." and speakable("$185k") == "one hundred eighty-five thousand dollars"
+    assert speakable("$1.2 million") == "one point two million dollars" and speakable("$0.50") == "fifty cents"
+    assert speakable("The sale is set for 02/12/2027.") == "The sale is set for February twelfth, twenty twenty-seven."
+    assert speakable("2027-02-12") == "February twelfth, twenty twenty-seven" and speakable("Feb. 12") == "February twelfth"
+    assert speakable("on the 21st, right?") == "on the twenty-first, right?" and speakable("about 10% down") == "about ten percent down"
+    assert speakable("1,400 sq ft") == "one thousand four hundred square feet"
+    for same in ("call 988", "at 4:30 PM", "123 Oak Street", "(863) 349-3709", "1/2 acre", "24/7", "A 10 is brand new.",
+                 "[speaking gently] I'm sorry.", "the twelfth of February", "2.5 baths", "in 2019"):
+        assert speakable(same) == same, same
+    sess, _ = make_session(monkeypatch)
+    sess.expressive = False
+    assert sess._voice_out("You said $200,000, right?", first=True) == "You said two hundred thousand dollars, right?"
 
 
 def test_backchannel_while_held_resumes_and_real_word_stops_him(monkeypatch):
@@ -1058,6 +1214,10 @@ def test_backchannel_while_held_resumes_and_real_word_stops_him(monkeypatch):
         sess.playout.pause()
         sess._paused_at, sess.vad_last = now - 0.5, now - 0.35
         sess._check_pause(now, "Mm-hmm.")
+        assert not sess.playout.paused and sess.events[-1]["why"] == "backchannel"
+        sess.playout.pause()
+        sess._paused_at = now - 0.5
+        sess._check_pause(now, "Uh, you're welcome.")           # a courtesy is listening too
         assert not sess.playout.paused and sess.events[-1]["why"] == "backchannel"
         sess.playout.pause()
         sess._paused_at = now - 0.5
@@ -1835,7 +1995,10 @@ def test_slow_reply_is_bridged_then_given_up_on(monkeypatch):
 
 def test_voice_can_be_picked_per_call():
     from app.voice_agent.tts import pick_voice, VOICE_NICK, VOICES, DEFAULT_VOICE
-    assert DEFAULT_VOICE == VOICES["will"]            # the default since 2026-12-22
+    assert DEFAULT_VOICE == VOICES["erikson"]         # the default since 2026-12-24 (Will before that)
+    assert pick_voice("trevor") == VOICES["trevor"] != DEFAULT_VOICE
+    assert pick_voice("Erikson") == "zk0X3tA9s2Z6q362UrZs" == pick_voice("zk0X3tA9s2Z6q362UrZs")   # by name or by raw id
+    assert pick_voice("will") == VOICES["will"] != DEFAULT_VOICE
     assert pick_voice("") == DEFAULT_VOICE and pick_voice(None) == DEFAULT_VOICE and pick_voice("bland") == DEFAULT_VOICE
     assert pick_voice("nick") == VOICE_NICK
     assert pick_voice("Patrick") == VOICES["patrick"] != VOICE_NICK

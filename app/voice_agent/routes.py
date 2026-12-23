@@ -130,7 +130,7 @@ class TestCallIn(BaseModel):
     propstream_owed: str = ""
     hbs_name: str = "Mike"
     tone: str = ""   # "on" = tone tags with the eased step-down; blank/"off" = steady voice
-    voice: str = ""  # blank = the default voice (Will); "nick" = ElevenLabs Nick; "patrick" = ElevenLabs Boston Patrick; an ElevenLabs voice id; "bland" = Bland's voice
+    voice: str = ""  # blank = the default voice (the Erikson clone); "will" = the previous default; "trevor" = ElevenLabs Trevor; "nick" = ElevenLabs Nick; "patrick" = ElevenLabs Boston Patrick; an ElevenLabs voice id; "bland" = Bland's voice
     # --- Jake (AI Bot Call Script v13) is the default script. script="sam" = the older Sam (FUS v5.3) path
     script: str = ""
     opener: str = ""          # "appointment" (default), "call_now", "inbound"
