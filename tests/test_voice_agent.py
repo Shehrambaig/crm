@@ -2533,3 +2533,12 @@ def test_live_stream_still_speaks_as_soon_as_say_closes(monkeypatch):
         assert len(sess.tts.all[-1].said) == 1
 
     asyncio.run(run())
+
+
+def test_a_foreign_test_number_is_callable_only_when_listed_in_full(monkeypatch):
+    from app.voice_agent import routes as R
+    monkeypatch.setenv("VOICE_AGENT_TEST_NUMBERS", "+12025550143, +925550100000, 925550100001, +92 555 0100002")
+    assert R._allowlist() == {"+12025550143", "+925550100000"}      # no plus, or spaces: not accepted for a foreign number
+    assert R._test_e164("+925550100000") == "+925550100000"
+    assert R._test_e164("925550100000") is None and R._test_e164("+92555") is None
+    assert R._us_e164("+925550100000") is None                      # the transfer target stays US-only

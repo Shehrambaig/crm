@@ -81,9 +81,20 @@ def _us_e164(raw: str | None) -> str | None:
     return None
 
 
+def _test_e164(raw: str | None) -> str | None:
+    """A number for the test list: a US/Canada number in any usual form, or a foreign one only
+    when written out in full as + and 8 to 15 digits. A foreign number is never guessed at: it
+    can be called only if that exact number is on the list."""
+    us = _us_e164(raw)
+    if us:
+        return us
+    t = (raw or "").strip()
+    return t if re.fullmatch(r"\+[2-9]\d{7,14}", t) else None
+
+
 def _allowlist() -> set[str]:
     raw = os.environ.get("VOICE_AGENT_TEST_NUMBERS", "")
-    return {n for n in (_us_e164(x) for x in raw.split(",")) if n}
+    return {n for n in (_test_e164(x) for x in raw.split(",")) if n}
 
 
 _bg: set[asyncio.Task] = set()   # keep references so background tasks aren't collected
@@ -144,7 +155,7 @@ class TestCallIn(BaseModel):
 
 @router.post("/api/voice-agent/test-call")
 async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> dict:
-    to = _us_e164(body.to)
+    to = _test_e164(body.to)
     if not to or to not in _allowlist():
         raise HTTPException(403, "number is not in VOICE_AGENT_TEST_NUMBERS (test-only build)")
     if SESSIONS:
