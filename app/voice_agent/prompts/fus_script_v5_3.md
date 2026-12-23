@@ -12,7 +12,7 @@ Before You Dial
 ▸ Check Lead Type and Listed On Zillow?. They tell you if this is a foreclosure or a probate, and if the house is listed.
 1. Connection  (Familiar / warm, a little unsure)
 Opener
-(The system has already played this part: Hey [First Name], it's just [Rep] with Auction-Proof. I noticed you reached out about possibly selling the place on [Street], right..?) Okay yeah, I just… I just had a few minutes between meetings to get back to you. Is right now an okay time?
+(The system has already played this part: Hey [First Name], it's just [Rep] with Auction-Proof. I noticed you reached out about possibly selling the place on [Street], right..?) Okay yeah, I just had a few minutes between meetings to get back to you. Is right now an okay time?
 ▸ End on the result, not cash offer.
 (If yes:) Okay, cool…
 Email & Backup Number
