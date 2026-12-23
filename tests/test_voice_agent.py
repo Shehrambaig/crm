@@ -2587,3 +2587,55 @@ def test_a_hanging_lead_in_is_picked_up_after_a_short_quiet(monkeypatch):
         await sess._step(); await asyncio.sleep(0)
         assert len(went) == 1
     asyncio.run(run())
+
+
+def test_a_seller_handed_to_the_specialist_is_not_hung_up(monkeypatch):
+    """Call 39: Ali answered, the seller was moved into the conference, and one second later the
+    stream's clean-up hung up the seller's call, ending the conference for everyone."""
+    import inspect
+    from app.voice_agent import routes as R, transfer as xfer
+
+    async def run(answered):
+        sess, _ = make_session(monkeypatch)
+        sess.transfer_to, sess.transfer_from, sess.call_sid, sess.pre = "+15555550101", "+15555550102", "CAseller", {}
+        sess._vet_end_call = lambda inp: inp
+        sess.checklist.transfer_failed = False
+        notes, shut = [], []
+        sess._system_turn = notes.append
+
+        async def fake_shutdown(why):
+            shut.append(why)
+        sess._shutdown = fake_shutdown
+        seen = {}
+
+        async def fake_transfer(**kw):
+            if answered:
+                await kw["before_move"]()
+                seen["moved_at_move"] = sess.moved
+            return answered
+        monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
+        await sess._transfer()
+        return sess, seen, notes, shut
+
+    sess, seen, notes, shut = asyncio.run(run(True))
+    assert seen["moved_at_move"] is True and sess.moved is True and shut == ["transfer"]
+    sess, seen, notes, shut = asyncio.run(run(False))
+    assert sess.moved is False and notes and "did not pick up" in notes[0]          # nobody answered: the call is still Jake's
+    src = inspect.getsource(R)
+    assert 'not getattr(sess, "moved", False)' in src.split("await sess.on_stop()")[1].split("_finalize")[0]
+
+
+def test_no_are_you_still_there_while_the_specialist_rings(monkeypatch):
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        went = []
+
+        async def fake_reply(spec, note_extra):
+            went.append(1)
+        sess._reply = fake_reply
+        sess._transfer_task = asyncio.create_task(asyncio.sleep(5))
+        sess.idle_since = time.monotonic() - 11
+        await sess._step(); await asyncio.sleep(0)
+        assert went == []
+        sess._transfer_task.cancel()
+    asyncio.run(run())

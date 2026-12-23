@@ -325,6 +325,7 @@ class CallSession:
         self.transfer_to = str(lead.vars.get("transfer_to") or "").strip() if self.jake else ""
         self.transfer_from = str(lead.vars.get("transfer_from") or os.environ.get("VOICE_AGENT_FROM") or "").strip()
         self._transfer_task: asyncio.Task | None = None
+        self.moved = False             # the seller's call has been handed to the specialist: it must outlive this session
         if self.jake:
             self.checklist.transfer_ready = bool(self.transfer_to and self.transfer_from)
         self.judge_model = judge_model or os.environ.get("VOICE_AGENT_RANT_MODEL", "claude-haiku-5-5")
@@ -935,6 +936,8 @@ class CallSession:
                 self._wait_anchor = time.monotonic() - WAIT_SOUND_SHIFT   # a fresh wait, not the old turn's
                 self.reply_task = asyncio.create_task(self._reply(None, ""))
                 return
+            if self._transfer_task and not self._transfer_task.done():
+                return                 # the specialist's phone is ringing: no "are you still there?" over it (call 39)
             if (self._lead_in and self.idle_since and now - self.idle_since >= LEAD_IN_FOLLOWUP
                     and silence >= LEAD_IN_FOLLOWUP and not self._voice_now(now)):
                 # Call 38: "So let me just get the basics straight real quick." and then 9 s of both sides waiting.
@@ -1877,6 +1880,9 @@ class CallSession:
         async def before_move():
             # the specialist is on: record the result before Twilio takes the seller off our stream
             self.outcome = self._vet_end_call({"outcome": "pass_off", "ending": "A", "reason": "live transfer to the specialist"})
+            # Call 39: the move ends our audio stream, and the stream's clean-up then hung up the seller's call one
+            # second into the conference. From here the call belongs to the seller and the specialist.
+            self.moved = True
         to = self.transfer_to
         if to == "extension":                 # ring whoever on the team has waited longest
             from . import ext_api
@@ -1902,6 +1908,7 @@ class CallSession:
         if ok:
             await self._shutdown("transfer")
             return
+        self.moved = False                     # the move did not happen: the call is still ours
         if self.ended.is_set():
             return
         self.outcome = None

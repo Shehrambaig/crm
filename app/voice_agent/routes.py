@@ -340,7 +340,7 @@ async def media(ws: WebSocket) -> None:
             watcher.cancel()
         if sess:
             await sess.on_stop()
-            if sess.call_sid:
+            if sess.call_sid and not getattr(sess, "moved", False):   # a seller handed to the specialist stays on
                 try:
                     await tw.hangup_call(sess.call_sid)
                 except Exception:  # noqa: BLE001 - already gone
