@@ -1,13 +1,11 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CRM Phone</title><link rel="stylesheet" href="style.css">
-<style>body{width:320px}</style></head><body>
-<div class="pad">
-  <h1>CRM Phone <span id="ver" class="mute small"></span></h1><div id="who" class="mute small">Checking…</div>
-  <div class="row" style="margin-top:10px"><label for="avail"><b>Taking pass-offs</b><div class="mute small" id="availNote">Calls from the voice agent can ring you.</div></label>
-    <div class="switch"><input type="checkbox" id="avail" aria-label="Taking pass-offs"><span></span></div></div>
-  <div class="row"><span><span class="dot" id="dLogin"></span>Signed in to the CRM</span><button id="login" hidden>Sign in</button></div>
-  <div class="row"><span><span class="dot" id="dNet"></span>Internet and CRM</span></div>
-  <div class="row"><span><span class="dot" id="dLine"></span>Phone line</span><button id="retry" hidden>Retry</button></div>
-  <div class="row"><span><span class="dot" id="dMic"></span>Microphone</span><button id="mic" hidden>Allow</button></div>
-  <div id="call" class="note" hidden></div><div id="err" class="err" hidden></div>
-  <h2>Also taking pass-offs</h2><div id="team" class="small mute">…</div>
-</div><script src="popup.js"></script></body></html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CRM Phone</title><link rel="stylesheet" href="style.css"></head><body class="popup">
+<nav class="tabs" role="tablist">
+  <button role="tab" data-tab="dialer">Dialer</button>
+  <button role="tab" data-tab="recent">Recent<span class="count" id="nRecent" hidden></span></button>
+  <button role="tab" data-tab="inbox">Inbox<span class="count" id="nInbox" hidden></span></button>
+  <button role="tab" data-tab="settings">Settings<span class="count warn" id="nSettings" hidden>!</span></button>
+</nav>
+<div id="callBanner" class="banner" hidden></div>
+<div id="notice" class="err flush" hidden></div>
+<main id="view"></main>
+<script src="lib.js"></script><script src="popup.js"></script></body></html>

@@ -1,0 +1,10 @@
+.crmphone-btn { all: unset; cursor: pointer; display: inline-block; margin: 0 0 0 4px; padding: 0 5px; font: 12px/18px sans-serif; color: #fff; background: #16794f; border-radius: 9px; vertical-align: baseline; }
+.crmphone-btn:hover { background: #0f5c3b; } .crmphone-btn:focus-visible, .crmphone-item:focus-visible { outline: 2px solid #2f6fed; outline-offset: 2px; }
+.crmphone-menu { position: fixed; z-index: 2147483647; min-width: 190px; background: #fff; border: 1px solid #d5dbe1; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 4px; display: flex; flex-direction: column; }
+.crmphone-item { all: unset; cursor: pointer; font: 14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; color: #1c2630; padding: 8px 10px; border-radius: 7px; white-space: nowrap; }
+.crmphone-item:hover { background: #f1f4f7; }
+.crmphone-bar { position: fixed; z-index: 2147483646; right: 16px; bottom: 16px; display: flex; align-items: center; gap: 6px; background: #1c2630; color: #fff; border-radius: 12px; padding: 8px 10px; box-shadow: 0 8px 24px rgba(0,0,0,.28); font: 14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
+.crmphone-bar .crmphone-who { font-weight: 600; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .crmphone-bar .crmphone-time { font-variant-numeric: tabular-nums; opacity: .8; margin-right: 4px; }
+.crmphone-bar .crmphone-item { color: #fff; background: #33414f; padding: 5px 10px; } .crmphone-bar .crmphone-item:hover { background: #445566; }
+.crmphone-bar .crmphone-item.go { background: #16794f; } .crmphone-bar .crmphone-item.stop { background: #c0392b; }
+.crmphone-toast { position: fixed; z-index: 2147483647; right: 16px; bottom: 70px; max-width: 340px; background: #fdecea; color: #7a1f16; border: 1px solid #f3c1bb; border-radius: 10px; padding: 10px 12px; font: 14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; box-shadow: 0 8px 24px rgba(0,0,0,.18); }

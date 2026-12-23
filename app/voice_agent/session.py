@@ -1867,6 +1867,7 @@ class CallSession:
             who = ext_api.pick()
             if who:
                 ext_api.save_card(self.id, self._passoff_card())
+                ext_api.save_room(self.id, room=f"jake-{self.id}", seller_call_sid=self.call_sid, agent=who, from_=self.transfer_from)
                 to = f"client:{who}?card={self.id}"
                 self._ev("transfer_extension", agent=who)
             else:

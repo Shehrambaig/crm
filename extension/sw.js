@@ -1,13 +1,16 @@
-// Background worker. Chrome stops it when idle, so it holds no phone line: it only keeps the
-// hidden phone page (offscreen.html) alive, shows the ringing call, and remembers two settings.
+// Background worker. Chrome stops it when idle, so it holds no phone line: it keeps the hidden
+// phone page (offscreen.html) alive, shows the ringing call, stores the settings, and passes
+// click-to-call requests from web pages to the phone page.
 const DEFAULT_BASE = "https://crm.360homeoffers.com";
+const DEFAULTS = { base: DEFAULT_BASE, available: true, callerId: "", mic: "", speaker: "", ringer: "", dark: false, everywhere: false };
 let callWindowId = null;
 let lastStatus = null;
 let wasDown = false;
+let lastUnread = null;
 
 async function settings() {
-  const s = await chrome.storage.local.get({ base: DEFAULT_BASE, available: true });
-  return { base: s.base || DEFAULT_BASE, available: !!s.available };
+  const s = await chrome.storage.local.get(DEFAULTS);
+  return { ...s, base: s.base || DEFAULT_BASE, available: !!s.available };
 }
 
 async function ensurePhone() {
@@ -16,38 +19,51 @@ async function ensurePhone() {
     await chrome.offscreen.createDocument({
       url: "offscreen.html",
       reasons: ["WEB_RTC", "AUDIO_PLAYBACK", "USER_MEDIA"],
-      justification: "Holds the phone connection so a passed-off call can ring and be answered with no tab open.",
+      justification: "Holds the phone connection so calls can ring, be answered and be placed with no tab open.",
     });
   } catch (e) {
     if (!String(e).includes("single offscreen")) console.warn("phone page:", e);
   }
 }
+const toPhone = async (m) => { await ensurePhone(); return chrome.runtime.sendMessage({ dst: "phone", ...m }).catch(() => ({ ok: false, error: "The phone line is starting. Try again in a moment." })); };
+
+// Click-to-call on every website is opt-in (Settings): it needs Chrome's "all sites" permission.
+async function syncEverywhere() {
+  const { everywhere } = await settings();
+  const has = everywhere && await chrome.permissions.contains({ origins: ["*://*/*"] });
+  const cur = await chrome.scripting.getRegisteredContentScripts({ ids: ["everywhere"] }).catch(() => []);
+  if (has && !cur.length) await chrome.scripting.registerContentScripts([{ id: "everywhere", matches: ["*://*/*"], excludeMatches: ["https://*.podio.com/*", "https://podio.com/*"],
+    js: ["content.js"], css: ["content.css"], runAt: "document_idle" }]).catch((e) => console.warn("click-to-call:", e));
+  if (!has && cur.length) await chrome.scripting.unregisterContentScripts({ ids: ["everywhere"] }).catch(() => {});
+}
 
 chrome.runtime.onInstalled.addListener(async (d) => {
   chrome.alarms.create("keep-phone", { periodInMinutes: 1 });
-  await ensurePhone();
+  await ensurePhone(); syncEverywhere();
   if (d.reason === "install") chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") });
 });
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create("keep-phone", { periodInMinutes: 1 });
-  ensurePhone();
+  ensurePhone(); syncEverywhere();
 });
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "keep-phone") ensurePhone(); });
 
 function badge(state) {
   const call = state.call && state.call.status;
-  const [text, color] = call === "ringing" ? ["RING", "#c0392b"] : call === "active" ? ["CALL", "#16794f"]
-    : state.down || !state.online ? ["OFF", "#c0392b"] : !state.signedIn ? ["!", "#b9770e"] : !state.registered ? ["off", "#7f8c8d"] : !state.available ? ["away", "#7f8c8d"] : ["", "#16794f"];
+  const u = state.unread || {}, n = (u.sms || 0) + (u.voicemail || 0) + (u.missed || 0);
+  const [text, color] = call === "ringing" ? ["RING", "#c0392b"] : call ? ["CALL", "#16794f"]
+    : state.down || !state.online ? ["OFF", "#c0392b"] : !state.signedIn ? ["!", "#b9770e"] : !state.registered ? ["off", "#7f8c8d"]
+    : n ? [n > 99 ? "99+" : String(n), "#2f6fed"] : !state.available ? ["away", "#7f8c8d"] : ["", "#16794f"];
   chrome.action.setBadgeText({ text });
   chrome.action.setBadgeBackgroundColor({ color });
 }
 
+async function openWindow(url, width, height) { return chrome.windows.create({ url, type: "popup", width, height, focused: true }); }
 async function openCallWindow() {
   if (callWindowId !== null) {
     try { await chrome.windows.update(callWindowId, { focused: true, drawAttention: true }); return; } catch (e) { callWindowId = null; }
   }
-  const w = await chrome.windows.create({ url: "call.html", type: "popup", width: 380, height: 620, focused: true });
-  callWindowId = w.id;
+  callWindowId = (await openWindow("call.html", 400, 700)).id;
 }
 chrome.windows.onRemoved.addListener((id) => { if (id === callWindowId) callWindowId = null; });
 
@@ -55,29 +71,34 @@ function why(state) {
   return !state.online ? "No internet connection." : !state.signedIn ? "You're signed out of the CRM." : !state.micOk ? "The microphone isn't allowed."
     : !state.serverOk ? "The CRM can't be reached." : "The phone line is disconnected. Reconnecting…";
 }
+const note = (id, title, message, extra = {}) => chrome.notifications.create(id, { type: "basic", iconUrl: "icons/icon_128.png", title, message, ...extra });
 
 function onPhoneState(state) {
   badge(state);
+  const c = state.call;
+  // what the call bar inside web pages shows (pages can't hear the phone page directly)
+  chrome.storage.local.set({ ui: c ? { status: c.status, who: c.name || c.number || "Caller", since: c.since, muted: !!c.muted, held: !!c.held } : null });
   const down = !!state.down && !!state.available;          // only nag someone who means to be taking calls
-  if (down && !wasDown) chrome.notifications.create("down", { type: "basic", iconUrl: "icons/icon_128.png", priority: 2, requireInteraction: true,
-    title: "CRM Phone is offline", message: why(state) + " Calls passed to you won't ring until this is fixed." });
-  if (!down && wasDown) { chrome.notifications.clear("down");
-    if (state.available) chrome.notifications.create("up", { type: "basic", iconUrl: "icons/icon_128.png", title: "CRM Phone is back online", message: "Pass-offs can ring you again." }); }
+  if (down && !wasDown) note("down", "CRM Phone is offline", why(state) + " Calls won't ring until this is fixed.", { priority: 2, requireInteraction: true });
+  if (!down && wasDown) { chrome.notifications.clear("down"); if (state.available) note("up", "CRM Phone is back online", "Calls can ring you again."); }
   wasDown = down;
-  const status = state.call ? state.call.status : null;
+  const u = state.unread;
+  if (u && lastUnread && !c) {
+    if (u.sms > lastUnread.sms) note("sms", "New text message", "Open CRM Phone to read and reply.");
+    if (u.voicemail > lastUnread.voicemail) note("vm", "New voicemail", "Open CRM Phone to listen.");
+    else if (u.missed > lastUnread.missed) note("missed", "Missed call", "Open CRM Phone to call back.");
+  }
+  if (u && state.signedIn) lastUnread = { ...u };
+  const status = c ? c.status : null;
   if (status === lastStatus) return;
   if (status === "ringing") {
-    const c = state.call.card;
-    chrome.notifications.create("call", {
-      type: "basic", iconUrl: "icons/icon_128.png", priority: 2, requireInteraction: true,
-      title: c && c.seller ? `Pass-off: ${c.seller}` : "Incoming call",
-      message: c && c.address ? c.address : (state.call.from || ""),
-      buttons: [{ title: "Answer" }, { title: "Decline" }],
-    });
+    const card = c.card;
+    note("call", card && card.seller ? `Pass-off: ${card.seller}` : `Incoming call${c.name ? ": " + c.name : ""}`, card && card.address ? card.address : (c.number || ""),
+      { priority: 2, requireInteraction: true, buttons: [{ title: "Answer" }, { title: "Decline" }] });
     openCallWindow();
   } else {
     chrome.notifications.clear("call");
-    if (status === "active") openCallWindow();
+    if (status === "active" || status === "dialing") openCallWindow();
   }
   lastStatus = status;
 }
@@ -87,30 +108,46 @@ chrome.notifications.onButtonClicked.addListener((id, i) => {
   chrome.runtime.sendMessage({ dst: "phone", type: i === 0 ? "answer" : "decline" }).catch(() => {});
   if (i === 0) openCallWindow();
 });
-chrome.notifications.onClicked.addListener((id) => { if (id === "call") openCallWindow(); });
+chrome.notifications.onClicked.addListener((id) => {
+  if (id === "call") openCallWindow();
+  if (id === "sms") openWindow("popup.html?win=1#inbox", 400, 640);
+  if (id === "vm" || id === "missed") openWindow("popup.html?win=1#recent", 400, 640);
+  chrome.notifications.clear(id);
+});
+
+const PREF_KEYS = ["callerId", "mic", "speaker", "ringer"];
+async function handle(m) {
+  switch (m.type) {
+    case "boot": return settings();
+    case "ensurePhone": await ensurePhone(); return { ok: true };
+    case "setAvailable": await chrome.storage.local.set({ available: !!m.available });
+      chrome.runtime.sendMessage({ dst: "phone", type: "setAvailable", available: !!m.available }).catch(() => {}); return { ok: true };
+    case "set": {                                           // one setting from the Settings tab
+      await chrome.storage.local.set({ [m.key]: m.value });
+      if (PREF_KEYS.includes(m.key)) chrome.runtime.sendMessage({ dst: "phone", type: "setPrefs", prefs: { [m.key]: m.value } }).catch(() => {});
+      if (m.key === "everywhere") await syncEverywhere();
+      return { ok: true };
+    }
+    case "setBase": await chrome.storage.local.set({ base: m.base || DEFAULT_BASE });
+      if (await chrome.offscreen.hasDocument()) await chrome.offscreen.closeDocument();
+      await ensurePhone(); return { ok: true };
+    case "dialRequest": {                                    // from a web page's click-to-call, or the popup
+      const out = await toPhone({ type: "dial", to: m.to, name: m.name || "", leadId: m.leadId || undefined, address: m.address || "", callerId: m.callerId || undefined });
+      if (out && out.ok) openCallWindow();
+      return out;
+    }
+    case "textRequest": await openWindow("popup.html?win=1&to=" + encodeURIComponent(m.to || "") + "#inbox", 400, 640); return { ok: true };
+    case "openCall": await openCallWindow(); return { ok: true };
+    default: return null;
+  }
+}
 
 chrome.runtime.onMessage.addListener((m, _sender, reply) => {
   if (!m || m.dst === "phone") return false;          // the phone page answers those
   if (m.src === "phone" && m.type === "state") { onPhoneState(m.state); return false; }
   if (m.dst !== "sw") return false;
-  if (m.type === "boot") { settings().then(reply); return true; }
-  if (m.type === "setAvailable") {
-    chrome.storage.local.set({ available: !!m.available }).then(() => {
-      chrome.runtime.sendMessage({ dst: "phone", type: "setAvailable", available: !!m.available }).catch(() => {});
-      reply({ ok: true });
-    });
-    return true;
-  }
-  if (m.type === "setBase") {
-    chrome.storage.local.set({ base: m.base || DEFAULT_BASE }).then(async () => {
-      if (await chrome.offscreen.hasDocument()) await chrome.offscreen.closeDocument();
-      await ensurePhone();
-      reply({ ok: true });
-    });
-    return true;
-  }
-  if (m.type === "ensurePhone") { ensurePhone().then(() => reply({ ok: true })); return true; }
-  return false;
+  handle(m).then(reply, (e) => reply({ ok: false, error: String((e && e.message) || e) }));
+  return true;
 });
 
 ensurePhone();
