@@ -195,6 +195,7 @@ FLUSH_AT = 0.25                # voice quiet this long -> ask Scribe for the fin
 FLUSH_ST_WAIT = 0.42           # give the sound judge this long to answer before flushing without it
 FLUSH_OPEN_AT = 0.90           # a pause that looks mid-sentence ("there is termites", "uh", "…so") is flushed this late:
                                # finalising a fragment freezes it before the rest of the sentence can correct it
+LEAD_IN_FOLLOWUP = 1.2        # Jake stopped on a lead-in with no question: after this much quiet he goes on by himself
 ACK_FOLLOWUP = 3.0             # Sam only said "Mm-hm" and the seller stayed quiet this long -> he picks it back up
 JUDGE_INTERRUPT_MIN = float(os.environ.get("VOICE_AGENT_JUDGE_INTERRUPT_MIN", "0.5"))
 FLUSH_WAIT = 0.60              # wait at most this long for them before deciding without
@@ -403,6 +404,7 @@ class CallSession:
         self._interrupt_p: dict = {}                   # OpenAI judge: P(real interruption) per words heard under Sam
         self._unanswered_at = 0.0                      # a seller turn whose reply was cancelled before any sound
         self._ack_only = False                         # Sam's last line was only a listening noise
+        self._lead_in = False                          # Jake's last line was a lead-in with no question after it
         self._flush_key = 0.0                          # vad_last of the pause already flushed
         self._flush_wait_until = 0.0                   # a flush is out: its final words are due by then
         self._st_key = 0.0                             # vad_last the Smart Turn result belongs to
@@ -933,6 +935,18 @@ class CallSession:
                 self._wait_anchor = time.monotonic() - WAIT_SOUND_SHIFT   # a fresh wait, not the old turn's
                 self.reply_task = asyncio.create_task(self._reply(None, ""))
                 return
+            if (self._lead_in and self.idle_since and now - self.idle_since >= LEAD_IN_FOLLOWUP
+                    and silence >= LEAD_IN_FOLLOWUP and not self._voice_now(now)):
+                # Call 38: "So let me just get the basics straight real quick." and then 9 s of both sides waiting.
+                self._lead_in = False
+                self.idle_since = 0.0
+                self._ev("lead_in_followup")
+                self.brain.add_user("[SYSTEM: your last line was a lead-in with no question, so the seller has nothing to "
+                                    "answer and is waiting for you. Go straight on now with your next script line, as if "
+                                    "you never paused. Do not repeat the lead-in, do not apologise, do not mention the pause.]")
+                self._wait_anchor = 0.0              # Jake starts this one himself: no seller turn to count from
+                self.reply_task = asyncio.create_task(self._reply(None, ""))
+                return
             if (self._ack_only and self.idle_since and now - self.idle_since >= ACK_FOLLOWUP
                     and silence >= ACK_FOLLOWUP and not self._voice_now(now)):
                 # Call 7: Sam answered "…on the property, so" with "Mm-hm." and both sides waited 7 s.
@@ -1293,6 +1307,7 @@ class CallSession:
         self._unanswered_at = 0.0
         self._last_seller_text = text
         self._ack_only = False
+        self._lead_in = False
         self.checklist.turn_done()
         user = text
         note_extra = ""
@@ -1810,6 +1825,7 @@ class CallSession:
         self._openers.append(m_ack.group(1).lower() if m_ack else "")
         self._ack_only = bool(said.strip()) and "?" not in said and len(_words(said)) <= 3 and not ending
         self.last_sam_text = self.reply_text or self.last_sam_text
+        self._lead_in = bool(self.jake and not tool_names and not ending and jk.lead_in_hanging(self.reply_text or ""))
         if self.jake:
             said = self.checklist.mark_said(self.reply_text or "")     # the pointer: which script steps this reply said
             if said:

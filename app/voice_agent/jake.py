@@ -91,6 +91,18 @@ STEPS = [
 ORDER = [s[0] for s in STEPS]
 _STEP = {s[0]: s for s in STEPS}
 _SAID = {s[0]: re.compile(s[3], re.I) for s in STEPS}
+# Script lines that lead into the next one and have no question of their own. Call 38: Jake said one as a whole
+# reply three times and both sides waited 5 to 9 seconds, because the seller had nothing to answer.
+LEAD_IN_RX = re.compile(r"basics straight real quick|couple quick numbers|appreciate you walking me through", re.I)
+
+
+def lead_in_hanging(text: str) -> bool:
+    """True when Jake's reply stops on a lead-in: nothing for the seller to answer comes after it."""
+    said = re.sub(r"\[[^\]]*\]", "", text or "")
+    m = None
+    for m in LEAD_IN_RX.finditer(said):
+        pass
+    return bool(m) and "?" not in said[m.end():]
 ENDINGS = ("A", "B", "C", "D", "E")
 _DECLINED = re.compile(r"declin|refus|won'?t say|don'?t know|not sure|unknown|no idea", re.I)
 
@@ -285,6 +297,11 @@ class JakeChecklist(Checklist):
         if circling:
             nxt = left[0]
         nxt_txt = cue(nxt) if nxt else "the ending the DECISION names"
+        if nxt and not _STEP[nxt][4]:
+            # a line that only has to be said: it is never a reply by itself
+            after = next((k for k in miss if ORDER.index(k) > ORDER.index(nxt) and k not in ("thanks_bridge",)), None)
+            go_on = cue(after) if after and nxt != "thanks_bridge" else "the ending the DECISION names"
+            nxt_txt += (". That line has no question in it, so do not stop after it: in the SAME reply go straight on to: " + go_on)
         if last and last in miss:
             # the seller's answer to it may not be in the notes yet: Jake heard it, the notes did not
             lines.append(f"The last script step you said: {_STEP[last][1]}. If the seller just answered it, your next line is: "

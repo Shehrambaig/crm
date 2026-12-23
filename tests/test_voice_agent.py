@@ -2542,3 +2542,48 @@ def test_a_foreign_test_number_is_callable_only_when_listed_in_full(monkeypatch)
     assert R._test_e164("+925550100000") == "+925550100000"
     assert R._test_e164("925550100000") is None and R._test_e164("+92555") is None
     assert R._us_e164("+925550100000") is None                      # the transfer target stays US-only
+
+
+def test_jake_never_stops_on_a_lead_in():
+    from app.voice_agent import jake as J
+    # call 38: each of these was a whole reply, and both sides then waited 5 to 9 seconds
+    assert J.lead_in_hanging("[neutral] Okay. So let me just get the basics straight real quick. ")
+    assert J.lead_in_hanging("Got it. Okay, Linda. I just want to make sure this is something we can actually buy… So a couple quick numbers. They don't need to be exact.")
+    assert J.lead_in_hanging("[warm] Okay. I really appreciate you walking me through all that, Linda. ")
+    # a lead-in followed by its question is a normal turn; so is any line that is not a lead-in
+    assert not J.lead_in_hanging("Okay. So let me just get the basics straight real quick. Are you the owner, or are you helping someone out with this?")
+    assert not J.lead_in_hanging("So a couple quick numbers. They don't need to be exact. Do you know what date the sale is set for?")
+    assert not J.lead_in_hanging("Okay… so that's sixty-one days from now.") and not J.lead_in_hanging("Sure, take your time.")
+    # the pointer tells him to carry on in the same reply
+    c = J.JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID:
+        if "couple quick numbers" in line:
+            break
+        c.mark_said(line)
+    c.record({"decision_maker": "owner", "on_title": "just me", "occupancy": "vacant", "condition_1_10": "7"})
+    n = c.note()
+    if "5. Bridge →" in n:
+        assert "do not stop after it" in n and "SAME reply" in n and "5. Sale Date" in n.split("SAME reply")[1]
+
+
+def test_a_hanging_lead_in_is_picked_up_after_a_short_quiet(monkeypatch):
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        went = []
+
+        async def fake_reply(spec, note_extra):
+            went.append(sess.brain.messages[-1]["content"])
+
+        sess._reply = fake_reply
+        sess._lead_in = True
+        sess.idle_since = time.monotonic() - 0.5            # too soon: the seller may still answer
+        await sess._step(); await asyncio.sleep(0)
+        assert went == []
+        sess.idle_since = time.monotonic() - 1.5
+        await sess._step(); await asyncio.sleep(0)
+        assert len(went) == 1 and "lead-in with no question" in went[0] and "do not apologise" in went[0]
+        assert sess._lead_in is False                        # once only
+        sess.idle_since = time.monotonic() - 1.5
+        await sess._step(); await asyncio.sleep(0)
+        assert len(went) == 1
+    asyncio.run(run())
