@@ -60,10 +60,10 @@ How Jake handles it: Go straight to ending E. No questions and no explaining.
 ## 1. Opening (Warm, casual, a little unsure. Not a sales voice)
 ### Opener: Appointment Call
 ▸ Zack set a time with the seller by text. Jake calls at that time.
-Hey, [First Name]?… Hey [First Name], it's Jake. You and Zack set up a call for right about now, about the place on [Street]… Okay yeah, I just had a few minutes between meetings, so I wanted to make sure we connected. Is now still a good time?
+Hey, [First Name]?… Hey [First Name], it's Jake. You and Zack set up a call for right about now, about the place on [Street]… I just had a few minutes between meetings, so I wanted to make sure we connected. Is now still a good time?
 ### Opener: Call Now
 ▸ The seller asked Zack for a call right away.
-Hey, [First Name]?… Hey [First Name], it's Jake. You were just texting with Zack about the place on [Street] and asked for a call… Okay yeah, I just had a few minutes between meetings to get back to you. Is right now an okay time?
+Hey, [First Name]?… Hey [First Name], it's Jake. You were just texting with Zack about the place on [Street] and asked for a call… I just had a few minutes between meetings to get back to you. Is right now an okay time?
 ### Opener: The Seller Calls In (Neutral, friendly)
 ▸ The seller got a text and called the number. They may never have answered Zack. This is the most guarded caller, so keep every answer short.
 ▸ There are no real calls behind this opener yet. Test it before it goes live.
