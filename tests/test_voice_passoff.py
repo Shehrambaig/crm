@@ -766,3 +766,30 @@ def test_a_seller_whose_specialist_drops_after_joining_is_told_and_not_cut_off_i
     moved = [c for c in t.log if c[0] == "POST" and c[1] == "/Calls/CAseller.json"]
     assert moved[0][2]["Twiml"] == xfer.seller_twiml("jake-1", "Ali")
     assert "<Say" not in t.log[0][2]["Twiml"]                           # the specialist's own side is unchanged
+
+
+def test_the_hold_music_starts_before_the_summary_is_voiced(monkeypatch, page):
+    """The summary can take several seconds to voice; the seller must not sit in silence meanwhile."""
+    order = []
+
+    class FakePlayout:
+        bed, bed_pos, speaking, bed_off_under_voice, voice_bed = ["room tone"], 0, False, False, None
+
+    async def fake_transfer(**kw):
+        return False
+    monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
+
+    async def go():
+        sess, said, shut = make_jake(monkeypatch, "+17275550189")
+        sess.playout = FakePlayout()
+
+        async def render(card, hbs, ev):
+            order.append(("voicing the summary", sess.playout.bed_off_under_voice))
+            return None
+        sess._render_brief = render
+        try:
+            await sess._transfer()
+        except Exception:  # noqa: BLE001
+            pass
+    asyncio.run(go())
+    assert order == [("voicing the summary", True)]                     # the music was already on

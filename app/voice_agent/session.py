@@ -2036,6 +2036,20 @@ class CallSession:
         elif to:                              # a phone: the note page is still made, for the CRM and the extension
             ext_api.save_card(self.id, card)
             passoff.save(self.id, card, to=to, started_by=started_by, hbs=hbs)
+        # The music starts before the summary is voiced (which can take a few seconds), so the seller never sits in
+        # silence after "I'm getting him on the line for you now".
+        bed = None
+        if to and self.playout and os.environ.get("VOICE_AGENT_HOLD_MUSIC_ON", "1").lower() in ("1", "true", "yes"):
+            try:                                  # hold music for the wait, in place of the faint room tone; Jake's lines play over it
+                from .playout import hold_music
+                bed = (self.playout.bed, self.playout.bed_pos)
+                self.playout.bed, self.playout.bed_pos = hold_music(), 0
+                self.playout.bed_off_under_voice = True
+                self.playout.voice_bed = bed[0] or None
+                self._ev("transfer_hold_music")
+            except Exception as e:  # noqa: BLE001 - no music is not a reason to stop a transfer
+                log.warning("hold music failed: %s", e)
+                bed = None
         brief = await self._render_brief(card, hbs, ev) if to else None
 
         hold = {"phase": "ring", "last": time.monotonic() - (HOLD_EVERY_SECS - HOLD_FIRST_SECS), "n": 0}
@@ -2066,18 +2080,6 @@ class CallSession:
                     hold["n"] += 1
         company = asyncio.create_task(keep_company()) if to else None
         self.checklist.transfer_live = True       # the call state now tells Jake the specialist is being called
-        bed = None
-        if to and self.playout and os.environ.get("VOICE_AGENT_HOLD_MUSIC_ON", "1").lower() in ("1", "true", "yes"):
-            try:                                  # hold music for the wait, in place of the faint room tone; Jake's lines play over it
-                from .playout import hold_music
-                bed = (self.playout.bed, self.playout.bed_pos)
-                self.playout.bed, self.playout.bed_pos = hold_music(), 0
-                self.playout.bed_off_under_voice = True
-                self.playout.voice_bed = bed[0] or None
-                self._ev("transfer_hold_music")
-            except Exception as e:  # noqa: BLE001 - no music is not a reason to stop a transfer
-                log.warning("hold music failed: %s", e)
-                bed = None
 
         async def on_answered():              # the seller hears why there is a short wait
             hold["phase"], hold["n"] = ("brief" if brief else "done"), 0      # nothing is said: the music carries on while the specialist is filled in
