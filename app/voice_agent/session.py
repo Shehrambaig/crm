@@ -2124,8 +2124,8 @@ class CallSession:
             return
         self.outcome = None
         self.checklist.transfer_failed = True
-        self._system_turn("[SYSTEM: the specialist did not pick up. Do not try the transfer again. Go on with ending B now, "
-                          "from \"He's on another call right now\".]")
+        self._system_turn("[SYSTEM: the specialist is not available right now (he did not pick up, or his call dropped). Do not try the "
+                          "transfer again. Tell the seller, then go on with ending B now, from \"He's on another call right now\", and book a time.]")
 
     async def _render_brief(self, card: dict, hbs: str, ev) -> bytes | None:
         """The spoken summary for the specialist, in Jake's voice. None (and the transfer goes on

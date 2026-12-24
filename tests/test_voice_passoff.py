@@ -692,3 +692,48 @@ def test_a_seller_who_hangs_up_during_the_summary_does_not_leave_the_specialist_
         if wait:
             assert "transfer_brief_started" in events
     assert "transfer_seller_left" in passoff.BAD_STEPS and "seller hung up" in passoff.STEP_TEXT["transfer_seller_left"]
+
+
+def test_a_specialist_who_hangs_up_while_the_seller_is_asked_still_there_does_not_get_the_seller_put_in_an_empty_room(monkeypatch):
+    """The seller stays with Jake, who then says the specialist is not available and books a time."""
+    monkeypatch.setattr(xfer.tw, "public_url", lambda p: "https://x.test" + p)
+    monkeypatch.setattr(xfer, "host_audio", lambda b: "tok")
+    monkeypatch.setattr(xfer, "BRIEF_SLACK_SECS", 0.2)
+    t = Twilio(answered_by="human", brief_polls=2)
+    monkeypatch.setattr(xfer.tw, "_rest", t.rest)
+    monkeypatch.setattr(xfer.tw, "hangup_call", t.hang)
+    events = []
+
+    async def on_landed():
+        t.leaves_after = 0                                              # he hangs up while Jake asks "are you still there?"
+
+    async def go():
+        return await xfer.warm_transfer(seller_call_sid="CAseller", to="+15555550101", from_="+15555550102", room="jake-1", intro_ulaw=b"\xff" * 800,
+                                        on_event=lambda k, **kw: events.append(k), poll=0.01, brief_ulaw=b"\xff" * 800, on_landed=on_landed)
+    ok = asyncio.run(go())
+    assert ok is False and events[-1] == "transfer_specialist_left" and "transfer_brief_done" in events
+    assert not t.seller_in                                              # the seller was never moved
+
+
+def test_when_the_specialist_is_lost_jake_is_told_to_say_so_and_book_a_time(monkeypatch, page):
+    from app.voice_agent import jake as jk
+
+    async def fake_transfer(**kw):
+        kw["on_event"]("transfer_specialist_left")
+        return False
+    monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
+
+    async def go():
+        sess, said, shut = make_jake(monkeypatch, "+17275550189")
+        turns = []
+        sess._system_turn = turns.append
+        await sess._transfer()
+        return sess, turns
+    sess, turns = asyncio.run(go())
+    assert len(turns) == 1 and "not available right now" in turns[0] and "ending B" in turns[0] and "book a time" in turns[0]
+    assert sess.checklist.transfer_failed is True and sess.checklist.transfer_live is False
+    c = jk.JakeChecklist({"seller_first_name": "A", "zillow_value": "320000", "transfer_to": "+15555550101", "hbs_name": "Ali"})
+    c.transfer_ready = True
+    c.transfer_live = True
+    c.ending = lambda: "A"
+    assert "ANSWER what they actually asked" in c.note() and "Ali is our Home Buying Specialist" in c.note()

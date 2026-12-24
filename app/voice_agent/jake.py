@@ -376,9 +376,12 @@ class JakeChecklist(Checklist):
             v = self.verdict()
             flag = " (borderline: flagged for the specialist)" if v is not None and v.band == "borderline" else ""
             if e == "A" and self.transfer_live:
+                who = str(self.lead.get("hbs_name") or "").strip() or "He"
                 lines.append("DECISION: pass-off; the specialist is being called RIGHT NOW and the seller is holding. Do NOT write the transfer "
-                             "action again and do NOT use ending B. If the seller says something, answer with ONE short calm sentence "
-                             "(for example \"He's just coming on now.\") and nothing else.")
+                             "action again and do NOT use ending B. If the seller says or asks something, ANSWER what they actually asked, in ONE "
+                             "short calm sentence, then stop. Examples: asked who is coming on: "
+                             f"\"{who} is our Home Buying Specialist, he goes over the numbers with you. He's just coming on now.\"; "
+                             "asked how long: \"Just a few more seconds.\"; said okay or thanks: \"He's just coming on now.\"")
             elif e == "A" and quick_test(self.lead):
                 who = str(self.lead.get("hbs_name") or "").strip()
                 who = f"{who}, our Home Buying Specialist," if who else "our Home Buying Specialist"

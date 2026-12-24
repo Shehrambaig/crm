@@ -227,6 +227,16 @@ async def _after_dial(*, sid, seller_call_sid, room, intro_ulaw, on_event, befor
                 await on_landed()
             except Exception as e:  # noqa: BLE001 - a line to the seller must never stop the transfer
                 log.warning("on_landed failed: %s", e)
+        if landed:
+            # The specialist may have hung up while the seller was being asked "are you still there?". The seller
+            # must not be put into an empty room: they stay with Jake, who tells them and books a time (ending B).
+            try:
+                still = await _in_room(room, sid)
+            except Exception:  # noqa: BLE001 - if Twilio cannot be asked, go on: the usual case is that he is there
+                still = True
+            if not still:
+                on_event("transfer_specialist_left")
+                return False
     if before_move:
         await before_move()
     try:
