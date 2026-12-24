@@ -1,52 +1,117 @@
-// The pass-off note page inside the CRM. One plain script, loaded by the CRM's index.html, so it
-// works with whichever build of the CRM screens is live. It asks the CRM every 5 seconds whether
-// a pass-off from the voice agent was passed to the signed-in person, and opens a panel on the
-// right with what the voice agent collected, how the transfer is going, and the notes.
+// The pass-off note page. One plain script, used in three places with the same look:
+//   - inside the CRM (loaded by index.html): a panel on the right that opens when the voice agent
+//     passes a seller to the signed-in person
+//   - the CRM's history page (window.PASSOFF_PAGE): every recent pass-off
+//   - the Chrome extension's note window (window.PASSOFF_ONLY = "<call id>"): one pass-off
+// extension/passoff_widget.js is a copy of this file; a test keeps the two identical.
 //
-// It lives in its own shadow root: the CRM's styles cannot change it and it cannot change theirs.
-// Everything the server sends is written as text, never as HTML.
+// It lives in its own shadow root: the host page's styles cannot change it and it cannot change
+// theirs. Everything the server sends is written as text, never as HTML.
 (function () {
   "use strict";
   if (window.__passoffWidget) return;                 // loaded twice: keep the first
   var BASE = (window.PASSOFF_API_BASE || "").replace(/\/$/, "");
-  var PAGE = !!window.PASSOFF_PAGE;                   // the full-page version (history), not the side panel
-  var LABEL = { decision_maker: "Owner / decision maker", last_inside: "Last inside", importance_now: "How urgent", mortgage_status: "Mortgage",
-    on_title: "On title", occupancy: "Occupied / vacant", condition_1_10: "Condition (1-10)", condition_why: "Why that number",
-    big_problems: "Big problems", updates: "Updates", motivation: "Why selling", sale_date: "Sale date", total_owed: "Total owed",
+  var ONLY = window.PASSOFF_ONLY || "";               // the extension: this one pass-off, nothing else
+  var PAGE = !!window.PASSOFF_PAGE || !!ONLY;         // fills the window (history page, extension), not a side panel
+  var LABEL = { decision_maker: "Decision maker", last_inside: "Last inside", importance_now: "How urgent", mortgage_status: "Mortgage",
+    on_title: "On title", occupancy: "Occupancy", condition_1_10: "Condition", condition_why: "Why that number",
+    big_problems: "Big problems", updates: "Updates", motivation: "Why selling", sale_date: "Sale date (seller said)", total_owed: "Total owed",
     payoff_includes: "Owed includes", months_behind: "Months behind", bankruptcy: "Bankruptcy", email: "Email", property_details: "Beds / baths / size",
-    sale_date_record: "Sale date (our record)" };
-  var STATE = { ringing: "Ringing the specialist…", briefing: "The voice agent is giving the summary…",
-    joined: "The seller is on with the specialist.", not_connected: "The specialist was not reached. The voice agent stayed with the seller." };
-  var BAND = { pass: "Qualifies", borderline: "Thin deal", stop: "No room" };
+    sale_date_record: "Sale date (our record)", monthly_payment: "Monthly payment" };
+  // The answers, grouped the way a specialist reads them. Anything new the voice agent starts collecting lands in "Also noted".
+  var GROUPS = [
+    ["The people", ["decision_maker", "on_title", "occupancy", "last_inside", "email"]],
+    ["The house", ["property_details", "condition_1_10", "condition_why", "big_problems", "updates"]],
+    ["The money", ["mortgage_status", "total_owed", "payoff_includes", "monthly_payment", "months_behind", "bankruptcy", "sale_date_record", "sale_date"]],
+    ["Why they are selling", ["motivation", "importance_now"]],
+  ];
+  var STATE = { ringing: ["Ringing the specialist", "wait"], briefing: ["Giving the specialist the summary", "wait"],
+    joined: ["On with the specialist", "ok"], not_connected: ["Specialist not reached", "bad"] };
+  var BAND = { pass: ["Qualifies", "The numbers leave room for a deal."], borderline: ["Thin deal", "There is little room. Go carefully on price."],
+    stop: ["No room", "What is owed leaves no room for an offer."] };
   var CSS = [
     ":host{all:initial}",
     "*{box-sizing:border-box;font-family:Geist,system-ui,-apple-system,'Segoe UI',sans-serif}",
-    ".tab{position:fixed;right:0;top:40%;z-index:2147483000;background:#1c2630;color:#fff;border:0;border-radius:10px 0 0 10px;padding:12px 10px;",
-    "  font-size:13px;font-weight:600;cursor:pointer;writing-mode:vertical-rl;box-shadow:0 2px 10px rgba(0,0,0,.25)}",
+    ".panel{--ink:#131a22;--paper:#fff;--soft:#f5f6f8;--line:#e6e8ec;--text:#18212b;--mute:#667085;--ok:#0b7a53;--okbg:#e7f5ee;--warn:#96610a;--warnbg:#fdf2d8;--bad:#b3261e;--badbg:#fdeceb;--blue:#2457d6}",
+    ".panel.dark{--paper:#161c24;--soft:#1e2630;--line:#2b3440;--text:#e8ecf1;--mute:#9aa6b4;--okbg:#12392b;--ok:#5ad3a3;--warnbg:#3d2f10;--warn:#f0c264;--badbg:#431b18;--bad:#ff8a80;--blue:#8fb0ff}",
+    ".tab{position:fixed;right:0;top:38%;z-index:2147483000;background:#131a22;color:#fff;border:0;border-radius:12px 0 0 12px;padding:14px 10px;",
+    "  font-size:13px;font-weight:600;letter-spacing:.01em;cursor:pointer;writing-mode:vertical-rl;box-shadow:0 4px 16px rgba(0,0,0,.28)}",
     ".tab.new{background:#0b7a53}",
-    ".tab:focus-visible,button:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid #2563eb;outline-offset:2px}",
-    ".panel{position:fixed;right:0;top:0;bottom:0;width:400px;max-width:100vw;z-index:2147483001;background:#fff;color:#111827;",
-    "  box-shadow:-6px 0 24px rgba(0,0,0,.18);display:flex;flex-direction:column;font-size:14px;line-height:1.4}",
-    ".panel.page{position:static;width:auto;max-width:760px;margin:0 auto;box-shadow:none;min-height:100vh}",
-    ".head{background:#1c2630;color:#fff;padding:16px;position:relative}.head .k{padding-right:70px}",
-    ".head .k{font-size:12px;color:#aab4bf}.head .who{font-size:20px;font-weight:700;margin-top:2px}.head .addr{color:#cbd5e1;margin-top:2px}",
-    ".head .st{margin-top:8px;font-size:13px}",
-    ".x{position:absolute;right:10px;top:10px;background:transparent;border:1px solid #475569;color:#fff;border-radius:8px;padding:4px 10px;cursor:pointer;font-size:13px}",
-    ".body{flex:1;overflow:auto;padding:14px 16px}",
-    "h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#6b7280;margin:16px 0 6px;font-weight:600}",
-    ".band{display:inline-block;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:600}",
-    ".band.pass{background:#e3f4ec;color:#11613f}.band.borderline{background:#fff3d6;color:#8a5a00}.band.stop{background:#fdecea;color:#a3281c}",
-    ".small{font-size:12px;color:#6b7280}",
-    "dl{margin:0}.f{display:grid;grid-template-columns:42% 58%;padding:6px 0;border-bottom:1px solid #e5e7eb}dt{color:#6b7280;padding-right:10px}dd{margin:0;overflow-wrap:anywhere}",
-    "ol{list-style:none;margin:0;padding:0}ol li{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid #e5e7eb;font-size:13px}",
-    "ol li.bad span:first-child{color:#a3281c;font-weight:600}ol li span:last-child{flex:none}",
-    ".note{padding:6px 0;border-bottom:1px solid #e5e7eb;white-space:pre-wrap;overflow-wrap:anywhere}",
-    "textarea{width:100%;margin-top:8px;border:1px solid #d1d5db;border-radius:8px;padding:8px;font-size:14px;resize:vertical;color:#111827;background:#fff}",
-    ".row{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px}",
-    ".btn{background:#1c2630;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer}.btn:disabled{opacity:.5;cursor:default}",
-    ".err{background:#fdecea;color:#a3281c;padding:8px 16px;font-size:13px}",
-    ".list button{display:block;width:100%;text-align:left;background:#fff;border:0;border-bottom:1px solid #e5e7eb;padding:8px 0;cursor:pointer;font-size:13px;color:#111827}",
-    ".list button.cur{font-weight:700}.empty{color:#6b7280;padding:20px 0}",
+    ".tab:focus-visible,button:focus-visible,textarea:focus-visible{outline:2px solid #2457d6;outline-offset:2px}",
+    ".panel{position:fixed;right:0;top:0;bottom:0;width:440px;max-width:100vw;z-index:2147483001;background:var(--soft);color:var(--text);",
+    "  box-shadow:-10px 0 40px rgba(16,24,40,.22);display:flex;flex-direction:column;font-size:14px;line-height:1.45}",
+    ".panel.page{position:static;width:auto;max-width:720px;margin:0 auto;box-shadow:none;min-height:100vh}",
+    ".panel.only{max-width:none}",
+    // header
+    ".head{background:var(--ink);color:#fff;padding:18px 20px 20px;position:relative}",
+    ".eyebrow{font-size:11px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:#93a1b3;padding-right:76px}",
+    ".who{font-size:26px;font-weight:700;letter-spacing:-.01em;margin-top:6px;line-height:1.15;overflow-wrap:anywhere}",
+    ".addr{color:#c9d2dd;margin-top:4px;font-size:14px}",
+    ".chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}",
+    ".chip{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:5px 11px;font-size:12.5px;font-weight:600;background:rgba(255,255,255,.1);color:#fff}",
+    ".chip .dot{width:8px;height:8px;border-radius:50%;background:#93a1b3;flex:none}",
+    ".chip.ok{background:rgba(52,199,140,.18)}.chip.ok .dot{background:#34c78c}",
+    ".chip.wait{background:rgba(245,190,80,.18)}.chip.wait .dot{background:#f5be50;animation:pulse 1.2s ease-in-out infinite}",
+    ".chip.bad{background:rgba(255,120,110,.2)}.chip.bad .dot{background:#ff786e}",
+    "@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}",
+    "@media (prefers-reduced-motion:reduce){.chip.wait .dot{animation:none}}",
+    ".x{position:absolute;right:14px;top:14px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.22);color:#fff;border-radius:8px;padding:5px 11px;cursor:pointer;font-size:12.5px;font-weight:600}",
+    ".x:hover{background:rgba(255,255,255,.16)}",
+    ".err{background:var(--badbg);color:var(--bad);padding:10px 20px;font-size:13px;font-weight:500}",
+    ".body{flex:1;overflow:auto;padding:16px 16px 28px;display:flex;flex-direction:column;gap:12px}",
+    ".card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:14px 16px}",
+    "h2{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--mute);margin:0 0 10px;font-weight:600}",
+    // the deal check
+    ".verdict{border-radius:14px;padding:16px;border:1px solid transparent}",
+    ".verdict.pass{background:var(--okbg);color:var(--ok);border-color:rgba(11,122,83,.18)}",
+    ".verdict.borderline{background:var(--warnbg);color:var(--warn);border-color:rgba(150,97,10,.2)}",
+    ".verdict.stop{background:var(--badbg);color:var(--bad);border-color:rgba(179,38,30,.18)}",
+    ".verdict .vt{display:flex;align-items:baseline;justify-content:space-between;gap:10px}",
+    ".verdict .big{font-size:22px;font-weight:700;letter-spacing:-.01em}",
+    ".verdict .pct{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}",
+    ".verdict .sub{font-size:13px;margin-top:2px;opacity:.9}",
+    ".meter{position:relative;height:8px;border-radius:999px;background:rgba(0,0,0,.1);margin:14px 0 6px}",
+    ".panel.dark .meter{background:rgba(255,255,255,.14)}",
+    ".meter i{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:currentColor}",
+    ".meter b{position:absolute;top:-4px;bottom:-4px;width:2px;background:currentColor;opacity:.55}",
+    ".scale{display:flex;justify-content:space-between;font-size:11.5px;opacity:.85}",
+    ".offer{margin-top:12px;padding-top:12px;border-top:1px solid rgba(0,0,0,.09);display:flex;justify-content:space-between;gap:10px;font-size:13px}",
+    ".panel.dark .offer{border-top-color:rgba(255,255,255,.14)}",
+    ".offer strong{font-size:15px;font-variant-numeric:tabular-nums}",
+    "details{margin-top:10px;font-size:12.5px}summary{cursor:pointer;font-weight:600}details div{margin-top:6px;opacity:.9;overflow-wrap:anywhere}",
+    // the numbers at a glance
+    ".tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}",
+    ".tile{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}",
+    ".tile .l{font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--mute);font-weight:600}",
+    ".tile .v{font-size:20px;font-weight:700;margin-top:4px;letter-spacing:-.01em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.2}",
+    ".tile .v small{font-size:13px;font-weight:500;color:var(--mute)}",
+    // grouped answers
+    ".f{display:grid;grid-template-columns:38% 62%;padding:8px 0;border-top:1px solid var(--line)}.f:first-of-type{border-top:0;padding-top:0}.f:last-child{padding-bottom:0}",
+    "dl{margin:0}dt{color:var(--mute);padding-right:12px;font-size:13px}dd{margin:0;overflow-wrap:anywhere;font-weight:500}",
+    // the transfer, as a timeline
+    "ol{list-style:none;margin:0;padding:0}",
+    "ol li{position:relative;padding:0 0 14px 24px;display:flex;justify-content:space-between;gap:12px;font-size:13.5px}",
+    "ol li:last-child{padding-bottom:0}",
+    "ol li::before{content:'';position:absolute;left:3px;top:4px;width:10px;height:10px;border-radius:50%;background:var(--ok)}",
+    "ol li::after{content:'';position:absolute;left:7.5px;top:17px;bottom:-1px;width:1.5px;background:var(--line)}",
+    "ol li:last-child::after{display:none}",
+    "ol li.bad::before{background:var(--bad)}ol li.bad .t{color:var(--bad);font-weight:600}",
+    "ol li.now::before{background:#f5be50;box-shadow:0 0 0 4px rgba(245,190,80,.25)}",
+    "ol li .time{flex:none;color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums}",
+    // notes
+    ".note{background:var(--soft);border-radius:12px;padding:10px 12px;margin-bottom:8px;white-space:pre-wrap;overflow-wrap:anywhere}",
+    ".note .by{font-size:12px;color:var(--mute);margin-top:4px;white-space:normal}",
+    ".small{font-size:12.5px;color:var(--mute)}",
+    "textarea{width:100%;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.4;resize:vertical;color:var(--text);background:var(--paper);min-height:76px}",
+    "textarea:focus{border-color:var(--blue)}",
+    ".row{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px}",
+    ".btn{background:var(--ink);color:#fff;border:0;border-radius:10px;padding:9px 16px;font-size:13.5px;font-weight:600;cursor:pointer}.btn:hover{opacity:.9}.btn:disabled{opacity:.5;cursor:default}",
+    ".panel.dark .btn{background:#e8ecf1;color:#131a22}",
+    ".list button{display:flex;justify-content:space-between;gap:12px;width:100%;text-align:left;background:transparent;border:0;border-top:1px solid var(--line);padding:10px 0;cursor:pointer;font-size:13.5px;color:var(--text)}",
+    ".list button:first-child{border-top:0;padding-top:0}.list button:last-child{padding-bottom:0}",
+    ".list .n{font-weight:600}.list .a{color:var(--mute);font-size:12.5px}.list .cur .n{color:var(--blue)}.list .r{flex:none;text-align:right;color:var(--mute);font-size:12px}",
+    ".list .mine{color:var(--ok);font-weight:600}",
+    ".empty{color:var(--mute);padding:6px 0}",
   ].join("\n");
 
   function el(tag, cls, text) {
@@ -55,13 +120,27 @@
     if (text != null) e.textContent = String(text);
     return e;
   }
-  function when(secs) {
+  function add(parent) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) parent.appendChild(arguments[i]); return parent; }
+  function when(secs, withSeconds) {
     if (!secs) return "";
     var d = new Date(secs * 1000), today = new Date().toDateString() === d.toDateString();
-    return (today ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + ", ") + d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    var o = { hour: "numeric", minute: "2-digit" }; if (withSeconds) o.second = "2-digit";
+    return (today ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + ", ") + d.toLocaleTimeString(undefined, o);
   }
   function nice(k) { return LABEL[k] || k.replace(/_/g, " ").replace(/^./, function (c) { return c.toUpperCase(); }); }
   function phone(p) { var d = String(p || "").replace(/\D/g, "").slice(-10); return d.length === 10 ? "(" + d.slice(0, 3) + ") " + d.slice(3, 6) + "-" + d.slice(6) : String(p || ""); }
+  // "148000", "148,000", "148k" -> "$148,000". Anything that is not plainly an amount is shown as the seller said it.
+  function money(v) {
+    var m = String(v == null ? "" : v).trim().toLowerCase().replace(/[$,]/g, "").match(/^(?:about |around |roughly )?(\d+(?:\.\d+)?)\s*(k|thousand)?$/);
+    if (!m) return String(v == null ? "" : v);
+    var n = parseFloat(m[1]) * (m[2] ? 1000 : 1);
+    return n >= 1000 ? "$" + Math.round(n).toLocaleString("en-US") : String(v);
+  }
+  // The deal check's own line, read for the two figures worth drawing: the share and the offer range.
+  function checkNumbers(note) {
+    var s = String(note || ""), share = s.match(/=\s*(\d{1,3})%\s*of sell price/i), range = s.match(/offer range\s*(\$[\d,]+)\s*-\s*(\$[\d,]+)/i);
+    return { share: share ? Math.min(999, parseInt(share[1], 10)) : null, range: range ? [range[1], range[2]] : null };
+  }
 
   // {ok, ...body} or {ok:false, status, error}. Never throws.
   function api(path, body) {
@@ -81,78 +160,130 @@
   root.appendChild(el("style", null, CSS));
   var tab = el("button", "tab", "Pass-off notes");
   tab.type = "button"; tab.hidden = true;
-  var panel = el("div", "panel" + (PAGE ? " page" : ""));
+  var panel = el("div", "panel" + (PAGE ? " page" : "") + (ONLY ? " only" : "") + (window.PASSOFF_DARK ? " dark" : ""));
   panel.setAttribute("role", PAGE ? "main" : "dialog"); panel.setAttribute("aria-label", "Pass-off notes"); panel.hidden = !PAGE;
   root.appendChild(tab); root.appendChild(panel);
 
-  var S = { current: null, openId: "", rec: null, draft: "", msg: "", err: "", misses: 0, saving: false, list: null, pollTimer: null, recTimer: null, stopped: 0 };
+  var S = { current: null, openId: "", rec: null, draft: "", msg: "", err: "", misses: 0, saving: false, list: null, pollTimer: null, recTimer: null, stopped: 0, why: false };
   var seenKey = "passoffSeen";
   function seen() { try { return sessionStorage.getItem(seenKey) || ""; } catch (e) { return ""; } }
   function markSeen(id) { try { sessionStorage.setItem(seenKey, id); } catch (e) { /* private mode: it just opens again */ } }
+
+  function verdictCard(d) {
+    var names = BAND[d.band]; if (!names) return null;
+    var nums = checkNumbers(d.note), box = el("div", "verdict " + d.band);
+    var top = el("div", "vt"); add(top, el("div", "big", names[0]), nums.share != null ? el("div", "pct", nums.share + "%") : null);
+    add(box, top, el("div", "sub", nums.share != null ? "What is owed, repairs and our costs come to " + nums.share + "% of the sell price." : names[1]));
+    if (nums.share != null) {                       // the bar runs to 125% (above that there is no room); the tick is the 90% line a normal deal stays under
+      var meter = el("div", "meter"), fill = el("i"), tick = el("b");
+      fill.style.width = Math.min(100, nums.share / 1.25) + "%"; tick.style.left = (90 / 1.25) + "%";
+      meter.setAttribute("role", "img"); meter.setAttribute("aria-label", nums.share + "% of the sell price; a normal deal stays under 90%");
+      add(meter, fill, tick);
+      var scale = el("div", "scale"); add(scale, el("span", null, "0%"), el("span", null, "Normal deal: under 90%"), el("span", null, "125%"));
+      add(box, meter, scale);
+    }
+    if (nums.range) { var off = el("div", "offer"); add(off, el("span", null, "Offer range"), el("strong", null, nums.range[0] + " to " + nums.range[1])); box.appendChild(off); }
+    if (d.note) {
+      var det = el("details"); det.open = S.why; det.addEventListener("toggle", function () { S.why = det.open; });
+      add(det, el("summary", null, "How this was worked out"), el("div", null, d.note)); box.appendChild(det);
+    }
+    return box;
+  }
+  function tiles(c) {
+    var a = c.answers || {}, out = [];
+    if (a.total_owed) out.push(["Total owed", money(a.total_owed), ""]);
+    if (a.condition_1_10) out.push(["Condition", a.condition_1_10, /^\d+(\.\d+)?$/.test(String(a.condition_1_10).trim()) ? " / 10" : ""]);
+    if (a.months_behind) out.push(["Months behind", a.months_behind, ""]);
+    var sale = c.sale_date || a.sale_date; if (sale) out.push(["Sale date", sale, ""]);
+    if (!out.length) return null;
+    var grid = el("div", "tiles");
+    out.forEach(function (t) { var tile = el("div", "tile"), v = el("div", "v", t[1]); if (t[2]) v.appendChild(el("small", null, t[2])); add(tile, el("div", "l", t[0]), v); grid.appendChild(tile); });
+    return grid;
+  }
+  function groups(c) {
+    var a = {}, src = c.answers || {}, k, used = {}, out = [];
+    for (k in src) if (src[k] !== "" && src[k] != null) a[k] = src[k];
+    if (c.sale_date) a.sale_date_record = c.sale_date;
+    if (a.total_owed) a.total_owed = money(a.total_owed);
+    if (a.condition_1_10 && /^\d+(\.\d+)?$/.test(String(a.condition_1_10).trim())) a.condition_1_10 = a.condition_1_10 + " out of 10";
+    var sets = GROUPS.map(function (g) { return [g[0], g[1].filter(function (key) { used[key] = 1; return key in a; })]; });
+    sets.push(["Also noted", Object.keys(a).filter(function (key) { return !used[key]; })]);
+    sets.forEach(function (g) {
+      if (!g[1].length) return;
+      var card = el("div", "card"), dl = el("dl"); card.appendChild(el("h2", null, g[0]));
+      g[1].forEach(function (key) { var f = el("div", "f"); add(f, el("dt", null, nice(key)), el("dd", null, a[key])); dl.appendChild(f); });
+      card.appendChild(dl); out.push(card);
+    });
+    return out;
+  }
 
   function draw() {
     tab.hidden = PAGE || !S.current || !panel.hidden;
     if (S.current) { tab.textContent = "Pass-off: " + ((S.current.card && S.current.card.seller) || "notes"); tab.className = "tab" + (S.current.state === "joined" || S.current.state === "not_connected" ? "" : " new"); }
     if (panel.hidden) return;
     var keepFocus = root.activeElement && root.activeElement.tagName === "TEXTAREA";
+    var scroller = panel.querySelector(".body"), scrollTop = scroller ? scroller.scrollTop : 0;
     var p = S.rec, kids = [];
     var head = el("div", "head");
-    if (!PAGE) { var x = el("button", "x", "Close"); x.type = "button"; x.addEventListener("click", close); head.appendChild(x); }
+    if (!PAGE || ONLY) { var x = el("button", "x", "Close"); x.type = "button"; x.addEventListener("click", close); head.appendChild(x); }
     if (p) {
       var card = p.card || {};
-      head.appendChild(el("div", "k", "Pass-off from " + (card.agent || "the voice agent") + (p.to_phone ? " to the phone ending " + p.to_phone.replace("…", "") : "") + (p.at ? " · " + when(p.at) : "")));
+      head.appendChild(el("div", "eyebrow", "Pass-off from " + (card.agent || "the voice agent") + (p.at ? " · " + when(p.at) : "")));
       head.appendChild(el("div", "who", card.seller || "Seller"));
-      head.appendChild(el("div", "addr", [card.address, phone(card.phone)].filter(Boolean).join(" · ")));
-      head.appendChild(el("div", "st", STATE[p.state] || ""));
+      if (card.address) head.appendChild(el("div", "addr", card.address));
+      var chips = el("div", "chips"), st = STATE[p.state];
+      if (st) { var chip = el("span", "chip " + st[1]); add(chip, el("span", "dot"), el("span", null, st[0])); chips.appendChild(chip); }
+      if (card.phone) chips.appendChild(el("span", "chip", phone(card.phone)));
+      if (p.to_phone) chips.appendChild(el("span", "chip", "Rang the phone ending " + p.to_phone.replace("…", "")));
+      head.appendChild(chips);
     } else {
-      head.appendChild(el("div", "k", "Voice agent"));
+      head.appendChild(el("div", "eyebrow", "Voice agent"));
       head.appendChild(el("div", "who", "Pass-offs"));
     }
     kids.push(head);
     if (S.err) kids.push(el("div", "err", S.err));
     var body = el("div", "body");
     if (p) {
-      var c = p.card || {}, d = c.decision;
-      if (d) { body.appendChild(el("span", "band " + d.band, BAND[d.band] || d.band)); body.appendChild(el("div", "small", d.note || "")); }
-      var rows = Object.keys(c.answers || {}).filter(function (k) { return c.answers[k] !== "" && c.answers[k] != null; }).map(function (k) { return [k, c.answers[k]]; });
-      if (c.sale_date) rows.unshift(["sale_date_record", c.sale_date]);
-      if (rows.length) {
-        body.appendChild(el("h2", null, "What the voice agent collected"));
-        var dl = el("dl");
-        rows.forEach(function (r) { var f = el("div", "f"); f.appendChild(el("dt", null, nice(r[0]))); f.appendChild(el("dd", null, r[1])); dl.appendChild(f); });
-        body.appendChild(dl);
-      }
+      var c = p.card || {};
+      if (c.decision) add(body, verdictCard(c.decision));
+      add(body, tiles(c));
+      groups(c).forEach(function (g) { body.appendChild(g); });
       if ((p.steps || []).length) {
-        body.appendChild(el("h2", null, "The transfer"));
-        var ol = el("ol");
-        p.steps.forEach(function (s) { var li = el("li", s.bad ? "bad" : ""); li.appendChild(el("span", null, s.text + (s.error ? " (" + s.error + ")" : ""))); li.appendChild(el("span", "small", when(s.at))); ol.appendChild(li); });
-        body.appendChild(ol);
+        var tc = el("div", "card"), ol = el("ol"); tc.appendChild(el("h2", null, "The transfer"));
+        var live = p.state === "ringing" || p.state === "briefing";
+        p.steps.forEach(function (s, i) {
+          var li = el("li", s.bad ? "bad" : (live && i === p.steps.length - 1 ? "now" : ""));
+          add(li, el("span", "t", s.text + (s.error ? " (" + s.error + ")" : "")), el("span", "time", when(s.at, true))); ol.appendChild(li);
+        });
+        tc.appendChild(ol); body.appendChild(tc);
       }
-      body.appendChild(el("h2", null, "Notes"));
-      if ((p.notes || []).length) p.notes.forEach(function (n) { var b = el("div", "note"); b.appendChild(el("div", null, n.text)); b.appendChild(el("div", "small", [n.by, when(n.at)].filter(Boolean).join(" · "))); body.appendChild(b); });
-      else body.appendChild(el("div", "small", "No notes yet."));
-      var ta = el("textarea"); ta.rows = 3; ta.placeholder = "Add a note…"; ta.setAttribute("aria-label", "Add a note"); ta.value = S.draft;
+      var nc = el("div", "card"); nc.appendChild(el("h2", null, "Notes"));
+      if ((p.notes || []).length) p.notes.forEach(function (n) { var b = el("div", "note"); add(b, el("div", null, n.text), el("div", "by", [n.by, when(n.at)].filter(Boolean).join(" · "))); nc.appendChild(b); });
+      else nc.appendChild(el("div", "small", "No notes yet."));
+      var ta = el("textarea"); ta.rows = 3; ta.placeholder = "Add a note…"; ta.setAttribute("aria-label", "Add a note"); ta.value = S.draft; ta.style.marginTop = "8px";
       ta.addEventListener("input", function () { S.draft = ta.value; });
-      body.appendChild(ta);
+      nc.appendChild(ta);
       var row = el("div", "row"); row.appendChild(el("span", "small", S.msg));
       var save = el("button", "btn", S.saving ? "Saving…" : "Save note"); save.type = "button"; save.disabled = S.saving; save.addEventListener("click", saveNote);
-      row.appendChild(save); body.appendChild(row);
+      row.appendChild(save); nc.appendChild(row); body.appendChild(nc);
     } else if (S.openId) {
       body.appendChild(el("div", "empty", S.err ? "" : "Loading…"));
     }
-    if (S.list) {
-      body.appendChild(el("h2", null, "Recent pass-offs"));
-      var list = el("div", "list");
+    if (S.list && !ONLY) {
+      var lc = el("div", "card"), list = el("div", "list"); lc.appendChild(el("h2", null, "Recent pass-offs"));
       if (!S.list.length) list.appendChild(el("div", "empty", "No pass-offs yet. When the voice agent passes a seller to a specialist, the notes appear here."));
       S.list.forEach(function (r) {
-        var b = el("button", r.id === S.openId ? "cur" : "", ((r.card && r.card.seller) || "Seller") + " · " + ((r.card && r.card.address) || "") + " · " + when(r.at) + (r.mine ? " · passed to you" : ""));
-        b.type = "button"; b.addEventListener("click", function () { open(r.id); });
+        var b = el("button", r.id === S.openId ? "cur" : ""), left = el("span"), right = el("span", "r");
+        add(left, el("div", "n", (r.card && r.card.seller) || "Seller"), el("div", "a", (r.card && r.card.address) || ""));
+        add(right, el("div", null, when(r.at)), r.mine ? el("div", "mine", "passed to you") : null);
+        b.type = "button"; add(b, left, right); b.addEventListener("click", function () { open(r.id); });
         list.appendChild(b);
       });
-      body.appendChild(list);
+      lc.appendChild(list); body.appendChild(lc);
     }
     kids.push(body);
     panel.replaceChildren.apply(panel, kids);
+    body.scrollTop = scrollTop;                       // a refresh must not jump the page someone is reading
     if (keepFocus) { var t = panel.querySelector("textarea"); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }
   }
 
@@ -168,16 +299,18 @@
     });
   }
   function loadList() {
+    if (ONLY) return Promise.resolve();
     return api("/api/voice-agent/passoffs").then(function (r) { if (r.ok) { S.list = r.passoffs || []; draw(); } });
   }
   function open(id) {
-    if (id !== S.openId) { S.rec = (S.current && S.current.id === id) ? S.current : null; S.draft = ""; S.msg = ""; S.err = ""; S.misses = 0; }
+    if (id !== S.openId) { S.rec = (S.current && S.current.id === id) ? S.current : null; S.draft = ""; S.msg = ""; S.err = ""; S.misses = 0; S.why = false; }
     S.openId = id; panel.hidden = false;
     clearInterval(S.recTimer); S.recTimer = setInterval(loadRec, 3000);
     draw(); loadRec(); loadList();
   }
   function close() {
     if (S.draft.trim() && !window.confirm("The note you typed is not saved. Close anyway?")) return;
+    if (ONLY) { window.close(); return; }
     panel.hidden = true; S.draft = ""; clearInterval(S.recTimer); draw(); tab.focus();
   }
   function saveNote() {
@@ -205,7 +338,8 @@
   tab.addEventListener("click", function () { if (S.current) open(S.current.id); });
   function start() {
     (document.body || document.documentElement).appendChild(host);
-    if (PAGE) {
+    if (ONLY) { open(ONLY); }
+    else if (PAGE) {
       var id = new URLSearchParams(location.search).get("id") || "";
       loadList().then(function () { if (id) open(id); else if (S.list && S.list.length) open(S.list[0].id); else draw(); });
       draw();

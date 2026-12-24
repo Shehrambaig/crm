@@ -64,11 +64,15 @@ test("CRM: a pass-off passed to me opens the note panel with everything on it", 
     "/api/voice-agent/passoffs": { body: { passoffs: [rec] } } });
   assert.equal(p.panel.hidden, false, "the panel opened by itself");
   const t = p.text();
-  for (const piece of ["Pass-off from Jake to the phone ending 5089", "Hassan", "412 Maple Street, Tampa, Florida", "(727) 555-0159", "The seller is on with the specialist.",
-    "Qualifies", "Deal check: PASS", "Sale date (our record)", "January 20th", "Owner / decision maker", "owner", "Condition (1-10)", "Total owed", "148000", "Something new", "a value",
+  for (const piece of ["Pass-off from Jake", "Rang the phone ending 5089", "Hassan", "412 Maple Street, Tampa, Florida", "(727) 555-0159", "On with the specialist",
+    "Qualifies", "60%", "Normal deal: under 90%", "How this was worked out", "Deal check: PASS", "Sale date (our record)", "January 20th", "The people", "Decision maker", "owner",
+    "The house", "Condition", "7 out of 10", "The money", "Total owed", "$148,000", "Also noted", "Something new", "a value",
     "The transfer", "Ringing the specialist", "The introduction could not be played (Twilio said 401)", "Wants to close before the sale date.", "Ali Hamza", "Recent pass-offs", "passed to you"]) {
     assert.ok(t.includes(piece), "missing on the page: " + piece);
   }
+  assert.equal(p.root.querySelectorAll(".tile").length, 4, "the four numbers at a glance");
+  assert.equal(p.root.querySelector(".meter i").style.width, "48%", "60% drawn on a bar that runs to 125%");
+  assert.ok(p.root.querySelector(".verdict.pass") && p.root.querySelector(".chip.ok"));
   assert.ok(!t.includes("Email"), "an empty answer is not listed");
   assert.equal(p.root.querySelectorAll("ol li.bad").length, 1, "the failed step is marked");
   assert.equal(p.panel.getAttribute("role"), "dialog");
@@ -90,7 +94,7 @@ test("CRM: what the server sends is shown as text, never run as HTML", { skip },
   rec.card.answers.on_title = "<script>window.hacked=2</script>";
   rec.notes[0].text = "<b>bold</b>";
   const p = await portal({ "/api/voice-agent/passoffs/current": { body: { passoff: rec } }, "/api/voice-agent/passoffs/abc123def456": { body: rec }, "/api/voice-agent/passoffs": { body: { passoffs: [] } } });
-  assert.equal(p.root.querySelectorAll("img, script, b").length, 0);
+  assert.equal(p.root.querySelectorAll("img, script, .note b, .who *, dd *").length, 0);
   assert.ok(p.text().includes('<img src=x onerror="window.hacked=1">') && p.text().includes("<b>bold</b>"));
   assert.equal(p.w.hacked, undefined);
   p.close();
@@ -154,6 +158,27 @@ test("CRM: the full page lists the recent pass-offs and opens the newest", { ski
   p.close(); empty.close();
 });
 
+test("CRM: a thin deal, a dead deal and a deal check without numbers each read correctly", { skip }, async () => {
+  const shapes = [[{ band: "borderline", note: "Deal check: BORDERLINE - owed + repairs + costs = 114% of sell price (high confidence)" }, ["Thin deal", "114%"], "91.2%"],
+    [{ band: "stop", note: "Deal check: STOP - owed + repairs + costs = 180% of sell price" }, ["No room", "180%"], "100%"],
+    [{ band: "pass", note: "" }, ["Qualifies", "The numbers leave room for a deal."], null]];
+  for (const [decision, texts, width] of shapes) {
+    const rec = REC(); rec.card.decision = decision; rec.state = "ringing"; rec.steps = rec.steps.slice(0, 2);
+    const p = await portal({ "/api/voice-agent/passoffs/current": { body: { passoff: rec } }, "/api/voice-agent/passoffs/abc123def456": { body: rec }, "/api/voice-agent/passoffs": { body: { passoffs: [] } } });
+    for (const x of texts) assert.ok(p.text().includes(x), "missing: " + x);
+    assert.ok(p.root.querySelector(".verdict." + decision.band));
+    assert.equal(p.root.querySelector(".meter i") ? p.root.querySelector(".meter i").style.width : null, width);
+    assert.equal(p.root.querySelectorAll("details").length, decision.note ? 1 : 0);
+    assert.ok(p.root.querySelector(".chip.wait") && p.root.querySelector("ol li.now"), "still ringing: the last step is marked as the current one");
+    p.close();
+  }
+  const bare = REC(); bare.card = { seller: "", answers: {}, decision: null }; bare.steps = []; bare.notes = [];
+  const p = await portal({ "/api/voice-agent/passoffs/current": { body: { passoff: bare } }, "/api/voice-agent/passoffs/abc123def456": { body: bare }, "/api/voice-agent/passoffs": { body: { passoffs: [] } } });
+  assert.ok(p.text().includes("Seller") && p.text().includes("No notes yet."));
+  assert.equal(p.root.querySelectorAll(".verdict, .tile, ol").length, 0, "nothing is drawn for what was not collected");
+  p.close();
+});
+
 // ------------------------------------------------------------------ the extension's screens
 function extChrome(onMessage) {
   return { runtime: { sendMessage: async (m) => onMessage(m), onMessage: { addListener() {} }, getURL: (p) => "chrome-extension://x/" + p } };
@@ -169,32 +194,59 @@ async function extPage(html, scripts, { search = "", routes = {}, onMessage = ()
 }
 const boot = (m) => (m.dst === "sw" && m.type === "boot" ? { base: "https://crm.test", dark: false } : null);
 
-test("extension: the note window shows the same pass-off, and saves a note", { skip }, async () => {
+test("extension: the note window is the same page as the CRM's, byte for byte", { skip: false }, () => {
+  assert.equal(read("extension/passoff_widget.js"), read("app/voice_agent/passoff_widget.js"), "copy app/voice_agent/passoff_widget.js to extension/passoff_widget.js");
+});
+
+// The extension's note window, as Chrome loads it: lib.js, then passoff.js, which loads the shared page.
+async function noteWindow(search, routes, { dark = false } = {}) {
+  const dom = new JSDOM(read("extension/passoff.html").replace(/<script[^>]*><\/script>/g, ""), { url: "chrome-extension://x/passoff.html" + search, runScripts: "outside-only", pretendToBeVisual: true });
+  const w = dom.window, crm = fakeCrm(routes);
+  w.fetch = crm.fetch; w.confirm = () => true; w.close = () => { w.closed_ = true; };
+  w.chrome = extChrome((m) => (m.dst === "sw" && m.type === "boot" ? { base: "https://crm.test", dark } : null));
+  const real = w.document.body.appendChild.bind(w.document.body);
+  w.document.body.appendChild = (n) => { if (n.tagName === "SCRIPT") { w.loaded_ = n.getAttribute("src"); w.eval(read("extension/" + n.getAttribute("src"))); return n; } return real(n); };
+  w.eval(read("extension/lib.js") + "\n;\n" + read("extension/passoff.js"));
+  await tick(30);
+  const root = w.__passoffWidget.root;
+  return { w, crm, root, text: () => root.querySelector(".panel").textContent, close: () => dom.window.close() };
+}
+
+test("extension: the note window shows the pass-off, saves a note, and closes its window", { skip }, async () => {
   const rec = REC();
-  const p = await extPage("extension/passoff.html", ["extension/lib.js", "extension/passoff.js"], { search: "?id=abc123def456", onMessage: boot,
-    routes: { "/api/voice-agent/passoffs/abc123def456": { body: rec }, "POST /api/voice-agent/passoffs/abc123def456/note": (b) => ({ body: { ok: true, notes: [{ at: 5, by: "Ali", text: b.text }] } }) } });
+  const p = await noteWindow("?id=abc123def456", { "https://crm.test/api/voice-agent/passoffs/abc123def456": { body: rec }, "/api/voice-agent/passoffs/abc123def456": { body: rec },
+    "POST /api/voice-agent/passoffs/abc123def456/note": (b) => ({ body: { ok: true, notes: [{ at: 5, by: "Ali", text: b.text }] } }) });
+  assert.equal(p.w.loaded_, "passoff_widget.js");
   const t = p.text();
-  for (const piece of ["Pass-off from Jake to the phone ending 5089", "Hassan", "412 Maple Street, Tampa, Florida", "The seller is on with the specialist.", "Qualifies",
-    "Owner / decision maker", "Condition (1-10)", "Sale date (our record)", "January 20th", "Ringing the specialist", "The introduction could not be played (Twilio said 401)", "Wants to close before the sale date."]) {
+  for (const piece of ["Pass-off from Jake", "Rang the phone ending 5089", "Hassan", "On with the specialist", "Qualifies", "Decision maker", "7 out of 10", "$148,000",
+    "Ringing the specialist", "The introduction could not be played (Twilio said 401)", "Wants to close before the sale date."]) {
     assert.ok(t.includes(piece), "missing in the note window: " + piece);
   }
-  assert.equal(p.$("factsTitle").hidden, false); assert.equal(p.$("stepsTitle").hidden, false);
-  assert.equal(p.w.document.querySelectorAll("#steps li.bad").length, 1);
-  p.$("note").value = "From the extension"; p.$("saveNote").click(); await tick(10);
+  assert.ok(!t.includes("Recent pass-offs"), "one pass-off only");
+  assert.equal(p.crm.calls.some((c) => c.url.endsWith("/current") || c.url.endsWith("/passoffs")), false, "it asks only for its own pass-off");
+  assert.equal(p.root.querySelector(".panel").className.includes("dark"), false);
+  const ta = p.root.querySelector("textarea"); ta.value = "From the extension"; ta.dispatchEvent(new p.w.Event("input"));
+  [...p.root.querySelectorAll("button")].find((b) => b.textContent === "Save note").click(); await tick(10);
   assert.deepEqual(p.crm.calls.find((c) => c.method === "POST").body, { text: "From the extension" });
-  assert.equal(p.$("noteMsg").textContent, "Saved."); assert.equal(p.$("note").value, "");
+  assert.ok(p.text().includes("Saved.") && p.text().includes("From the extension"));
+  [...p.root.querySelectorAll("button")].find((b) => b.textContent === "Close").click();
+  assert.equal(p.w.closed_, true);
   p.close();
 });
 
-test("extension: the note window says so when the pass-off is gone or the CRM is unreachable", { skip }, async () => {
-  const gone = await extPage("extension/passoff.html", ["extension/lib.js", "extension/passoff.js"], { search: "?id=nosuch", onMessage: boot, routes: {} });
-  assert.equal(gone.$("notice").hidden, false); assert.equal(gone.$("notice").textContent, "This pass-off is no longer available.");
-  const none = await extPage("extension/passoff.html", ["extension/lib.js", "extension/passoff.js"], { search: "", onMessage: boot, routes: {} });
-  assert.equal(none.$("notice").textContent, "This page needs a pass-off to show.");
-  const fail = await extPage("extension/passoff.html", ["extension/lib.js", "extension/passoff.js"], { search: "?id=abc123def456", onMessage: boot,
-    routes: { "/api/voice-agent/passoffs/abc123def456": { status: 503, body: { detail: "The CRM is restarting." } }, "POST /api/voice-agent/passoffs/abc123def456/note": { status: 503, body: { detail: "The note could not be saved. Try again." } } } });
-  fail.$("note").value = "keep me"; fail.$("saveNote").click(); await tick(10);
-  assert.equal(fail.$("noteMsg").textContent, "The note could not be saved. Try again."); assert.equal(fail.$("note").value, "keep me");
+test("extension: the note window says so when the pass-off is gone, keeps a note that failed to save, and follows the dark setting", { skip }, async () => {
+  const gone = await noteWindow("?id=nosuch", {});
+  assert.ok(gone.text().includes("This pass-off is no longer available."));
+  const none = await noteWindow("", {});
+  assert.ok(none.text().includes("This pass-off is no longer available."));
+  const rec = REC();
+  const fail = await noteWindow("?id=abc123def456", { "/api/voice-agent/passoffs/abc123def456": { body: rec },
+    "POST /api/voice-agent/passoffs/abc123def456/note": { status: 503, body: { detail: "The note could not be saved. Try again." } } }, { dark: true });
+  assert.ok(fail.root.querySelector(".panel").className.includes("dark"));
+  const ta = fail.root.querySelector("textarea"); ta.value = "keep me"; ta.dispatchEvent(new fail.w.Event("input"));
+  [...fail.root.querySelectorAll("button")].find((b) => b.textContent === "Save note").click(); await tick(10);
+  assert.ok(fail.text().includes("The note could not be saved. Try again."));
+  assert.equal(fail.root.querySelector("textarea").value, "keep me");
   gone.close(); none.close(); fail.close();
 });
 
