@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
 
 import re
 
-from fastapi import APIRouter, Cookie, HTTPException
+from fastapi import APIRouter, Cookie, Depends, HTTPException
 from pydantic import BaseModel
 
 from app import auth
 from app import twilio_telephony as tw
+from app.phone_admin import require_admin as _admin
 
 log = logging.getLogger("crm.voice_agent.ext")
 router = APIRouter()
@@ -34,6 +36,44 @@ def _user(crm_session: str | None) -> dict:
     if not (user.get("email") or user.get("employee_id")):
         raise HTTPException(401, "sign in to the CRM first")
     return user
+
+
+# ---------------------------------------------------------------------------- problem reports
+PROBLEMS: "deque[dict]" = deque(maxlen=500)      # newest last; also written to the service log, which is what is kept
+
+
+class ProblemIn(BaseModel):
+    where: str = ""
+    message: str = ""
+    page: str = ""
+    version: str = ""
+    stack: str = ""
+    extra: str = ""
+    at: str = ""
+
+
+def _one_line(v: str, n: int) -> str:
+    return " ".join(str(v or "").split())[:n]
+
+
+@router.post("/api/voice-agent/ext/log")
+async def ext_log(body: ProblemIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    """A problem the extension hit: an uncaught error, a server error from the CRM, the phone line
+    failing. One log line each (search the service log for "extension problem"), and the last 500
+    are listed for admins at /api/voice-agent/ext/problems."""
+    user = _user(crm_session)
+    item = {"at": time.time(), "who": user.get("email") or str(user.get("employee_id") or ""), "where": _one_line(body.where, 60),
+            "message": _one_line(body.message, 300), "page": _one_line(body.page, 40), "version": _one_line(body.version, 20),
+            "stack": str(body.stack or "")[:1200], "extra": _one_line(body.extra, 400)}
+    PROBLEMS.append(item)
+    log.warning("extension problem | %s | v%s %s | %s | %s%s", item["who"], item["version"] or "?", item["page"], item["where"], item["message"],
+                f" | {item['extra']}" if item["extra"] else "")
+    return {"ok": True}
+
+
+@router.get("/api/voice-agent/ext/problems")
+async def ext_problems(user: dict = Depends(_admin)) -> dict:
+    return {"problems": list(reversed(PROBLEMS))[:200]}
 
 
 class BeatIn(BaseModel):

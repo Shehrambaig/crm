@@ -1,6 +1,7 @@
 // Background worker. Chrome stops it when idle, so it holds no phone line: it keeps the hidden
 // phone page (offscreen.html) alive, shows the ringing call, stores the settings, and passes
 // click-to-call requests from web pages to the phone page.
+try { importScripts("report.js"); } catch (e) { /* problem reports are an extra: the phone works without them */ }
 const DEFAULT_BASE = "https://crm.360homeoffers.com";
 const DEFAULTS = { base: DEFAULT_BASE, available: true, callerId: "", mic: "", speaker: "", ringer: "", dark: false, everywhere: false };
 // Chrome stops this worker after ~30 s idle, in the middle of a call too, and every variable here

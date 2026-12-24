@@ -358,3 +358,53 @@ test("worker: a window Chrome opens full screen is put back to a normal small wi
   await full.send({ dst: "sw", type: "openCall" });
   assert.deepEqual(JSON.parse(JSON.stringify(full.made.fixed)), [[1, { state: "normal" }], [1, { width: 400, height: 700, left: 60, top: 60 }]]);
 });
+
+// ------------------------------------------------------------------ the extension's problem reports
+function reporter({ failSend = false } = {}) {
+  const store = { base: "https://crm.test" }, sent = [], listeners = {};
+  const ctx = vm.createContext({ console, Date, Map, JSON, URL, setTimeout,
+    chrome: { runtime: { getManifest: () => ({ version: "0.2.7" }) },
+      storage: { local: { get: async (d) => ({ ...d, ...Object.fromEntries(Object.keys(d).filter((k) => k in store).map((k) => [k, store[k]])) }), set: async (o) => Object.assign(store, o) } } },
+    fetch: async (url, o) => { if (failSend) throw new Error("offline"); sent.push({ url, body: JSON.parse(o.body), credentials: o.credentials }); return { ok: true }; },
+    location: { pathname: "/popup.html" }, addEventListener: (k, f) => { listeners[k] = f; } });
+  ctx.self = ctx;
+  vm.runInContext(read("extension/report.js"), ctx);
+  return { ctx, store, sent, listeners };
+}
+
+test("extension: a problem is sent to the CRM once, with page and version, and without numbers or emails", { skip: false }, async () => {
+  const r = reporter();
+  assert.equal(await r.ctx.crmReport("call failed", new Error("31005 to +1 (727) 555-0199 for ali@example.com")), true);
+  assert.equal(r.sent.length, 1);
+  const { url, body, credentials } = r.sent[0];
+  assert.equal(url, "https://crm.test/api/voice-agent/ext/log"); assert.equal(credentials, "include");
+  assert.equal(body.page, "popup.html"); assert.equal(body.version, "0.2.7"); assert.equal(body.where, "call failed");
+  assert.equal(body.message, "31005 to [number] for [email]");
+  assert.ok(!JSON.stringify(body).includes("555-0199") && !JSON.stringify(body).includes("ali@example.com"));
+  assert.equal(await r.ctx.crmReport("call failed", new Error("31005 to +1 (727) 555-0199 for ali@example.com")), false, "the same problem is not sent twice in a minute");
+  assert.equal(r.sent.length, 1);
+  assert.equal(r.store.problems.length, 1, "and it is kept for the Settings tab");
+});
+
+test("extension: uncaught errors are reported, a loop cannot flood the CRM, and a failed send never throws", { skip: false }, async () => {
+  const r = reporter();
+  r.listeners.error({ message: "x is not defined", filename: "chrome-extension://abc/popup.js", lineno: 12 });
+  r.listeners.unhandledrejection({ reason: new Error("boom") });
+  await tick(20);
+  assert.deepEqual(r.sent.map((s) => s.body.where), ["uncaught error", "unhandled promise"]);
+  assert.equal(r.sent[0].body.extra, "popup.js:12");
+  for (let i = 0; i < 40; i++) await r.ctx.crmReport("loop", "problem " + i);
+  assert.equal(r.sent.length, 20, "20 in ten minutes at most");
+  const off = reporter({ failSend: true });
+  assert.equal(await off.ctx.crmReport("call failed", "x"), false);
+  assert.equal(off.store.problems.length, 1, "still kept on this computer when the CRM cannot be reached");
+});
+
+test("extension: every page and the background worker load the reporter first", { skip: false }, () => {
+  for (const f of ["popup.html", "call.html", "passoff.html", "offscreen.html", "setup.html"]) {
+    const scripts = [...read("extension/" + f).matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(scripts[0], "report.js", f + ": the reporter is the first script, so it also catches errors in the page's own code");
+  }
+  const sw = read("extension/sw.js");
+  assert.ok(sw.includes('importScripts("report.js")') && sw.indexOf("importScripts") < sw.indexOf("const DEFAULT_BASE"));
+});

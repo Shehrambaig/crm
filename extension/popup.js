@@ -262,6 +262,7 @@ async function renderSettings() {
     h("select", { id: "d_" + key, onchange: (e) => worker("set", { key, value: e.target.value }) },
       h("option", { value: "", text: "Chrome's default" }), (list || []).map((d) => h("option", { value: d.id, text: d.label, selected: dev.chosen && dev.chosen[key] === d.id }))));
   const teamBox = h("div.small.mute", { text: "…" });
+  const problems = ((await chrome.storage.local.get({ problems: [] }).catch(() => ({}))).problems || []).slice(0, 5);
   view.replaceChildren(h("div.pad", {},
     h("h1", {}, "CRM Phone ", h("span.mute.small", { text: "v" + chrome.runtime.getManifest().version })),
     h("div.mute.small", { text: s.signedIn ? (s.name || s.identity || "Signed in") : "Not signed in" }),
@@ -282,6 +283,12 @@ async function renderSettings() {
         if (!on) chrome.permissions.remove({ origins: ["*://*/*"] }).catch(() => {});
         worker("set", { key: "everywhere", value: on });
       }, "Click to call on every website")),
+    h("h2", { text: "Problems" }),
+    problems.length
+      ? h("div", {}, h("div.mute.small", { text: "Sent to the CRM team automatically. Nothing for you to do." }),
+          problems.map((x) => h("div.row.small", {}, h("span", { text: x.where + ": " + x.message }), h("span.mute", { text: ago(x.at) }))),
+          h("button", { text: "Clear the list", onclick: async () => { await chrome.storage.local.set({ problems: [] }); show("settings"); } }))
+      : h("div.mute.small", { text: "None. If something goes wrong it is reported to the CRM team automatically." }),
     h("h2", { text: "Display" }),
     h("div.row", {}, h("label", { for: "dark" }, h("b", { text: "Dark theme" })), sw("dark", !!b.dark, (e) => { worker("set", { key: "dark", value: e.target.checked }); document.documentElement.classList.toggle("dark", e.target.checked); }, "Dark theme")),
     h("h2", { text: "Team online" }), teamBox,

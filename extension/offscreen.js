@@ -32,6 +32,7 @@ async function ask(resp) {
   try { r = await resp; } catch (e) { return { ok: false, error: "Can't reach the CRM." }; }
   const j = await r.json().catch(() => ({}));
   if (r.ok && j.ok !== false) return { ok: true, ...j };
+  if (r.status >= 500 && self.crmReport) crmReport("CRM answered " + r.status, (typeof j.detail === "string" ? j.detail : "") || "server error", new URL(r.url).pathname.replace(/[0-9a-f]{8,}|CA[0-9a-f]+/gi, "…"));
   const why = j.blocked && j.reasons ? "Blocked: " + j.reasons.join("; ") : (typeof j.detail === "string" ? j.detail : j.error) || ("The CRM said " + r.status);
   return { ...j, ok: false, error: why, status: r.status };
 }
@@ -85,7 +86,7 @@ async function connectOnce() {
       device.on("registered", () => { state.registered = true; state.error = ""; state.lineError = ""; tries = 0; publish(); beat(); applyAudio(); });
       device.on("unregistered", () => { state.registered = false; publish(); if (!call) retry(Math.min(120000, 10000 * 2 ** tries++)); });   // get the line back, backing off
       // the reason the line is down stays on screen until the line is back (a retry must not wipe it)
-      device.on("error", (e) => { state.lineError = ((e && e.code) ? e.code + ": " : "") + ((e && e.message) || String(e)); state.error = state.lineError; publish(); });
+      device.on("error", (e) => { state.lineError = ((e && e.code) ? e.code + ": " : "") + ((e && e.message) || String(e)); state.error = state.lineError; publish(); if (self.crmReport) crmReport("phone line", state.lineError); });
       device.on("tokenWillExpire", () => connect());
       device.on("incoming", onIncoming);
       await device.register();
@@ -159,7 +160,7 @@ function wire(c, info) {
   const end = () => { if (call === c) { call = null; state.call = null; publish(); beat(); } };
   c.on("accept", () => { if (call !== c) return; state.call = { ...state.call, status: "active", since: Date.now(), sid: (c.parameters && c.parameters.CallSid) || state.call.sid }; publish(); beat(); });
   c.on("disconnect", end); c.on("cancel", end); c.on("reject", end);
-  c.on("error", (e) => { notice((e && e.message) || String(e)); end(); });
+  c.on("error", (e) => { notice((e && e.message) || String(e)); if (self.crmReport) crmReport("call failed", ((e && e.code) ? e.code + ": " : "") + ((e && e.message) || String(e))); end(); });
 }
 
 async function findLead(number) {
@@ -211,7 +212,7 @@ async function dial(m) {
     if (!m.leadId) findLead(params.To || m.to).then((lead) => { if (lead && call === c && state.call) { state.call.lead = lead; state.call.name = state.call.name || lead.title; publish(); addLink(c); } });
     else addLink(c);
     return { ok: true };
-  } catch (e) { const error = "The call could not start: " + (e.message || e); notice(error); return { ok: false, error }; }
+  } catch (e) { const error = "The call could not start: " + (e.message || e); notice(error); if (self.crmReport) crmReport("call could not start", e); return { ok: false, error }; }
 }
 
 // Normal CRM calls run in a conference the hand-off engine tracks; it has to be told about this one once.
