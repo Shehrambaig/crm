@@ -206,6 +206,7 @@ class JakeChecklist(Checklist):
         super().__init__(lead)
         self.transfer_ready = False       # set by the session when a live transfer can be tried
         self.transfer_failed = False
+        self.transfer_live = False            # the specialist is being called right now
         self.asked: dict[str, int] = {}   # step -> how many of Jake's replies contained its line
         self.last_step: str | None = None
         self.pointer_on = True            # off once the call goes on in Spanish (the lines are no longer recognisable)
@@ -374,7 +375,11 @@ class JakeChecklist(Checklist):
         if e in ("A", "B"):
             v = self.verdict()
             flag = " (borderline: flagged for the specialist)" if v is not None and v.band == "borderline" else ""
-            if e == "A" and quick_test(self.lead):
+            if e == "A" and self.transfer_live:
+                lines.append("DECISION: pass-off; the specialist is being called RIGHT NOW and the seller is holding. Do NOT write the transfer "
+                             "action again and do NOT use ending B. If the seller says something, answer with ONE short calm sentence "
+                             "(for example \"He's just coming on now.\") and nothing else.")
+            elif e == "A" and quick_test(self.lead):
                 lines.append("DECISION: pass-off" + flag + ". SHORT TEST CALL: skip the 15 to 20 minutes question and the email. Say exactly "
                              "\"Perfect. Stay right here with me, I'm getting him on the line for you now.\" and write the transfer action in the same reply. "
                              "Do NOT say the \"[HBS], I've got…\" line yourself: the system says it when he joins.")

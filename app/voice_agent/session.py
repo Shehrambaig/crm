@@ -1990,6 +1990,12 @@ class CallSession:
               and not (self._transfer_task and not self._transfer_task.done()))
         if inp.get("email"):
             self.checklist.record({"email": str(inp["email"])})
+        if self._transfer_task and not self._transfer_task.done():
+            # Call 46: the seller said "okay" while on hold, Jake answered with the transfer action a second
+            # time, it was refused, and he told the seller "He's on another call right now" seconds before the
+            # specialist came on. A transfer that is already under way is simply left to finish.
+            self._ev("transfer_repeat_ignored")
+            return
         if not ok:
             self._ev("transfer_refused", ending=self.checklist.ending() if self.jake else None)
             self.checklist.transfer_failed = True
@@ -2058,6 +2064,7 @@ class CallSession:
                         self._ev("transfer_hold_line", phase=hold["phase"])
                     hold["n"] += 1
         company = asyncio.create_task(keep_company()) if to else None
+        self.checklist.transfer_live = True       # the call state now tells Jake the specialist is being called
         bed = None
         if to and self.playout and os.environ.get("VOICE_AGENT_HOLD_MUSIC_ON", "1").lower() in ("1", "true", "yes"):
             try:                                  # hold music for the wait, in place of the faint room tone; Jake's lines play over it
@@ -2105,6 +2112,7 @@ class CallSession:
             ev("transfer_error", error=str(e)[:200])
             ok = False
         finally:
+            self.checklist.transfer_live = False
             if company:
                 company.cancel()
             if bed and self.playout:              # the specialist was not reached: back to the normal line for the rest of the call

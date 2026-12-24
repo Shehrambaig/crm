@@ -609,3 +609,46 @@ def test_the_seller_hears_hold_music_during_the_wait_and_the_normal_line_comes_b
     sess = asyncio.run(go())
     assert seen["during"] is music
     assert sess.playout.bed == ["room tone"] and sess.playout.bed_pos == 7
+
+
+def test_a_second_transfer_request_during_the_wait_is_ignored_not_turned_into_ending_b(monkeypatch, page):
+    """Call 46: the seller said "okay" on hold, Jake wrote the transfer action again, it was refused, and
+    he said "He's on another call right now" seconds before the specialist came on."""
+    from app.voice_agent import jake as jk
+    gate = asyncio.Event()
+    notes = {}
+
+    async def fake_transfer(**kw):
+        await gate.wait()
+        await kw["before_move"]()
+        return True
+    monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
+
+    async def go():
+        sess, said, shut = make_jake(monkeypatch, "+17275550189")
+        turns = []
+        sess._system_turn = turns.append
+        sess.jake = True
+        sess.checklist.ending = lambda: "A"
+        sess.checklist.record = lambda d: None
+        sess._start_transfer({})
+        assert sess._transfer_task is not None, "the first request starts the transfer"
+        first = sess._transfer_task
+        await asyncio.sleep(0.05)
+        notes["live"] = sess.checklist.transfer_live
+        sess._start_transfer({"email": "x@example.com"})          # the model asks again while it rings
+        same = sess._transfer_task is first
+        failed = getattr(sess.checklist, "transfer_failed", False)
+        gate.set()
+        await first
+        await asyncio.sleep(0.01)
+        return sess, turns, same, failed
+    sess, turns, same, failed = asyncio.run(go())
+    assert same and not failed and turns == []                      # no second call, no "go to ending B"
+    assert notes["live"] is True and sess.checklist.transfer_live is False
+    assert "transfer_repeat_ignored" in [e["kind"] for e in sess.events] and "transfer_refused" not in [e["kind"] for e in sess.events]
+    c = jk.JakeChecklist({"seller_first_name": "A", "zillow_value": "320000", "transfer_to": "+15555550101", "quick": "1"})
+    c.transfer_ready = True
+    c.record({"condition_1_10": "7", "total_owed": "148000"})
+    c.transfer_live = True
+    assert "being called RIGHT NOW" in c.note() and "Do NOT write the transfer action again" in c.note()
