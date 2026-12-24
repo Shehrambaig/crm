@@ -661,3 +661,34 @@ def test_a_second_transfer_request_during_the_wait_is_ignored_not_turned_into_en
     c.record({"condition_1_10": "7", "total_owed": "148000"})
     c.transfer_live = True
     assert "being called RIGHT NOW" in c.note() and "Do NOT write the transfer action again" in c.note()
+
+
+def test_a_seller_who_hangs_up_during_the_summary_does_not_leave_the_specialist_on_hold(monkeypatch):
+    """Call 48: the seller hung up while the specialist heard the summary. The specialist was then put
+    in an empty room with hold music, with nobody coming."""
+    monkeypatch.setattr(xfer.tw, "public_url", lambda p: "https://x.test" + p)
+    monkeypatch.setattr(xfer, "host_audio", lambda b: "tok")
+    for when, wait in (("still ringing", 0.0), ("during the summary", 0.08)):
+        t = Twilio(answered_by="human", brief_polls=5000)
+        monkeypatch.setattr(xfer.tw, "_rest", t.rest)
+        monkeypatch.setattr(xfer.tw, "hangup_call", t.hang)
+        events = []
+
+        async def go():
+            task = asyncio.create_task(xfer.warm_transfer(seller_call_sid="CAseller", to="+15555550101", from_="+15555550102", room="jake-1",
+                                                          intro_ulaw=b"\xff" * 800, on_event=lambda k, **kw: events.append(k), poll=0.01,
+                                                          brief_ulaw=b"\xff" * 80000))
+            await asyncio.sleep(0.005 + wait)
+            task.cancel()                                              # what the call session does when the seller's call ends
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            await asyncio.sleep(0.05)
+        asyncio.run(go())
+        told = [x for x in t.log if x[0] == "POST" and x[1] == "/Calls/CAspec.json"]
+        assert told and "The seller hung up" in told[-1][2]["Twiml"] and "<Hangup/>" in told[-1][2]["Twiml"], when
+        assert events[-1] == "transfer_seller_left" and not t.seller_in, when
+        if wait:
+            assert "transfer_brief_started" in events
+    assert "transfer_seller_left" in passoff.BAD_STEPS and "seller hung up" in passoff.STEP_TEXT["transfer_seller_left"]

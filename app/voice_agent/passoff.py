@@ -52,6 +52,7 @@ STEP_TEXT = {
     "transfer_brief_timeout": "The summary took too long, so the seller was brought on anyway",
     "transfer_seller_checked": "Jake checked the seller was still on the line: {answer}",
     "transfer_specialist_left": "The specialist hung up before the seller joined",
+    "transfer_seller_left": "The seller hung up before the hand-over; the specialist was told and their call was ended",
     "transfer_joined": "The seller joined the specialist",
     "transfer_move_failed": "The seller could not be moved onto the call",
     "transfer_intro_played": "Jake introduced them to each other and left the call",
@@ -59,7 +60,7 @@ STEP_TEXT = {
     "transfer_intro_failed": "The introduction could not be played",
     "transfer_error": "The transfer stopped on an error",
 }
-BAD_STEPS = {"transfer_dial_failed", "transfer_voicemail", "transfer_no_answer", "transfer_specialist_left",
+BAD_STEPS = {"transfer_dial_failed", "transfer_voicemail", "transfer_no_answer", "transfer_specialist_left", "transfer_seller_left",
              "transfer_move_failed", "transfer_intro_failed", "transfer_error", "transfer_extension_nobody"}
 
 
@@ -161,7 +162,7 @@ def step(call_id: str, kind: str, **kw) -> None:
     if kind == "transfer_joined":
         rec["state"] = "joined"
     elif kind in ("transfer_no_answer", "transfer_voicemail", "transfer_dial_failed", "transfer_move_failed",
-                  "transfer_specialist_left", "transfer_extension_nobody", "transfer_error") and rec.get("state") != "joined":
+                  "transfer_specialist_left", "transfer_seller_left", "transfer_extension_nobody", "transfer_error") and rec.get("state") != "joined":
         rec["state"] = "not_connected"
     elif kind == "transfer_brief_started":
         rec["state"] = "briefing"

@@ -130,6 +130,39 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
         return False
     sid = call.get("sid")
     on_event("transfer_dialing", call_sid=sid)
+    try:
+        return await _after_dial(sid=sid, seller_call_sid=seller_call_sid, room=room, intro_ulaw=intro_ulaw, on_event=on_event,
+                                 before_move=before_move, poll=poll, browser=browser, brief_token=brief_token, brief_secs=brief_secs,
+                                 lead=lead, on_answered=on_answered, on_landed=on_landed)
+    except asyncio.CancelledError:
+        # The seller hung up while the specialist was ringing or hearing the summary (call 48: the specialist
+        # was left in an empty room with hold music, long after the seller had gone). Tell them and end their call.
+        t = asyncio.create_task(_seller_left(sid, on_event))
+        _tasks.add(t)
+        t.add_done_callback(_tasks.discard)
+        raise
+
+
+SELLER_LEFT_TWIML = ("<Response><Say>The seller hung up before I could bring them on. Sorry about that. "
+                     "Their details are saved on your pass-off notes. Goodbye.</Say><Hangup/></Response>")
+
+
+async def _seller_left(sid: str, on_event) -> None:
+    """The seller is gone: the specialist hears one sentence saying so, and their call ends. If the
+    sentence cannot be played (still ringing, or Twilio refuses), the call is simply ended."""
+    try:
+        await tw._rest("POST", f"/Calls/{sid}.json", {"Twiml": SELLER_LEFT_TWIML})
+        on_event("transfer_seller_left", told=True)
+    except Exception as e:  # noqa: BLE001
+        try:
+            await tw.hangup_call(sid)
+        except Exception:  # noqa: BLE001
+            pass
+        on_event("transfer_seller_left", told=False, error=str(e)[:160])
+
+
+async def _after_dial(*, sid, seller_call_sid, room, intro_ulaw, on_event, before_move, poll, browser, brief_token, brief_secs,
+                      lead, on_answered, on_landed) -> bool:
     answered_at, ok = None, False
     deadline = time.monotonic() + RING_SECS + 12
     while time.monotonic() < deadline:
@@ -200,10 +233,7 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
         await tw._rest("POST", f"/Calls/{seller_call_sid}.json", {"Twiml": conference_twiml(room)})
     except Exception as e:  # noqa: BLE001
         on_event("transfer_move_failed", error=str(e)[:160])
-        try:
-            await tw.hangup_call(sid)
-        except Exception:  # noqa: BLE001
-            pass
+        await _seller_left(sid, on_event)            # the seller's call could not be moved: almost always because it is over
         return False
     on_event("transfer_joined", specialist_call=sid)
     if intro_ulaw:
