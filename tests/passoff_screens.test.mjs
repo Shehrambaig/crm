@@ -494,3 +494,30 @@ test("phone line: an expired pass is renewed at once and quietly; other line err
   assert.ok(/e\.code === 20104[^\n]*setTimeout\(connect, 0\)[^\n]*return;/.test(block), "20104 reconnects and returns before the report");
   assert.ok(block.indexOf("return;") < block.indexOf('crmReport("phone line"'));
 });
+
+// ------------------------------------------------------------------ 0.2.9: the phone line light after signing out and back in
+function phonePage({ deviceState }) {
+  const events = {}, calls = [], posted = [];
+  let cfgStatus = 200;
+  class Device { constructor() { this.state = deviceState.value; calls.push("new"); } on(k, f) { events[k] = f; } updateToken() { calls.push("updateToken"); }
+    async register() { calls.push("register"); this.state = "registered"; events.registered(); } get audio() { return null; } }
+  const ctx = vm.createContext({ console, Date, JSON, Math, URL, String, Promise, setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, navigator: { onLine: true, permissions: { query: async () => ({ state: "granted" }) } },
+    Twilio: { Device }, chrome: { runtime: { sendMessage: async (m) => { posted.push(m); }, onMessage: { addListener() {} } }, storage: { local: { get: async (d) => d, set: async () => {} } } },
+    fetch: async (url) => String(url).includes("/api/dialer/config") ? { ok: cfgStatus === 200, status: cfgStatus, json: async () => ({ identity: "agent_ali", twilio_token: "t", caller_ids: {} }) } : { ok: true, status: 200, json: async () => ({}) } });
+  ctx.self = ctx; ctx.window = ctx; ctx.addEventListener = () => {};
+  vm.runInContext(read("extension/offscreen.js") + "\n;globalThis.__t = { state, connect };", ctx);
+  return { t: ctx.__t, calls, setCfg: (s) => { cfgStatus = s; } };
+}
+
+test("phone line: signing out of the CRM and back in turns the line light green again", { skip: false }, async () => {
+  const deviceState = { value: "unregistered" };
+  const p = phonePage({ deviceState });
+  await tick(30); await p.t.connect(); await tick(10);
+  assert.equal(p.t.state.registered, true, "first connection");
+  p.setCfg(401); await p.t.connect(); await tick(10);
+  assert.equal(p.t.state.signedIn, false); assert.equal(p.t.state.registered, false);
+  p.setCfg(200); await p.t.connect(); await tick(10);
+  assert.equal(p.t.state.signedIn, true);
+  assert.equal(p.t.state.registered, true, "the line never dropped, so the light must come back without a new 'registered' event");
+  assert.equal(p.calls.filter((c) => c === "register").length, 1, "and it does not register a second time");
+});

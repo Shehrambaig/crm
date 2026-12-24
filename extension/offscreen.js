@@ -81,7 +81,13 @@ async function connectOnce() {
   state.callerIds = cfg.caller_ids || {};
   state.callerId = (prefs.callerId && state.callerIds[prefs.callerId] !== undefined) ? prefs.callerId : (cfg.caller_id || "");
   try {
-    if (device) { device.updateToken(cfg.twilio_token); if (device.state !== "registered") await device.register(); }
+    if (device) {
+      device.updateToken(cfg.twilio_token);
+      if (device.state !== "registered") await device.register();
+      // Already connected (signed out of the CRM and back in: the line itself never dropped). No "registered"
+      // event comes in that case, so the light is set here; without this it stayed amber for good.
+      else if (!state.registered) { state.registered = true; state.error = ""; state.lineError = ""; tries = 0; publish(); beat(); }
+    }
     else {
       device = new Twilio.Device(cfg.twilio_token, { closeProtection: false, codecPreferences: ["opus", "pcmu"], logLevel: "silent" });   // its problems reach us through the "error" event and are reported from there
       device.on("registered", () => { state.registered = true; state.error = ""; state.lineError = ""; tries = 0; publish(); beat(); applyAudio(); });
