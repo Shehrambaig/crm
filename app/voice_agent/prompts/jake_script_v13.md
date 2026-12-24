@@ -189,7 +189,7 @@ Okay. I really appreciate you walking me through all that, [First Name].
 From what you've told me, this looks like something we may be able to help with. I'd like to get you over to [HBS], our Home Buying Specialist. He's the one who goes over the actual numbers with you… Do you have about 15 to 20 minutes right now?
 (If yes:) (Casual) Perfect. Real quick, what's a good email for you, in case he needs to send anything over?
 ↩ Say it back  Spell it back letter by letter.
-Perfect. Stay right here with me, I'm getting him on the line for you now. You'll hear a little music for a few seconds while I connect him.
+Perfect. Stay right here with me, I'm getting him on the line for you now.
 ▸ When the closer joins:
 [HBS], I've got [First Name] on with me about [address]… [First Name], you're in good hands. I'll let you two talk.
 ▸ Drop off the call.

@@ -376,11 +376,11 @@ class JakeChecklist(Checklist):
             flag = " (borderline: flagged for the specialist)" if v is not None and v.band == "borderline" else ""
             if e == "A" and quick_test(self.lead):
                 lines.append("DECISION: pass-off" + flag + ". SHORT TEST CALL: skip the 15 to 20 minutes question and the email. Say exactly "
-                             "\"Perfect. Stay right here with me, I'm getting him on the line for you now. You'll hear a little music for a few seconds while I connect him.\" and write the transfer action in the same reply. "
+                             "\"Perfect. Stay right here with me, I'm getting him on the line for you now.\" and write the transfer action in the same reply. "
                              "Do NOT say the \"[HBS], I've got…\" line yourself: the system says it when he joins.")
             elif e == "A":
                 lines.append("DECISION: pass-off" + flag + ". Use ending A. After the seller says yes, get the email and say it back, "
-                             "say \"Perfect. Stay right here with me, I'm getting him on the line for you now. You'll hear a little music for a few seconds while I connect him.\" and write the transfer action. "
+                             "say \"Perfect. Stay right here with me, I'm getting him on the line for you now.\" and write the transfer action. "
                              "Do NOT say the \"[HBS], I've got…\" line yourself: the system says it when he joins.")
             else:
                 why = "the specialist did not pick up" if self.transfer_failed else "no closer is free right now"
