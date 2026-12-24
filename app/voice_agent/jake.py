@@ -152,6 +152,14 @@ def fixed_lines(lead: dict) -> dict:
             "screening": f"Hi, this is Jake. Is {name} around?" if name else "Hi, this is Jake."}
 
 
+QUICK_STEPS = ("condition_1_10", "total_owed")
+
+
+def quick_test(lead: dict | None) -> bool:
+    """A test call that asks only the two numbers the deal check needs, then passes off."""
+    return str((lead or {}).get("quick") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def transfer_intro(lead: dict) -> str:
     """Ending A, said to both once the specialist is on."""
     hbs = (lead.get("hbs_name") or "").strip() or "Hey"
@@ -175,6 +183,10 @@ def lead_block(lead: dict, today: _dt.date | None = None) -> str:
         f"Times to offer in ending B: [option A] = {g('slot_a')} · [option B] = {g('slot_b')}",
         "If beds/baths/square feet are blank, use the script's \"(If nothing shows on our end:)\" line.",
     ]
+    if quick_test(lead):
+        lines.append("SHORT TEST CALL (an internal test of the pass-off with a teammate, not a real seller): after your opener, "
+                     "ask ONLY two script questions, in the script's own words and in this order: the condition scale (all six numbers), "
+                     "then the total payoff. Skip every other script step, including the bridges. Then follow the DECISION in the call state.")
     return "\n".join(lines)
 
 
@@ -241,6 +253,8 @@ class JakeChecklist(Checklist):
         st = _STEP.get(slot)
         if not st:
             return False
+        if quick_test(self.lead) and slot not in QUICK_STEPS:
+            return False                         # the short test call asks only what the deal check needs
         return True if st[5] is None else bool(st[5](self))
 
     def open_items(self) -> list[str]:
@@ -358,7 +372,11 @@ class JakeChecklist(Checklist):
         if e in ("A", "B"):
             v = self.verdict()
             flag = " (borderline: flagged for the specialist)" if v is not None and v.band == "borderline" else ""
-            if e == "A":
+            if e == "A" and quick_test(self.lead):
+                lines.append("DECISION: pass-off" + flag + ". SHORT TEST CALL: skip the 15 to 20 minutes question and the email. Say exactly "
+                             "\"Okay. Stay on with me, I'm bringing him on now.\" and write the transfer action in the same reply. "
+                             "Do NOT say the \"[HBS], I've got…\" line yourself: the system says it when he joins.")
+            elif e == "A":
                 lines.append("DECISION: pass-off" + flag + ". Use ending A. After the seller says yes, get the email and say it back, "
                              "say \"Okay. Stay on with me, I'm bringing him on now.\" and write the transfer action. "
                              "Do NOT say the \"[HBS], I've got…\" line yourself: the system says it when he joins.")

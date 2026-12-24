@@ -362,6 +362,14 @@ def _num_var(vars_: dict, key: str, default: float) -> float:
 
 BRIEF_RENDER_SECS = 8.0     # how long the voice may take to render the specialist's summary before it is skipped
 BRIEF_WAIT_TEXT = "Okay, he's on. Give me just a few seconds to fill him in, so you don't have to repeat yourself."
+# The seller is never left in silence while the specialist rings or is being briefed: a short line every few seconds.
+HOLD_FIRST_SECS = 5.0       # the first line, this long after "I'm bringing him on now"
+HOLD_EVERY_SECS = 7.0       # then one this often
+HOLD_RING_LINES = ["He's just picking up, {name}. One moment.", "Still ringing him, {name}. Thanks for holding."]
+HOLD_BRIEF_LINES = ["Still here, {name}. Just filling him in, a few more seconds.", "Almost done, {name}. Thanks for your patience."]
+STILL_THERE_TEXT = "Thanks for holding, {name}. Are you still there?"
+STILL_THERE_WAIT = 5.0      # how long the seller has to say something before the hand-over goes on anyway
+HERE_HE_IS_TEXT = "Perfect. Here he is."
 
 
 @dataclass
@@ -2024,19 +2032,71 @@ class CallSession:
             passoff.save(self.id, card, to=to, started_by=started_by, hbs=hbs)
         brief = await self._render_brief(card, hbs, ev) if to else None
 
+        hold = {"phase": "ring", "last": time.monotonic() - (HOLD_EVERY_SECS - HOLD_FIRST_SECS), "n": 0}
+        name = str(self.lead.vars.get("seller_first_name") or "").strip()
+
+        async def say(text: str) -> bool:     # one line to the seller, only when nobody is talking
+            if self.ended.is_set() or self.moved or (self.reply_task and not self.reply_task.done()) or self._voice_now(time.monotonic()):
+                return False
+            hold["last"] = time.monotonic() + 30          # nothing else starts while this one is being said
+            try:
+                line = text.format(name=name).replace(", .", ".").replace(" ,", ",")
+                await asyncio.wait_for(self._speak_text(("[calm] " if self.expressive else "") + line), 8)
+                return True
+            except Exception as e:  # noqa: BLE001 - a holding line must never stop the transfer
+                log.warning("holding line failed: %s", e)
+                return False
+            finally:
+                hold["last"] = time.monotonic()
+
+        async def keep_company():             # a line every few seconds, so the seller knows the call is alive
+            while not self.ended.is_set() and not self.moved:
+                await asyncio.sleep(0.5)
+                if hold["phase"] in ("ring", "brief") and time.monotonic() - hold["last"] >= HOLD_EVERY_SECS:
+                    lines = HOLD_RING_LINES if hold["phase"] == "ring" else HOLD_BRIEF_LINES
+                    if await say(lines[hold["n"] % len(lines)]):
+                        self._ev("transfer_hold_line", phase=hold["phase"])
+                    hold["n"] += 1
+        company = asyncio.create_task(keep_company()) if to else None
+
         async def on_answered():              # the seller hears why there is a short wait
-            if brief and not self.ended.is_set() and not (self.reply_task and not self.reply_task.done()):
-                await asyncio.wait_for(self._speak_text(("[calm] " if self.expressive else "") + BRIEF_WAIT_TEXT), 6)
+            hold["phase"], hold["n"] = "brief", 0
+            if brief:
+                await say(BRIEF_WAIT_TEXT)
+            else:
+                hold["phase"] = "done"
+
+        async def on_landed():                # the summary is over: check the seller is still on the line, then hand over
+            hold["phase"] = "done"
+            asked_at = time.monotonic()
+            if not await say(STILL_THERE_TEXT):
+                return
+            answer = "no answer in %d seconds, handed over anyway" % STILL_THERE_WAIT
+            until = time.monotonic() + STILL_THERE_WAIT
+            while time.monotonic() < until and not self.ended.is_set():
+                await asyncio.sleep(0.1)
+                if self.last_speech > asked_at:               # the seller said something
+                    answer = "the seller answered"
+                    await asyncio.sleep(0.8)                  # let them finish the word
+                    break
+            ev("transfer_seller_checked", answer=answer)
+            if self.reply_task and not self.reply_task.done():   # the hand-over line is the reply, not a new script line
+                self.reply_task.cancel()
+            hold["last"] = 0
+            await say(HERE_HE_IS_TEXT)
         try:
             ok = bool(to) and await xfer.warm_transfer(
                 seller_call_sid=self.call_sid, to=to, from_=self.transfer_from,
                 room=f"jake-{self.id}", intro_ulaw=self.pre.get("transfer_intro"),
-                on_event=ev, before_move=before_move, brief_ulaw=brief, on_answered=on_answered)
+                on_event=ev, before_move=before_move, brief_ulaw=brief, on_answered=on_answered, on_landed=on_landed)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
             ev("transfer_error", error=str(e)[:200])
             ok = False
+        finally:
+            if company:
+                company.cancel()
         if ok:
             await self._shutdown("transfer")
             return

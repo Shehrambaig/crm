@@ -28,26 +28,27 @@ CARD = {"call": "abc123def456", "seller": "Hassan", "address": "412 Maple Street
 # ------------------------------------------------------------------ the spoken summary
 def test_summary_says_what_was_collected_and_nothing_else():
     t = passoff.brief_text(CARD, "Ali")
-    assert t.startswith("Ali, it's Jake with a quick summary before I bring Hassan on.")
-    for piece in ("The house is 412 Maple Street, Tampa, Florida.", "Decision maker: owner.", "On title: just me.",
-                  "Condition: 7 out of 10.", "Big problems: none.", "Sale date: 20 Jan.", "Total owed: $148,000.",
-                  "Months behind: 5.", "Bankruptcy: never.", "The numbers qualify.", "Bringing Hassan on now."):
+    assert t.startswith("Ali, it's Jake with a quick summary on Hassan. 412 Maple Street, Tampa, Florida.")
+    for piece in ("Decision maker: owner.", "On title: just me.", "Condition: 7 out of 10.", "Big problems: none.", "Owes $148,000.",
+                  "Months behind: 5.", "Sale date: 20 Jan.", "The numbers qualify.", "One moment while I bring Hassan on."):
         assert piece in t, piece
     assert "x@example.com" not in t and "Deal check" not in t          # the email and the raw maths stay on the page
-    order = [t.index(x) for x in ("Decision maker", "Condition", "Total owed", "The numbers qualify", "Bringing Hassan")]
+    assert "Bankruptcy" not in t and "Occupancy" not in t              # kept short: the rest is on the note page
+    order = [t.index(x) for x in ("Decision maker", "Condition", "Owes", "The numbers qualify", "One moment")]
     assert order == sorted(order)
+    assert len(t.split()) <= 60, len(t.split())                        # about 20 seconds at most: the seller is waiting
 
 
 def test_summary_survives_missing_and_odd_answers():
     t = passoff.brief_text({"seller": "", "address": "", "answers": {}, "decision": None})
-    assert t == "it's Jake with a quick summary before I bring the homeowner on. The full notes are on your screen. Bringing the homeowner on now."
+    assert t == "it's Jake with a quick summary on the homeowner. The rest is on your screen. One moment while I bring the homeowner on."
     odd = passoff.brief_text({"seller": "Ann", "agent": "Jake", "answers": {
         "condition_1_10": "somewhere between a 6 and a 7", "total_owed": "declined", "big_problems": "[shout] roof\n leaks <b>",
-        "motivation": "x" * 300}, "decision": {"band": "borderline"}}, "Mike")
+        "on_title": "x" * 300}, "decision": {"band": "borderline"}}, "Mike")
     assert "Condition: somewhere between a 6 and a 7." in odd and "out of 10" not in odd
-    assert "Total owed: declined." in odd
+    assert "Owes declined." in odd
     assert "[" not in odd and "<" not in odd and "\n" not in odd      # a bracket would be read as a voice instruction
-    assert "thin deal" in odd and len(odd) < 700
+    assert "thin deal" in odd and len(odd) < 500
     assert passoff._money("148k") == "$148,000" and passoff._money("about 148,000") == "$148,000" and passoff._money("5") == "5"
 
 
@@ -58,6 +59,7 @@ class Twilio:
     def __init__(self, *, answered_by="human", brief_polls=3, leaves_after=None, late_machine=False):
         self.log, self.answered_by, self.brief_polls, self.leaves_after = [], answered_by, brief_polls, leaves_after
         self.room_looks, self.seller_in, self.late_machine = 0, False, late_machine
+        xfer.AMD.clear()
 
     async def rest(self, method, path, data=None):
         self.log.append((method, path, data))
@@ -108,9 +110,12 @@ def run_transfer(monkeypatch, tw_fake, *, to="client:agent_ali?card=abc", brief=
 
         async def on_answered():
             marks.append(("answered", tw_fake.seller_in))
+
+        async def on_landed():
+            marks.append(("landed", tw_fake.spec_in(), tw_fake.seller_in))
         ok = await xfer.warm_transfer(seller_call_sid="CAseller", to=to, from_="+15555550102", room="jake-1", intro_ulaw=intro,
                                       on_event=lambda k, **kw: events.append(k), before_move=before_move, poll=0.001,
-                                      brief_ulaw=brief, on_answered=on_answered)
+                                      brief_ulaw=brief, on_answered=on_answered, on_landed=on_landed if brief else None)
         await asyncio.sleep(0.1)                # the introduction runs after warm_transfer returns
         return ok
     return asyncio.run(go()), events, marks
@@ -127,7 +132,8 @@ def test_specialist_hears_the_summary_alone_then_the_seller_joins_then_the_intro
     assert twiml.index("<Play>https://x.test/api/voice-agent/audio/") < twiml.index("<Conference")
     assert "MachineDetection" not in t.log[0][2]                       # an extension has no voicemail
     # the seller is told about the wait while still with Jake, and is moved only once the specialist is in the room
-    assert marks == [("answered", False), ("moved", True)]
+    # ...and Jake's "are you still there?" comes after the summary, with the specialist in the room and the seller not yet moved
+    assert marks == [("answered", False), ("landed", True, False), ("moved", True)]
     # the introduction is announced to the room after both are in it
     assert t.at("POST", "/Calls/CAseller.json") < t.at("POST", "/Conferences/CF1.json")
     ann = t.log[t.at("POST", "/Conferences/CF1.json")][2]["AnnounceUrl"]
@@ -159,19 +165,54 @@ def test_specialist_hanging_up_during_the_summary_leaves_the_seller_with_jake(mo
     assert not t.seller_in and ("moved", True) not in marks and ("moved", False) not in marks
 
 
-def test_a_phone_gets_a_pause_and_a_voicemail_never_hears_the_summary_or_the_seller(monkeypatch):
+def test_on_a_phone_the_summary_starts_at_once_and_a_voicemail_is_hung_up_on(monkeypatch):
+    """Call 41: the specialist answered and heard eight seconds of nothing, because Twilio was held
+    back until it had decided who answered. Now the summary starts on answer and the verdict comes later."""
     monkeypatch.setattr(xfer.tw, "public_url", lambda p: "https://x.test" + p)
-    assert "<Pause length=\"2\"/><Play>" in xfer.specialist_twiml("jake-1", "tok", xfer.BRIEF_LEAD_SECS)
-    assert "<Pause" not in xfer.specialist_twiml("jake-1", "tok", 0)
-    # answered by a machine straight away
-    t = Twilio(answered_by="machine_start")
-    ok, events, _ = run_transfer(monkeypatch, t, to="+15555550101")
-    assert not ok and "transfer_voicemail" in events and ("HANGUP", "CAspec", None) in t.log and not t.seller_in
-    assert t.log[0][2]["MachineDetection"] == "Enable"
-    # Twilio changes its mind during the summary
-    t = Twilio(answered_by="unknown", late_machine=True, brief_polls=50)
+    assert "<Pause" not in xfer.specialist_twiml("jake-1", "tok", xfer.BRIEF_LEAD_SECS) and xfer.BRIEF_LEAD_SECS == 0
+    # a person: no verdict yet when they answer, and the transfer does not wait for one
+    t = Twilio(answered_by=None, brief_polls=3)
+    ok, events, marks = run_transfer(monkeypatch, t, to="+15555550101")
+    dial = t.log[0][2]
+    assert ok and dial["MachineDetection"] == "Enable" and dial["AsyncAmd"] == "true"
+    assert dial["AsyncAmdStatusCallback"] == "https://x.test/api/voice-agent/status"
+    assert dial["Twiml"].startswith("<Response><Play>")                # nothing before the summary
+    assert events[:3] == ["transfer_dialing", "transfer_answered", "transfer_brief_started"]
+    # a voicemail: Twilio tells us a few seconds in, by its callback
+    t = Twilio(answered_by=None, brief_polls=50)
+    real = t.rest
+
+    async def rest(method, path, data=None):
+        if path.startswith("/Conferences.json") and t.room_looks == 2:
+            xfer.amd_result("CAspec", "machine_start")                 # the callback lands while the summary plays
+        return await real(method, path, data)
+    t.rest = rest
     ok, events, _ = run_transfer(monkeypatch, t, to="+15555550101")
     assert not ok and events[-1] == "transfer_voicemail" and ("HANGUP", "CAspec", None) in t.log and not t.seller_in
+    # ...or the call's own record says so
+    t = Twilio(answered_by="unknown", late_machine=True, brief_polls=50)
+    ok, events, _ = run_transfer(monkeypatch, t, to="+15555550101")
+    assert not ok and events[-1] == "transfer_voicemail" and not t.seller_in
+    # without a summary nothing changes: Twilio decides first, as before
+    t = Twilio(answered_by="machine_start")
+    ok, events, _ = run_transfer(monkeypatch, t, to="+15555550101", brief=None)
+    assert not ok and "AsyncAmd" not in t.log[0][2] and "transfer_voicemail" in events
+
+
+def test_twilios_verdict_reaches_the_transfer_through_the_status_address(monkeypatch):
+    from app.voice_agent import routes as R
+    xfer.AMD.clear()
+    monkeypatch.setattr(R.tw, "validate_signature", lambda path, form, sig: sig == "good")
+    app = FastAPI()
+    app.include_router(R.router)
+    c = TestClient(app)
+    assert c.post("/api/voice-agent/status", data={"CallSid": "CAspec", "AnsweredBy": "machine_start"}, headers={"x-twilio-signature": "bad"}).status_code == 403
+    assert "CAspec" not in xfer.AMD                                     # an unsigned request cannot fake a verdict
+    assert c.post("/api/voice-agent/status", data={"CallSid": "CAspec", "AnsweredBy": "machine_start"}, headers={"x-twilio-signature": "good"}).status_code == 200
+    assert xfer.AMD["CAspec"][1] == "machine_start"
+    xfer.AMD["old"] = (time.time() - 1000, "human")
+    xfer.amd_result("CAnew", "Human")
+    assert "old" not in xfer.AMD and xfer.AMD["CAnew"][1] == "human"
 
 
 def test_a_summary_that_never_ends_does_not_strand_the_seller(monkeypatch):
@@ -326,6 +367,7 @@ def make_jake(monkeypatch, transfer_to):
     sess._vet_end_call = lambda inp: inp
     sess._passoff_card = lambda: dict(CARD)
     said, shut = [], []
+    sess._voice_now = lambda now: False
 
     async def speak(text):
         said.append(text)
@@ -350,10 +392,13 @@ def test_a_phone_pass_off_makes_the_note_page_renders_the_summary_and_tells_the_
         seen.update(kw)
         kw["on_event"]("transfer_dialing")
         await kw["on_answered"]()
+        await kw["on_landed"]()
         await kw["before_move"]()
         kw["on_event"]("transfer_joined")
         return True
     monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
+
+    monkeypatch.setattr(S, "STILL_THERE_WAIT", 0.05)
 
     async def go():
         sess, said, shut = make_jake(monkeypatch, "+17275550189")
@@ -363,12 +408,15 @@ def test_a_phone_pass_off_makes_the_note_page_renders_the_summary_and_tells_the_
     sess, said, shut = asyncio.run(go())
     assert seen["to"] == "+17275550189" and seen["brief_ulaw"] == b"\xff" * 8000 and seen["intro_ulaw"]
     rendered = next(x[1] for x in said if isinstance(x, tuple))
-    assert "quick summary before I bring Hassan on" in rendered and "one hundred forty-eight thousand dollars" in rendered   # money as words
-    assert S.BRIEF_WAIT_TEXT in said                                    # the seller is told why there is a short wait
+    assert "quick summary on Hassan" in rendered and "one hundred forty-eight thousand dollars" in rendered   # money as words
+    spoken = [x for x in said if isinstance(x, str)]
+    # the seller is told why there is a short wait, asked if they are still there, and told he is coming on
+    assert spoken == [S.BRIEF_WAIT_TEXT, "Thanks for holding, Linda. Are you still there?", S.HERE_HE_IS_TEXT]
     assert shut == ["transfer"] and sess.moved is True
     rec = page.get("/api/voice-agent/passoffs/" + sess.id).json()       # the page exists although it rang a phone
     assert rec["mine"] is True and rec["card"]["seller"] == "Hassan" and rec["state"] == "joined"
-    assert [s["kind"] for s in rec["steps"]] == ["transfer_dialing", "transfer_joined"]
+    assert [s["kind"] for s in rec["steps"]] == ["transfer_dialing", "transfer_seller_checked", "transfer_joined"]
+    assert "handed over anyway" in rec["steps"][1]["text"]          # nobody spoke in this test: it went on anyway
     assert ext_api.CARDS[sess.id][1]["seller"] == "Hassan"              # and the extension's own card address works too
 
 
@@ -397,6 +445,7 @@ def test_a_voice_that_fails_or_is_slow_does_not_stop_the_pass_off(page, monkeypa
         await asyncio.sleep(1)
         return b""
     monkeypatch.setattr(S, "BRIEF_RENDER_SECS", 0.05)
+    monkeypatch.setattr(S, "STILL_THERE_WAIT", 0.05)
     for render, why in ((boom, "the voice failed"), (slow, "the voice took too long")):
         sess, said, shut = asyncio.run(go(render))
         assert seen[-1] is None and shut == ["transfer"]                # transferred without the summary
@@ -426,3 +475,102 @@ def test_cleaning_up_the_audio_stream_does_not_cancel_a_transfer_that_has_moved_
         return cancelled
     assert asyncio.run(go(moved=True)) is False
     assert asyncio.run(go(moved=False)) is True            # an ordinary hang-up while it rings still stops the transfer
+
+
+def test_the_seller_is_not_left_in_silence_while_the_specialist_rings_and_is_briefed(monkeypatch, page):
+    """Call 41: the seller heard nothing for 35 seconds while the specialist was being briefed, and
+    could have hung up. Now there is a short line every few seconds, in both phases."""
+    monkeypatch.setattr(S, "HOLD_FIRST_SECS", 0.05)
+    monkeypatch.setattr(S, "HOLD_EVERY_SECS", 0.12)
+    monkeypatch.setattr(S, "STILL_THERE_WAIT", 0.05)
+    talking = {"jake": False, "seller": False}
+
+    async def fake_transfer(**kw):
+        await asyncio.sleep(0.9)                 # ringing
+        await kw["on_answered"]()
+        await asyncio.sleep(0.9)                 # the summary
+        talking["seller"] = True
+        await asyncio.sleep(0.8)                 # the seller is talking: no line on top of them
+        talking["seller"] = False
+        await kw["on_landed"]()
+        await kw["before_move"]()
+        return True
+    monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
+
+    async def go():
+        sess, said, shut = make_jake(monkeypatch, "+17275550189")
+        sess._voice_now = lambda now: talking["seller"]
+        real = sess._speak_text
+        stamps = []
+
+        async def speak(text):
+            stamps.append((text, talking["seller"]))
+            await real(text)
+        sess._speak_text = speak
+        await sess._transfer()
+        await asyncio.sleep(0.3)
+        return sess, [x for x in said if isinstance(x, str)], stamps
+    sess, spoken, stamps = asyncio.run(go())
+    ring = [x for x in spoken[:spoken.index(S.BRIEF_WAIT_TEXT)]]
+    assert ring and ring[0] == "He's just picking up, Linda. One moment." and all("Linda" in x for x in ring)
+    after = spoken[spoken.index(S.BRIEF_WAIT_TEXT) + 1:]
+    assert after[0] == "Still here, Linda. Just filling him in, a few more seconds."
+    assert after[-2:] == ["Thanks for holding, Linda. Are you still there?", S.HERE_HE_IS_TEXT]
+    assert not any(over for _, over in stamps)                          # never on top of the seller
+    n = len(spoken)
+
+    async def later():
+        await asyncio.sleep(0.4)
+    asyncio.run(later())
+    assert len(spoken) == n                                             # and nothing more once the seller is handed over
+
+
+def test_the_seller_answering_still_there_is_heard(monkeypatch, page):
+    async def fake_transfer(**kw):
+        await kw["on_answered"]()
+        await kw["on_landed"]()
+        await kw["before_move"]()
+        return True
+    monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
+
+    async def go():
+        sess, said, shut = make_jake(monkeypatch, "+17275550189")
+
+        async def speak(text):
+            said.append(text)
+            if "still there" in text:
+                asyncio.get_running_loop().call_later(0.2, lambda: setattr(sess, "last_speech", time.monotonic()))   # "yes, I'm here"
+        sess._speak_text = speak
+        t0 = time.monotonic()
+        await sess._transfer()
+        await asyncio.sleep(0.01)
+        return sess, time.monotonic() - t0
+    sess, took = asyncio.run(go())
+    steps = page.get("/api/voice-agent/passoffs/" + sess.id).json()["steps"]
+    assert steps[0]["text"] == "Jake checked the seller was still on the line: the seller answered"
+    assert took < 2.5                                                   # it did not sit out the whole 5 seconds
+
+
+def test_the_short_test_call_asks_only_condition_and_payoff_then_passes_off():
+    from app.voice_agent import jake as jk
+    lead = {"seller_first_name": "Hassan", "street": "Maple Street", "zillow_value": "320000", "transfer_to": "+15555550101", "quick": "1"}
+    c = jk.JakeChecklist(lead)
+    c.transfer_ready = True
+    assert c.missing() == ["condition_1_10", "total_owed"]
+    assert c.ending() is None
+    c.record({"condition_1_10": "7"})
+    assert c.missing() == ["total_owed"]
+    c.record({"total_owed": "148000"})
+    assert c.missing() == [] and c.ending() == "A"
+    note = c.note()
+    assert "SHORT TEST CALL" in note and "skip the 15 to 20 minutes question and the email" in note
+    assert "SHORT TEST CALL" in jk.lead_block(lead)
+    # a house that does not qualify is still a dead deal on the short call
+    bad = jk.JakeChecklist({**lead})
+    bad.transfer_ready = True
+    bad.record({"condition_1_10": "2", "total_owed": "900000"})
+    assert bad.ending() == "C"
+    # an ordinary call is untouched
+    full = jk.JakeChecklist({k: v for k, v in lead.items() if k != "quick"})
+    assert len(full.missing()) > 8 and "SHORT TEST CALL" not in jk.lead_block({k: v for k, v in lead.items() if k != "quick"})
+    assert jk.quick_test({"quick": "0"}) is False and jk.quick_test({}) is False and jk.quick_test(None) is False

@@ -30,7 +30,8 @@ log = logging.getLogger("voice_agent.transfer")
 AUDIO: dict[str, tuple[float, bytes]] = {}      # token -> (expires, wav bytes); served to Twilio only
 RING_SECS = 25
 DEAD = ("busy", "failed", "no-answer", "canceled", "completed")
-BRIEF_LEAD_SECS = 2           # on a phone: silence before the summary, so a voicemail is caught before a word of it
+BRIEF_LEAD_SECS = 0           # the summary starts the moment the specialist answers (8 s of silence on call 41 was the old wait)
+AMD: dict[str, tuple[float, str]] = {}     # specialist call -> (when, who answered), told to us by Twilio while the summary plays
 BRIEF_SLACK_SECS = 12         # how long past the summary's own length the specialist may take to land in the room
 _tasks: set[asyncio.Task] = set()     # the introduction runs after warm_transfer returns: hold it, or it can be dropped
 
@@ -56,6 +57,20 @@ def conference_twiml(name: str) -> str:
             f"{name}</Conference></Dial></Response>")
 
 
+def amd_result(call_sid: str, answered_by: str) -> None:
+    """Twilio's verdict on who answered a specialist's phone (human, machine_start, fax, unknown). It
+    arrives a few seconds into the call, so the summary does not have to wait for it."""
+    now = time.time()
+    for k in [k for k, (at, _) in AMD.items() if now - at > 900]:
+        AMD.pop(k, None)
+    if call_sid:
+        AMD[call_sid] = (now, (answered_by or "").lower())
+
+
+def _answered_by(sid: str, call: dict) -> str:
+    return (AMD.get(sid) or (0, ""))[1] or (call.get("answered_by") or "")
+
+
 def specialist_twiml(room: str, brief_token: str | None = None, lead_secs: int = 0) -> str:
     """What the specialist's leg does once answered: the summary (if any), then the room."""
     if not brief_token:
@@ -78,12 +93,14 @@ async def _in_room(room: str, call_sid: str) -> bool:
 
 async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str, intro_ulaw: bytes | None,
                         on_event=lambda *a, **k: None, before_move=None, poll: float = 1.0,
-                        brief_ulaw: bytes | None = None, on_answered=None) -> bool:
+                        brief_ulaw: bytes | None = None, on_answered=None, on_landed=None) -> bool:
     """True once the seller and the specialist are in the conference. False = nobody answered (or the
     specialist left before the seller joined); the seller's call was not touched.
 
     `brief_ulaw` is the spoken summary for the specialist alone. `on_answered` is awaited once a
-    person has answered, before the seller is moved (Jake uses it to tell the seller what the wait is)."""
+    person has answered, before the seller is moved (Jake uses it to tell the seller what the wait is).
+    `on_landed` is awaited when the summary is over and the specialist is in the room, just before the
+    seller is moved (Jake uses it to check the seller is still on the line)."""
     browser = to.startswith("client:")       # the team's Chrome extension: no voicemail to detect
     brief_token = None
     if brief_ulaw:
@@ -97,6 +114,12 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
         params = {"To": to, "From": from_, "Twiml": specialist_twiml(room, brief_token, lead), "Timeout": RING_SECS}
         if not browser:
             params["MachineDetection"] = "Enable"
+            if brief_token:
+                # Do not hold the call while Twilio decides who answered: the summary starts at once and
+                # the verdict is sent to us a few seconds later. A voicemail is hung up on when it arrives.
+                params["AsyncAmd"] = "true"
+                params["AsyncAmdStatusCallback"] = tw.public_url("/api/voice-agent/status")
+                params["AsyncAmdStatusCallbackMethod"] = "POST"
         call = await tw._rest("POST", "/Calls.json", params)
     except Exception as e:  # noqa: BLE001
         on_event("transfer_dial_failed", error=str(e)[:160])
@@ -111,7 +134,7 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
             c = await tw._rest("GET", f"/Calls/{sid}.json")
         except Exception:  # noqa: BLE001
             continue
-        st, by = c.get("status"), (c.get("answered_by") or "")
+        st, by = c.get("status"), _answered_by(sid, c)
         if st in DEAD:
             break
         if st == "in-progress":
@@ -119,7 +142,7 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
             if by.startswith("machine") or by == "fax":
                 on_event("transfer_voicemail", answered_by=by)
                 break
-            if browser or by in ("human", "unknown") or time.monotonic() - answered_at > 6:
+            if browser or brief_token or by in ("human", "unknown") or time.monotonic() - answered_at > 6:
                 ok = True
                 break
     if not ok:
@@ -153,8 +176,8 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
             if c.get("status") in DEAD:              # hung up during the summary
                 on_event("transfer_specialist_left")
                 return False
-            by = (c.get("answered_by") or "")
-            if by.startswith("machine") or by == "fax":      # a late voicemail verdict
+            by = _answered_by(sid, c)
+            if by.startswith("machine") or by == "fax":      # the voicemail verdict, a few seconds in
                 on_event("transfer_voicemail", answered_by=by)
                 try:
                     await tw.hangup_call(sid)
@@ -162,6 +185,11 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
                     pass
                 return False
         on_event("transfer_brief_done" if landed else "transfer_brief_timeout")
+        if on_landed:
+            try:
+                await on_landed()
+            except Exception as e:  # noqa: BLE001 - a line to the seller must never stop the transfer
+                log.warning("on_landed failed: %s", e)
     if before_move:
         await before_move()
     try:

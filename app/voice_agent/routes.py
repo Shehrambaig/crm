@@ -150,6 +150,7 @@ class TestCallIn(BaseModel):
     slot_b: str = ""
     transfer_to: str = ""     # ending A: the specialist's phone. Must be in VOICE_AGENT_TEST_NUMBERS in this build
     force_ending: str = ""    # test calls: "A".."E" makes the decision land on that ending
+    quick: str = ""           # test calls: "1" = the short call (condition and payoff only, then the pass-off), to test the transfer cheaply
     mode: str = ""   # "free" = goal-led; blank/"script" = the script in order; "realtime" / "realtime-script" = speech-to-speech model
 
 
@@ -268,6 +269,9 @@ async def status_cb(request: Request) -> dict:
     if not tw.validate_signature("/api/voice-agent/status", form, request.headers.get("x-twilio-signature")):
         raise HTTPException(403, "bad signature")
     sid = form.get("CallSid")
+    if "AnsweredBy" in form:                  # who answered a specialist's phone, told to us while the summary plays
+        xfer.amd_result(sid or "", form.get("AnsweredBy") or "")
+        return {"ok": True}
     for sess in list(SESSIONS.values()):
         if sess.call_sid == sid and not sess.ended.is_set():
             if not sess.playout:  # never answered / never streamed

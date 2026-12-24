@@ -271,7 +271,7 @@ test("extension: the call window still shows the card on a pass-off call, with a
 
 // ------------------------------------------------------------------ the background worker
 function worker() {
-  const made = { windows: [], notes: [], focused: [] }, session = {}, local = {}, listeners = [];
+  const made = { windows: [], notes: [], focused: [], at: [] }, session = {}, local = {}, listeners = [];
   let openTabs = [];
   const store = (bag) => ({ get: async (d) => ({ ...(typeof d === "object" ? d : {}), ...bag }), set: async (v) => { Object.assign(bag, v); }, remove: async (k) => { delete bag[k]; } });
   const ev = () => ({ addListener() {} });
@@ -283,7 +283,7 @@ function worker() {
     scripting: { getRegisteredContentScripts: async () => [], registerContentScripts: async () => {}, unregisterContentScripts: async () => {} },
     action: { setBadgeText() {}, setBadgeBackgroundColor() {} }, tabs: { create() {} },
     notifications: { create: (id, o) => made.notes.push({ id, ...o }), clear() {}, onButtonClicked: ev(), onClicked: ev() },
-    windows: { create: async (o) => { made.windows.push(o.url); const id = made.windows.length; openTabs.push({ windowId: id, documentUrl: "chrome-extension://x/" + o.url }); return { id }; },
+    windows: { create: async (o) => { made.windows.push(o.url); made.at.push([o.left, o.top, o.width]); const id = made.windows.length; openTabs.push({ windowId: id, documentUrl: "chrome-extension://x/" + o.url }); return { id }; },
       update: async (id) => { made.focused.push(id); }, get: async () => ({}), onRemoved: ev() },
   };
   const ctx = vm.createContext({ chrome, console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, URL, Promise, self: {} });
@@ -331,4 +331,14 @@ test("worker: asking for an open note window brings it forward instead of openin
   assert.equal(w.made.windows.length, 2, "after it was closed, a new one opens");
   await w.send({ dst: "sw", type: "openPassoff", id: "" });
   assert.equal(w.made.windows.length, 2);
+});
+
+test("worker: the call window and the note window open side by side, never one on the other", { skip: false }, async () => {
+  const w = worker();
+  await w.send({ dst: "sw", type: "openCall" });
+  await w.send({ dst: "sw", type: "openPassoff", id: "abc123def456" });
+  assert.deepEqual(w.made.windows, ["call.html", "passoff.html?id=abc123def456"]);
+  const [call, notes] = w.made.at;
+  assert.ok(call[0] + call[2] <= notes[0], `the notes (left ${notes[0]}) start after the call window ends (${call[0] + call[2]})`);
+  assert.equal(call[1], notes[1], "level with each other");
 });

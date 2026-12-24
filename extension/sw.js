@@ -60,7 +60,13 @@ function badge(state) {
   chrome.action.setBadgeBackgroundColor({ color });
 }
 
-async function openWindow(url, width, height) { return chrome.windows.create({ url, type: "popup", width, height, focused: true }); }
+// The call window sits at the top left and the pass-off notes right beside it, so one never covers the other.
+const CALL_AT = { left: 60, top: 60, width: 400, height: 700 }, NOTES_AT = { left: 60 + 400 + 16, top: 60, width: 460, height: 760 };
+async function openWindow(url, width, height, at) {
+  const where = at ? { left: at.left, top: at.top } : {};
+  try { return await chrome.windows.create({ url, type: "popup", width, height, focused: true, ...where }); }
+  catch (e) { return chrome.windows.create({ url, type: "popup", width, height, focused: true }); }      // a position off this screen: let Chrome place it
+}
 async function callWindows() {                              // every open call window, whoever opened it
   const found = await chrome.runtime.getContexts({ contextTypes: ["TAB"], documentUrls: [chrome.runtime.getURL("call.html")] }).catch(() => []);
   const ids = [...new Set(found.map((c) => c.windowId).filter((id) => id !== undefined && id >= 0))];
@@ -78,7 +84,7 @@ function openCallWindow(focus = true) {
       if (focus) await chrome.windows.update(keep, { focused: true, drawAttention: true }).catch(() => {});
       return;
     }
-    await chrome.storage.session.set({ callWindowId: (await openWindow("call.html", 400, 700)).id });
+    await chrome.storage.session.set({ callWindowId: (await openWindow("call.html", CALL_AT.width, CALL_AT.height, CALL_AT)).id });
   })().catch(() => {}).finally(() => { opening = null; });
   return opening;
 }
@@ -90,7 +96,7 @@ async function openPassoff(id) {
   const open = await chrome.runtime.getContexts({ contextTypes: ["TAB"], documentUrls: [url] }).catch(() => []);
   const win = open.map((c) => c.windowId).find((w) => w !== undefined && w >= 0);
   if (win !== undefined) { try { await chrome.windows.update(win, { focused: true }); return; } catch (e) { /* it was closed: open a new one */ } }
-  await openWindow("passoff.html?id=" + encodeURIComponent(id), 400, 700);
+  await openWindow("passoff.html?id=" + encodeURIComponent(id), NOTES_AT.width, NOTES_AT.height, NOTES_AT);
 }
 
 function why(state) {

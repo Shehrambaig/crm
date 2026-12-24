@@ -50,6 +50,7 @@ STEP_TEXT = {
     "transfer_brief_done": "Summary finished",
     "transfer_brief_skipped": "No spoken summary on this call ({why})",
     "transfer_brief_timeout": "The summary took too long, so the seller was brought on anyway",
+    "transfer_seller_checked": "Jake checked the seller was still on the line: {answer}",
     "transfer_specialist_left": "The specialist hung up before the seller joined",
     "transfer_joined": "The seller joined the specialist",
     "transfer_move_failed": "The seller could not be moved onto the call",
@@ -63,17 +64,14 @@ BAD_STEPS = {"transfer_dial_failed", "transfer_voicemail", "transfer_no_answer",
 
 
 # ---------------------------------------------------------------------------- the spoken summary
-_BRIEF_FIELDS = [                  # (answer, how it is said); in the order a specialist wants them
-    ("decision_maker", "Decision maker: {v}."),
+_BRIEF_FIELDS = [                  # (answer, how it is said): only what the specialist needs before saying hello;
+    ("decision_maker", "Decision maker: {v}."),          # everything else is on the note page
     ("on_title", "On title: {v}."),
-    ("occupancy", "Occupancy: {v}."),
     ("condition_1_10", "Condition: {v} out of 10."),
     ("big_problems", "Big problems: {v}."),
-    ("sale_date", "Sale date: {v}."),
-    ("total_owed", "Total owed: {v}."),
+    ("total_owed", "Owes {v}."),
     ("months_behind", "Months behind: {v}."),
-    ("bankruptcy", "Bankruptcy: {v}."),
-    ("motivation", "Why they are selling: {v}."),
+    ("sale_date", "Sale date: {v}."),
 ]
 _BAND_LINE = {"pass": "The numbers qualify.", "borderline": "It is a thin deal, so go carefully on price.",
               "stop": "The numbers do not leave room."}
@@ -101,10 +99,10 @@ def brief_text(card: dict, hbs: str = "") -> str:
     the recorded answers (never written by the model), so it can only repeat what was collected."""
     seller = _clean(card.get("seller"), 40) or "the homeowner"
     who = _clean(hbs, 40)
-    parts = [(f"{who}, " if who else "") + f"it's {_clean(card.get('agent'), 20) or 'Jake'} with a quick summary before I bring {seller} on."]
+    parts = [(f"{who}, " if who else "") + f"it's {_clean(card.get('agent'), 20) or 'Jake'} with a quick summary on {seller}."]
     where = _clean(card.get("address"), 90)
     if where:
-        parts.append(f"The house is {where}.")
+        parts.append(f"{where}.")
     answers = dict(card.get("answers") or {})
     if card.get("sale_date") and not answers.get("sale_date"):
         answers["sale_date"] = card["sale_date"]
@@ -120,7 +118,7 @@ def brief_text(card: dict, hbs: str = "") -> str:
     band = ((card.get("decision") or {}).get("band") or "").lower()
     if band in _BAND_LINE:
         parts.append(_BAND_LINE[band])
-    parts.append(f"The full notes are on your screen. Bringing {seller} on now.")
+    parts.append(f"The rest is on your screen. One moment while I bring {seller} on.")
     return " ".join(parts)
 
 
