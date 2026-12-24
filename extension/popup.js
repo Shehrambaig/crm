@@ -25,6 +25,9 @@ function chrome_state(s) {
   $("callBanner").hidden = !c;
   if (c) { $("callBanner").className = "banner" + (c.status === "ringing" ? " ring" : "");
     $("callBanner").textContent = (c.status === "ringing" ? "Ringing: " : c.status === "dialing" ? "Calling: " : "On a call: ") + (c.name || fmtPhone(c.number) || "caller") + "  ›"; }
+  const po = s.passoff;
+  $("passoffBanner").hidden = !po;
+  if (po) $("passoffBanner").textContent = "Pass-off notes: " + (po.seller || "seller") + (po.state === "not_connected" ? " (not connected)" : "") + "  ›";
   const n = s.notice && Date.now() - s.notice.at < 15000 ? s.notice.text : "";
   $("notice").hidden = !n; $("notice").textContent = n;
   const u = s.unread || {};
@@ -40,6 +43,7 @@ function chrome_state(s) {
   if (tab === "dialer") { const b = $("callBtn"); if (b) b.disabled = !!c; }
 }
 $("callBanner").addEventListener("click", () => worker("openCall"));
+$("passoffBanner").addEventListener("click", () => { if (S && S.passoff) worker("openPassoff", { id: S.passoff.id }); });
 chrome.runtime.onMessage.addListener((m) => { if (m && m.src === "phone" && m.type === "state") chrome_state(m.state); });
 
 const empty = (text) => h("div.empty", { text });

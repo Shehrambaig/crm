@@ -83,6 +83,16 @@ function openCallWindow(focus = true) {
   return opening;
 }
 
+// The pass-off note page. One window per pass-off: asking again brings the open one forward.
+async function openPassoff(id) {
+  if (!id) return;
+  const url = chrome.runtime.getURL("passoff.html?id=" + encodeURIComponent(id));
+  const open = await chrome.runtime.getContexts({ contextTypes: ["TAB"], documentUrls: [url] }).catch(() => []);
+  const win = open.map((c) => c.windowId).find((w) => w !== undefined && w >= 0);
+  if (win !== undefined) { try { await chrome.windows.update(win, { focused: true }); return; } catch (e) { /* it was closed: open a new one */ } }
+  await openWindow("passoff.html?id=" + encodeURIComponent(id), 400, 700);
+}
+
 function why(state) {
   return !state.online ? "No internet connection." : !state.signedIn ? "You're signed out of the CRM." : !state.micOk ? "The microphone isn't allowed."
     : !state.serverOk ? "The CRM can't be reached." : "The phone line is disconnected. Reconnecting…";
@@ -105,6 +115,20 @@ async function onPhoneState(state) {
     else if (u.missed > lastUnread.missed) note("missed", "Missed call", "Open CRM Phone to call back.");
   }
   if (u && state.signedIn) lastUnread = { ...u };
+  // A pass-off that rings my phone has no call in this extension, so its notes are opened here.
+  // (One that rings this extension shows its notes in the call window.) Once per pass-off.
+  const p = state.passoff;
+  if (p && p.id) {
+    const { seenPassoff } = await chrome.storage.session.get({ seenPassoff: "" });
+    if (p.id !== seenPassoff) {
+      await chrome.storage.session.set({ seenPassoff: p.id });
+      await chrome.storage.local.set({ lastPassoff: p.id });
+      if (p.viaPhone && p.state !== "not_connected" && !(c && c.cardId === p.id)) {
+        note("passoff", `Pass-off: ${p.seller || "a seller"}`, (p.address ? p.address + ". " : "") + "It is ringing your phone. The notes are open.", { priority: 2 });
+        openPassoff(p.id).catch(() => {});
+      }
+    }
+  }
   const status = c ? c.status : null;
   const { lastStatus } = await chrome.storage.session.get({ lastStatus: null });
   if (status === lastStatus) return;
@@ -127,6 +151,7 @@ chrome.notifications.onButtonClicked.addListener((id, i) => {
 });
 chrome.notifications.onClicked.addListener((id) => {
   if (id === "call") openCallWindow();
+  if (id === "passoff") chrome.storage.local.get({ lastPassoff: "" }).then((v) => openPassoff(v.lastPassoff));
   if (id === "sms") openWindow("popup.html?win=1#inbox", 400, 640);
   if (id === "vm" || id === "missed") openWindow("popup.html?win=1#recent", 400, 640);
   chrome.notifications.clear(id);
@@ -137,6 +162,7 @@ async function handle(m) {
   switch (m.type) {
     case "boot": return settings();
     case "ensurePhone": await ensurePhone(); return { ok: true };
+    case "openPassoff": await openPassoff(m.id); return { ok: true };
     case "setAvailable": await chrome.storage.local.set({ available: !!m.available });
       chrome.runtime.sendMessage({ dst: "phone", type: "setAvailable", available: !!m.available }).catch(() => {}); return { ok: true };
     case "set": {                                           // one setting from the Settings tab

@@ -34,6 +34,19 @@ function ago(iso) {
   if (s < 7 * 86400) return Math.floor(s / 86400) + "d";
   return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+// What each answer the voice agent collected is called on the screen (call window and note page).
+const LABEL = { decision_maker: "Owner / decision maker", last_inside: "Last inside", importance_now: "How urgent", mortgage_status: "Mortgage",
+  on_title: "On title", occupancy: "Occupied / vacant", condition_1_10: "Condition (1-10)", condition_why: "Why that number",
+  big_problems: "Big problems", updates: "Updates", motivation: "Why selling", sale_date: "Sale date", total_owed: "Total owed",
+  payoff_includes: "Owed includes", months_behind: "Months behind", bankruptcy: "Bankruptcy", email: "Email", property_details: "Beds / baths / size",
+  sale_date_record: "Sale date (our record)" };
+const nice = (k) => LABEL[k] || k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+// The rows of a pass-off card: the sale date on our record first, then every answer that has a value.
+function factRows(card) {
+  const rows = Object.entries((card && card.answers) || {}).filter(([, v]) => v !== "" && v != null);
+  if (card && card.sale_date) rows.unshift(["sale_date_record", card.sale_date]);   // the seller's own answer is listed as "Sale date"
+  return rows;
+}
 const clock = (secs) => String(Math.floor(secs / 60)).padStart(2, "0") + ":" + String(Math.floor(secs) % 60).padStart(2, "0");
 
 const phone = (type, extra = {}) => chrome.runtime.sendMessage({ dst: "phone", type, ...extra }).catch(() => ({ ok: false, error: "The phone line is starting. Try again in a moment." }));

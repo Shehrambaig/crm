@@ -1,10 +1,5 @@
 // The call window: who is on the line, the in-call controls, and the note. It stays open for a
 // moment after hang-up so a note can still be saved against the call that just ended.
-const LABEL = { decision_maker: "Owner / decision maker", last_inside: "Last inside", importance_now: "How urgent", mortgage_status: "Mortgage",
-  on_title: "On title", occupancy: "Occupied / vacant", condition_1_10: "Condition (1-10)", condition_why: "Why that number",
-  big_problems: "Big problems", updates: "Updates", motivation: "Why selling", sale_date: "Sale date", total_owed: "Total owed",
-  payoff_includes: "Owed includes", months_behind: "Months behind", bankruptcy: "Bankruptcy", email: "Email", property_details: "Beds / baths / size" };
-const nice = (k) => LABEL[k] || k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 let cur = null, live = false, closing = null, panel = "", noteDirty = false;
 
 const tell = (type, extra = {}) => phone(type, extra);
@@ -36,12 +31,12 @@ function render(s) {
   $("kind").textContent = c.status === "ringing" ? (card.agent ? `Pass-off from ${card.agent}` : "Incoming call") : c.status === "dialing" ? "Calling…" : c.held ? "On hold" : "On the call";
   $("who").textContent = card.seller || c.name || fmtPhone(c.number) || "Caller";
   $("addr").textContent = [card.address || (c.lead && c.lead.address), fmtPhone(card.phone || c.number)].filter(Boolean).join(" · ");
-  $("links").replaceChildren(...(c.lead && c.lead.link ? [h("a", { href: c.lead.link, target: "_blank", rel: "noopener", text: "View in Podio" })] : []));
+  $("links").replaceChildren(...(c.lead && c.lead.link ? [h("a", { href: c.lead.link, target: "_blank", rel: "noopener", text: "View in Podio" })] : []),
+    ...(c.cardId ? [h("a", { href: "#", text: "Transfer steps and saved notes", onclick: (e) => { e.preventDefault(); worker("openPassoff", { id: c.cardId }); } })] : []));
   $("toLeadWrap").hidden = !(c.lead && c.lead.id);
   const d = card.decision;
   $("decision").replaceChildren(...(d ? [h("span.band." + d.band, { text: d.band === "pass" ? "Qualifies" : d.band === "borderline" ? "Thin deal" : "No room" }), h("div.small.mute", { style: "margin-top:6px", text: d.note || "" })] : []));
-  const rows = Object.entries(card.answers || {}).filter(([, v]) => v !== "" && v != null);
-  if (card.sale_date) rows.unshift(["sale_date", card.sale_date]);
+  const rows = factRows(card);
   $("facts").replaceChildren(...rows.map(([k, v]) => h("div", {}, h("dt", { text: nice(k) }), h("dd", { text: String(v) }))));
   $("factsTitle").hidden = !rows.length;
   $("members").replaceChildren(...(c.members || []).map((m) => h("div.member", {}, h("span", { text: (m.name || "Added person") + (m.department ? " · " + m.department : "") }), h("span.mute", { text: m.phase || "" }))));

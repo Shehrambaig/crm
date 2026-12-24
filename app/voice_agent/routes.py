@@ -438,3 +438,5 @@ async def get_recording(cid: str, user: dict = Depends(require_admin)):
 from . import agents_api  # noqa: E402,F401 - registers the /agents page endpoints on this router
 from . import ext_api  # noqa: E402
 router.include_router(ext_api.router)          # /api/voice-agent/ext/* - the team's Chrome extension
+from . import passoff  # noqa: E402
+router.include_router(passoff.router)          # /api/voice-agent/passoffs/* - a pass-off's note page (CRM and extension)

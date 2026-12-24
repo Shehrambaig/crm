@@ -360,6 +360,10 @@ def _num_var(vars_: dict, key: str, default: float) -> float:
     return v if 0.0 <= v <= 1.0 else default
 
 
+BRIEF_RENDER_SECS = 8.0     # how long the voice may take to render the specialist's summary before it is skipped
+BRIEF_WAIT_TEXT = "Okay, he's on. Give me just a few seconds to fill him in, so you don't have to repeat yourself."
+
+
 @dataclass
 class Lead:
     to: str
@@ -1993,27 +1997,45 @@ class CallSession:
             # Call 39: the move ends our audio stream, and the stream's clean-up then hung up the seller's call one
             # second into the conference. From here the call belongs to the seller and the specialist.
             self.moved = True
+        from . import ext_api, passoff
         to = self.transfer_to
+        card = self._passoff_card()
+        hbs = str(self.lead.vars.get("hbs_name") or "").strip()
+        started_by = getattr(self, "created_by", "") or ""
+
+        def ev(kind, **kw):                   # every step goes to the call's events and to the note page's timeline
+            self._ev(kind, **kw)
+            passoff.step(self.id, kind, **kw)
+
         if to == "extension":                 # ring whoever on the team has waited longest
-            from . import ext_api
             who = ext_api.pick()
             if who:
-                ext_api.save_card(self.id, self._passoff_card())
+                ext_api.save_card(self.id, card)
                 ext_api.save_room(self.id, room=f"jake-{self.id}", seller_call_sid=self.call_sid, agent=who, from_=self.transfer_from)
+                passoff.save(self.id, card, agent=who, started_by=started_by, hbs=hbs)
                 to = f"client:{who}?card={self.id}"
-                self._ev("transfer_extension", agent=who)
+                ev("transfer_extension", agent=(ext_api.AGENTS.get(who) or {}).get("name") or who)
             else:
-                self._ev("transfer_extension_nobody")
+                passoff.save(self.id, card, started_by=started_by, hbs=hbs)
+                ev("transfer_extension_nobody")
                 to = ""
+        elif to:                              # a phone: the note page is still made, for the CRM and the extension
+            ext_api.save_card(self.id, card)
+            passoff.save(self.id, card, to=to, started_by=started_by, hbs=hbs)
+        brief = await self._render_brief(card, hbs, ev) if to else None
+
+        async def on_answered():              # the seller hears why there is a short wait
+            if brief and not self.ended.is_set() and not (self.reply_task and not self.reply_task.done()):
+                await asyncio.wait_for(self._speak_text(("[calm] " if self.expressive else "") + BRIEF_WAIT_TEXT), 6)
         try:
             ok = bool(to) and await xfer.warm_transfer(
                 seller_call_sid=self.call_sid, to=to, from_=self.transfer_from,
                 room=f"jake-{self.id}", intro_ulaw=self.pre.get("transfer_intro"),
-                on_event=lambda kind, **kw: self._ev(kind, **kw), before_move=before_move)
+                on_event=ev, before_move=before_move, brief_ulaw=brief, on_answered=on_answered)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            self._ev("transfer_error", error=str(e)[:200])
+            ev("transfer_error", error=str(e)[:200])
             ok = False
         if ok:
             await self._shutdown("transfer")
@@ -2025,6 +2047,30 @@ class CallSession:
         self.checklist.transfer_failed = True
         self._system_turn("[SYSTEM: the specialist did not pick up. Do not try the transfer again. Go on with ending B now, "
                           "from \"He's on another call right now\".]")
+
+    async def _render_brief(self, card: dict, hbs: str, ev) -> bytes | None:
+        """The spoken summary for the specialist, in Jake's voice. None (and the transfer goes on
+        without it) if it is switched off, or the voice does not answer in time."""
+        from . import passoff
+        if os.environ.get("VOICE_AGENT_PASSOFF_BRIEF", "1").strip().lower() in ("0", "off", "false", "no"):
+            ev("transfer_brief_skipped", why="switched off")
+            return None
+        try:
+            text = passoff.brief_text(card, hbs)
+            voiced = ("[calm] " if self.expressive else "") + speakable(text)
+            raw = await asyncio.wait_for(self.tts.render(voiced), BRIEF_RENDER_SECS)
+            out = AudioConverter(self.conv_fmt).convert(raw)
+            if not out:
+                raise RuntimeError("the voice returned no audio")
+            self._ev("transfer_brief_ready", text=text, seconds=round(len(out) / 8000.0, 1))
+            return out
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            ev("transfer_brief_skipped", why="the voice took too long")
+        except Exception as e:  # noqa: BLE001
+            ev("transfer_brief_skipped", why="the voice failed", error=str(e)[:160])
+        return None
 
     def _passoff_card(self) -> dict:
         """What the specialist sees while the pass-off rings: who, which house, what Jake collected."""
@@ -2089,7 +2135,10 @@ class CallSession:
         if self._judge_task and not self._judge_task.done():
             self._judge_task.cancel()
         tt = getattr(self, "_transfer_task", None)
-        if tt and not tt.done() and cur is not tt:
+        if tt and not tt.done() and cur is not tt and not self.moved:
+            # Once the seller has been handed over (moved), the transfer must run to its end: moving the
+            # seller closes our audio stream, and that clean-up used to cancel the transfer before the
+            # introduction was started.
             tt.cancel()
         if self._tick_task and asyncio.current_task() is not self._tick_task:
             self._tick_task.cancel()

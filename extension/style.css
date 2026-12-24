@@ -22,7 +22,7 @@ button.big { padding:13px 16px; font-size:15px; font-weight:600; flex:1; }
 .head { background:var(--ink); color:#fff; padding:16px; } .head .mute { color:#aab4bf; }
 .who { font-size:22px; font-weight:600; } .timer { font-variant-numeric:tabular-nums; font-size:15px; }
 .facts { margin:0; } .facts div { display:grid; grid-template-columns:42% 58%; padding:6px 0; border-bottom:1px solid var(--line); }
-.facts dt { color:var(--mute); } .facts dd { margin:0; overflow-wrap:anywhere; }
+.facts dt { color:var(--mute); padding-right:10px; } .facts dd { margin:0; overflow-wrap:anywhere; }
 .bar { display:flex; gap:10px; padding:14px 16px; border-top:1px solid var(--line); position:sticky; bottom:0; background:#fff; }
 .band { display:inline-block; border-radius:6px; padding:2px 8px; font-size:12px; font-weight:600; }
 .band.pass { background:#e3f4ec; color:#11613f; } .band.borderline { background:#fff3d6; color:#8a5a00; } .band.stop { background:#fdecea; color:#a3281c; }
@@ -70,3 +70,9 @@ body.callwin { display:flex; flex-direction:column; min-height:100vh; } body.cal
 .member { display:flex; justify-content:space-between; gap:8px; padding:5px 0; font-size:13px; }
 .head { background:#1c2630; } .facts dt { color:var(--mute); }
 html.dark .bar { background:var(--paper); } .bar { background:var(--paper); }
+/* the pass-off note page: how the transfer went, and the notes saved on it */
+.banner.note { background:var(--ink); }
+.steps { list-style:none; margin:0; padding:0; } .steps li { display:flex; justify-content:space-between; gap:10px; padding:5px 0; border-bottom:1px solid var(--line); font-size:13px; }
+.steps li.bad span:first-child { color:var(--stop); font-weight:600; } .steps li span:last-child { flex:none; }
+.savednote { padding:6px 0; border-bottom:1px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere; }
+#notes { margin-bottom:8px; }

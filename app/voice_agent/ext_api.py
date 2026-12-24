@@ -84,9 +84,13 @@ def save_card(card_id: str, card: dict) -> None:
 async def card(card_id: str, crm_session: str | None = Cookie(default=None)) -> dict:
     _user(crm_session)
     hit = CARDS.get(card_id)
-    if not hit or hit[0] < time.time():
+    if hit and hit[0] >= time.time():
+        return hit[1]
+    from . import passoff                    # after a restart the card is read back from the call's row
+    rec = await passoff._load(card_id)
+    if not rec or not rec.get("card"):
         raise HTTPException(404, "no card for this call")
-    return hit[1]
+    return rec["card"]
 
 
 @router.get("/api/voice-agent/ext/status")

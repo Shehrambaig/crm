@@ -2,7 +2,7 @@
 // agent), so calls ring and can be placed with no tab open. It can use only chrome.runtime here:
 // every setting it needs comes from the background worker at start-up.
 const state = { signedIn: false, registered: false, available: true, micOk: false, online: navigator.onLine, serverOk: true, down: false,
-  identity: "", name: "", isAdmin: false, error: "", lineError: "", call: null, notice: null,
+  identity: "", name: "", isAdmin: false, error: "", lineError: "", call: null, notice: null, passoff: null,
   callerId: "", callerIds: {}, unread: { sms: 0, voicemail: 0, missed: 0 } };
 let base = "", device = null, call = null, tokenTimer = null, missedBeats = 0, notReadySince = 0, tries = 0, connecting = false;
 let prefs = { callerId: "", mic: "", speaker: "", ringer: "" };
@@ -33,8 +33,25 @@ async function ask(resp) {
   const j = await r.json().catch(() => ({}));
   if (r.ok && j.ok !== false) return { ok: true, ...j };
   const why = j.blocked && j.reasons ? "Blocked: " + j.reasons.join("; ") : (typeof j.detail === "string" ? j.detail : j.error) || ("The CRM said " + r.status);
-  return { ...j, ok: false, error: why };
+  return { ...j, ok: false, error: why, status: r.status };
 }
+
+// A pass-off that was passed to me, including one that rings my phone and not this extension. Asked
+// every 5 s; the background worker opens the note page when a new one appears. An older CRM without
+// this address answers 404 and nothing happens.
+let passoffSig = "null";
+async function passoffPoll() {
+  if (!state.signedIn || !state.online) return;
+  try {
+    const r = await api("/api/voice-agent/passoffs/current");
+    if (!r.ok) return;
+    const p = (await r.json()).passoff;
+    const next = p ? { id: p.id, seller: (p.card && p.card.seller) || "", address: (p.card && p.card.address) || "", state: p.state || "", viaPhone: !p.agent } : null;
+    const sig = JSON.stringify(next);
+    if (sig !== passoffSig) { passoffSig = sig; state.passoff = next; publish(); }
+  } catch (e) { /* the next look is 5 s away */ }
+}
+setInterval(passoffPoll, 5000);
 
 async function micAllowed() {
   try { return (await navigator.permissions.query({ name: "microphone" })).state === "granted"; } catch (e) { return false; }
@@ -271,6 +288,10 @@ async function saveNote(m) {
   const done = [];
   let error = "";
   if (c.sid) { const a = await ask(post("/api/calls/" + encodeURIComponent(c.sid) + "/log", { notes: text })); if (a.ok) done.push("call log"); else error = a.error; }
+  if (c.cardId) {                                      // a pass-off: the note also goes on its page, which the CRM shows too
+    const p = await ask(post("/api/voice-agent/passoffs/" + encodeURIComponent(c.cardId) + "/note", { text }));
+    if (p.ok) done.push("pass-off page"); else if (p.status !== 404) error = error || p.error;
+  }
   if (m.toLead && c.lead && c.lead.id) {
     const b = await ask(post("/api/leads/" + c.lead.id + "/comment", { text, prefix: m.prefix || undefined, agent: state.name || undefined }));
     if (b.ok) done.push("lead in Podio"); else error = b.error;

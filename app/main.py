@@ -257,10 +257,16 @@ _OPEN_EXACT = {
     "/api/slack/events",   # Slack Events API verifies X-Slack-Signature instead of the cookie
     "/api/vcard/send",     # Podio GlobiFlow button — verifies CRM_VCARD_SECRET token, no cookie
     "/api/voice-agent/status",  # Twilio status callback — verifies X-Twilio-Signature instead
+    "/api/voice-agent/passoffs/widget.js",  # the pass-off note panel's code (no data); everything it reads needs the cookie
 }
 _OPEN_PREFIX = (
     "/api/twilio/hooks/",  # Twilio hooks verify X-Twilio-Signature instead of the cookie
     "/api/assembly/",      # AssemblyAI webhook verifies the static X-CRM-Token header
+    # Twilio fetches Jake's pass-off audio (the specialist's summary and the introduction) with no
+    # cookie. Each address carries a random one-time token that expires in minutes; without these two
+    # lines the gate answered 401 and the introduction was never played.
+    "/api/voice-agent/audio/",
+    "/api/voice-agent/announce/",
 )
 
 

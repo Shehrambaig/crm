@@ -7,6 +7,14 @@ Jake, who carries on with ending B.
 
 A voicemail on the specialist's side is treated as "no answer" (Twilio's answering-machine check),
 so a seller is never dropped into a mailbox.
+
+The order of a pass-off, when a spoken summary was rendered for it:
+  1. the specialist's phone or extension rings; Jake stays with the seller
+  2. the specialist answers and hears the summary alone (the seller does not hear it)
+  3. the summary ends and the specialist lands in the conference room
+  4. only then is the seller moved into the room
+  5. Jake's introduction is played to both, and the call is theirs
+If the summary could not be rendered, steps 2 and 3 are skipped and the rest is unchanged.
 """
 from __future__ import annotations
 
@@ -22,6 +30,9 @@ log = logging.getLogger("voice_agent.transfer")
 AUDIO: dict[str, tuple[float, bytes]] = {}      # token -> (expires, wav bytes); served to Twilio only
 RING_SECS = 25
 DEAD = ("busy", "failed", "no-answer", "canceled", "completed")
+BRIEF_LEAD_SECS = 2           # on a phone: silence before the summary, so a voicemail is caught before a word of it
+BRIEF_SLACK_SECS = 12         # how long past the summary's own length the specialist may take to land in the room
+_tasks: set[asyncio.Task] = set()     # the introduction runs after warm_transfer returns: hold it, or it can be dropped
 
 
 def ulaw_wav(ulaw: bytes) -> bytes:
@@ -45,13 +56,45 @@ def conference_twiml(name: str) -> str:
             f"{name}</Conference></Dial></Response>")
 
 
+def specialist_twiml(room: str, brief_token: str | None = None, lead_secs: int = 0) -> str:
+    """What the specialist's leg does once answered: the summary (if any), then the room."""
+    if not brief_token:
+        return conference_twiml(room)
+    pause = f"<Pause length=\"{int(lead_secs)}\"/>" if lead_secs else ""
+    return ("<Response>" + pause + f"<Play>{tw.public_url('/api/voice-agent/audio/' + brief_token + '.wav')}</Play>"
+            "<Dial><Conference beep=\"false\" startConferenceOnEnter=\"true\" endConferenceOnExit=\"true\">"
+            f"{room}</Conference></Dial></Response>")
+
+
+async def _in_room(room: str, call_sid: str) -> bool:
+    """Is that call a participant of the room right now?"""
+    found = (await tw._rest("GET", f"/Conferences.json?FriendlyName={room}&Status=in-progress")).get("conferences") or []
+    for conf in found:
+        people = (await tw._rest("GET", f"/Conferences/{conf['sid']}/Participants.json")).get("participants") or []
+        if any(p.get("call_sid") == call_sid for p in people):
+            return True
+    return False
+
+
 async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str, intro_ulaw: bytes | None,
-                        on_event=lambda *a, **k: None, before_move=None, poll: float = 1.0) -> bool:
-    """True once the seller and the specialist are in the conference. False = nobody answered;
-    the seller's call was not touched."""
+                        on_event=lambda *a, **k: None, before_move=None, poll: float = 1.0,
+                        brief_ulaw: bytes | None = None, on_answered=None) -> bool:
+    """True once the seller and the specialist are in the conference. False = nobody answered (or the
+    specialist left before the seller joined); the seller's call was not touched.
+
+    `brief_ulaw` is the spoken summary for the specialist alone. `on_answered` is awaited once a
+    person has answered, before the seller is moved (Jake uses it to tell the seller what the wait is)."""
     browser = to.startswith("client:")       # the team's Chrome extension: no voicemail to detect
+    brief_token = None
+    if brief_ulaw:
+        try:
+            brief_token = host_audio(brief_ulaw)
+        except Exception as e:  # noqa: BLE001
+            on_event("transfer_brief_skipped", why="could not be hosted", error=str(e)[:160])
+    brief_secs = len(brief_ulaw) / 8000.0 if brief_token else 0.0
+    lead = 0 if browser else BRIEF_LEAD_SECS
     try:
-        params = {"To": to, "From": from_, "Twiml": conference_twiml(room), "Timeout": RING_SECS}
+        params = {"To": to, "From": from_, "Twiml": specialist_twiml(room, brief_token, lead), "Timeout": RING_SECS}
         if not browser:
             params["MachineDetection"] = "Enable"
         call = await tw._rest("POST", "/Calls.json", params)
@@ -86,6 +129,39 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
         except Exception:  # noqa: BLE001
             pass
         return False
+    on_event("transfer_answered")
+    if on_answered:
+        try:
+            await on_answered()
+        except Exception as e:  # noqa: BLE001 - a line to the seller must never stop the transfer
+            log.warning("on_answered failed: %s", e)
+    if brief_token:
+        # The specialist is hearing the summary. The seller stays with Jake until the specialist has
+        # landed in the room, so the seller never sits alone in an empty conference.
+        on_event("transfer_brief_started", seconds=round(brief_secs, 1))
+        wait_until = time.monotonic() + lead + brief_secs + BRIEF_SLACK_SECS
+        landed = False
+        while time.monotonic() < wait_until:
+            await asyncio.sleep(poll)
+            try:
+                if await _in_room(room, sid):
+                    landed = True
+                    break
+                c = await tw._rest("GET", f"/Calls/{sid}.json")
+            except Exception:  # noqa: BLE001 - one failed look is not a reason to give up
+                continue
+            if c.get("status") in DEAD:              # hung up during the summary
+                on_event("transfer_specialist_left")
+                return False
+            by = (c.get("answered_by") or "")
+            if by.startswith("machine") or by == "fax":      # a late voicemail verdict
+                on_event("transfer_voicemail", answered_by=by)
+                try:
+                    await tw.hangup_call(sid)
+                except Exception:  # noqa: BLE001
+                    pass
+                return False
+        on_event("transfer_brief_done" if landed else "transfer_brief_timeout")
     if before_move:
         await before_move()
     try:
@@ -99,7 +175,11 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
         return False
     on_event("transfer_joined", specialist_call=sid)
     if intro_ulaw:
-        asyncio.create_task(_announce(room, intro_ulaw, on_event, poll))
+        t = asyncio.create_task(_announce(room, intro_ulaw, on_event, poll))
+        _tasks.add(t)                    # held until it finishes: an unreferenced task can be dropped mid-flight
+        t.add_done_callback(_tasks.discard)
+    else:
+        on_event("transfer_intro_skipped", why="it was not rendered before the call")
     return True
 
 
@@ -107,7 +187,7 @@ async def _announce(room: str, intro_ulaw: bytes, on_event, poll: float) -> None
     """Play Jake's introduction to everyone once both are in the room."""
     try:
         token = host_audio(intro_ulaw)
-        for _ in range(10):
+        for _ in range(20):
             await asyncio.sleep(poll)
             found = (await tw._rest("GET", f"/Conferences.json?FriendlyName={room}&Status=in-progress")).get("conferences") or []
             if not found:
