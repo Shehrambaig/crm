@@ -412,7 +412,9 @@ def test_a_phone_pass_off_makes_the_note_page_renders_the_summary_and_tells_the_
     assert "quick summary on Hassan" in rendered and "one hundred forty-eight thousand dollars" in rendered   # money as words
     spoken = [x for x in said if isinstance(x, str)]
     # the seller is told why there is a short wait, asked if they are still there, and told he is coming on
-    assert spoken[:2] == [S.BRIEF_WAIT_TEXT, "Thanks for holding, Linda. Are you still there?"] and spoken[2] in ("Perfect. Here's Mike.", "Perfect. Here he is.", "Perfect. Here's Ali.") and len(spoken) == 3
+    # the seller hears music, not updates: Jake only asks if they are still there, and says who is coming on
+    assert spoken[0] == "Thanks for holding, Linda. Are you still there?" and spoken[1].startswith("Perfect. Here") and len(spoken) == 2
+    assert S.HOLD_FIRST_SECS == 90 and S.HOLD_EVERY_SECS == 90        # no line over the music for a minute and a half
     assert shut == ["transfer"] and sess.moved is True
     rec = page.get("/api/voice-agent/passoffs/" + sess.id).json()       # the page exists although it rang a phone
     assert rec["mine"] is True and rec["card"]["seller"] == "Hassan" and rec["state"] == "joined"
@@ -512,9 +514,10 @@ def test_the_seller_is_not_left_in_silence_while_the_specialist_rings_and_is_bri
         await asyncio.sleep(0.3)
         return sess, [x for x in said if isinstance(x, str)], stamps
     sess, spoken, stamps = asyncio.run(go())
-    ring = [x for x in spoken[:spoken.index(S.BRIEF_WAIT_TEXT)]]
+    assert S.BRIEF_WAIT_TEXT not in spoken                               # no "filling him in" announcement: the music carries on
+    ring = [x for x in spoken if "picking up" in x or "Still ringing" in x]
     assert ring and ring[0].endswith("just picking up, Linda. One moment.") and all("Linda" in x for x in ring)
-    after = spoken[spoken.index(S.BRIEF_WAIT_TEXT) + 1:]
+    after = spoken[len(ring):]
     assert after[0] == "Still here, Linda. Just filling him in, a few more seconds."
     assert after[-2] == "Thanks for holding, Linda. Are you still there?" and after[-1].startswith("Perfect. Here")
     assert not any(over for _, over in stamps)                          # never on top of the seller

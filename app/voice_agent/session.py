@@ -363,8 +363,8 @@ def _num_var(vars_: dict, key: str, default: float) -> float:
 BRIEF_RENDER_SECS = 8.0     # how long the voice may take to render the specialist's summary before it is skipped
 BRIEF_WAIT_TEXT = "Okay, he's on. Give me just a few seconds to fill him in, so you don't have to repeat yourself."
 # The seller is never left in silence while the specialist rings or is being briefed: a short line every few seconds.
-HOLD_FIRST_SECS = 8.0       # the first line, this long after "I'm getting him on the line for you now" (the music starts at once)
-HOLD_EVERY_SECS = 10.0      # then one this often, over the hold music
+HOLD_FIRST_SECS = 90.0      # the seller just hears music; Jake only comes back with a line after a minute and a half (user decision 2026-12-25)
+HOLD_EVERY_SECS = 90.0      # and then at most this often; the music stops while he speaks
 HOLD_RING_LINES = ["{hbs} is just picking up, {name}. One moment.", "Still ringing him, {name}. Thanks for holding."]
 HOLD_BRIEF_LINES = ["Still here, {name}. Just filling him in, a few more seconds.", "Almost done, {name}. Thanks for your patience."]
 STILL_THERE_TEXT = "Thanks for holding, {name}. Are you still there?"
@@ -2079,11 +2079,7 @@ class CallSession:
                 bed = None
 
         async def on_answered():              # the seller hears why there is a short wait
-            hold["phase"], hold["n"] = "brief", 0
-            if brief:
-                await say(BRIEF_WAIT_TEXT)
-            else:
-                hold["phase"] = "done"
+            hold["phase"], hold["n"] = ("brief" if brief else "done"), 0      # nothing is said: the music carries on while the specialist is filled in
 
         async def on_landed():                # the summary is over: check the seller is still on the line, then hand over
             hold["phase"] = "done"
