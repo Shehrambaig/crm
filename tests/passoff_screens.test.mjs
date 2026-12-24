@@ -272,7 +272,7 @@ test("extension: the call window still shows the card on a pass-off call, with a
 
 // ------------------------------------------------------------------ the background worker
 function worker() {
-  const made = { windows: [], notes: [], focused: [], at: [] }, session = {}, local = {}, listeners = [];
+  const made = { windows: [], notes: [], focused: [], at: [], fixed: [], comesUp: null }, session = {}, local = {}, listeners = [];
   let openTabs = [];
   const store = (bag) => ({ get: async (d) => ({ ...(typeof d === "object" ? d : {}), ...bag }), set: async (v) => { Object.assign(bag, v); }, remove: async (k) => { delete bag[k]; } });
   const ev = () => ({ addListener() {} });
@@ -284,8 +284,8 @@ function worker() {
     scripting: { getRegisteredContentScripts: async () => [], registerContentScripts: async () => {}, unregisterContentScripts: async () => {} },
     action: { setBadgeText() {}, setBadgeBackgroundColor() {} }, tabs: { create() {} },
     notifications: { create: (id, o) => made.notes.push({ id, ...o }), clear() {}, onButtonClicked: ev(), onClicked: ev() },
-    windows: { create: async (o) => { made.windows.push(o.url); made.at.push([o.left, o.top, o.width]); const id = made.windows.length; openTabs.push({ windowId: id, documentUrl: "chrome-extension://x/" + o.url }); return { id }; },
-      update: async (id) => { made.focused.push(id); }, get: async () => ({}), onRemoved: ev() },
+    windows: { create: async (o) => { made.windows.push(o.url); made.at.push([o.left, o.top, o.width]); const id = made.windows.length; openTabs.push({ windowId: id, documentUrl: "chrome-extension://x/" + o.url }); return { id, ...(made.comesUp || {}) }; },
+      update: async (id, o) => { if (o && (o.state || o.width)) made.fixed.push([id, o]); else made.focused.push(id); }, get: async () => ({}), onRemoved: ev() },
   };
   const ctx = vm.createContext({ chrome, console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, URL, Promise, self: {} });
   vm.runInContext(read("extension/sw.js"), ctx);
@@ -347,4 +347,14 @@ test("worker: the call window and the note window open side by side, never one o
 test("CRM: a closed panel is really not drawn (the hidden rule beats the panel's own display)", { skip: false }, () => {
   const css = read("app/voice_agent/passoff_widget.js");
   assert.ok(css.includes('"[hidden]{display:none !important}"'), "without this rule Close does nothing and an empty panel covers the CRM for everyone");
+});
+
+test("worker: a window Chrome opens full screen is put back to a normal small window", { skip: false }, async () => {
+  const w = worker();
+  await w.send({ dst: "sw", type: "openPassoff", id: "abc123def456" });
+  assert.deepEqual(w.made.fixed, [], "a window that came up normally is left alone");
+  const full = worker();
+  full.made.comesUp = { state: "fullscreen", width: 2192, height: 1410 };      // Hassan's Mac, call 45
+  await full.send({ dst: "sw", type: "openCall" });
+  assert.deepEqual(JSON.parse(JSON.stringify(full.made.fixed)), [[1, { state: "normal" }], [1, { width: 400, height: 700, left: 60, top: 60 }]]);
 });

@@ -64,8 +64,18 @@ function badge(state) {
 const CALL_AT = { left: 60, top: 60, width: 400, height: 700 }, NOTES_AT = { left: 60 + 400 + 16, top: 60, width: 460, height: 760 };
 async function openWindow(url, width, height, at) {
   const where = at ? { left: at.left, top: at.top } : {};
-  try { return await chrome.windows.create({ url, type: "popup", width, height, focused: true, ...where }); }
-  catch (e) { return chrome.windows.create({ url, type: "popup", width, height, focused: true }); }      // a position off this screen: let Chrome place it
+  let w;
+  try { w = await chrome.windows.create({ url, type: "popup", width, height, focused: true, ...where }); }
+  catch (e) { w = await chrome.windows.create({ url, type: "popup", width, height, focused: true }); }      // a position off this screen: let Chrome place it
+  // When Chrome itself is full screen or maximised (seen on Hassan's Mac), the new window comes up the
+  // same way: the whole screen, with the page cut off at the left. Put it back to a normal small window.
+  if (w && (w.state && w.state !== "normal" || (w.width || width) > width + 80 || (w.height || height) > height + 80)) {
+    try {
+      await chrome.windows.update(w.id, { state: "normal" });
+      await chrome.windows.update(w.id, { width, height, ...where });
+    } catch (e) { /* it stays as Chrome made it */ }
+  }
+  return w;
 }
 async function callWindows() {                              // every open call window, whoever opened it
   const found = await chrome.runtime.getContexts({ contextTypes: ["TAB"], documentUrls: [chrome.runtime.getURL("call.html")] }).catch(() => []);
