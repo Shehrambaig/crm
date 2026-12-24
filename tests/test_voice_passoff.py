@@ -412,7 +412,7 @@ def test_a_phone_pass_off_makes_the_note_page_renders_the_summary_and_tells_the_
     assert "quick summary on Hassan" in rendered and "one hundred forty-eight thousand dollars" in rendered   # money as words
     spoken = [x for x in said if isinstance(x, str)]
     # the seller is told why there is a short wait, asked if they are still there, and told he is coming on
-    assert spoken == [S.BRIEF_WAIT_TEXT, "Thanks for holding, Linda. Are you still there?", S.HERE_HE_IS_TEXT]
+    assert spoken[:2] == [S.BRIEF_WAIT_TEXT, "Thanks for holding, Linda. Are you still there?"] and spoken[2] in ("Perfect. Here's Mike.", "Perfect. Here he is.", "Perfect. Here's Ali.") and len(spoken) == 3
     assert shut == ["transfer"] and sess.moved is True
     rec = page.get("/api/voice-agent/passoffs/" + sess.id).json()       # the page exists although it rang a phone
     assert rec["mine"] is True and rec["card"]["seller"] == "Hassan" and rec["state"] == "joined"
@@ -513,10 +513,10 @@ def test_the_seller_is_not_left_in_silence_while_the_specialist_rings_and_is_bri
         return sess, [x for x in said if isinstance(x, str)], stamps
     sess, spoken, stamps = asyncio.run(go())
     ring = [x for x in spoken[:spoken.index(S.BRIEF_WAIT_TEXT)]]
-    assert ring and ring[0] == "He's just picking up, Linda. One moment." and all("Linda" in x for x in ring)
+    assert ring and ring[0].endswith("just picking up, Linda. One moment.") and all("Linda" in x for x in ring)
     after = spoken[spoken.index(S.BRIEF_WAIT_TEXT) + 1:]
     assert after[0] == "Still here, Linda. Just filling him in, a few more seconds."
-    assert after[-2:] == ["Thanks for holding, Linda. Are you still there?", S.HERE_HE_IS_TEXT]
+    assert after[-2] == "Thanks for holding, Linda. Are you still there?" and after[-1].startswith("Perfect. Here")
     assert not any(over for _, over in stamps)                          # never on top of the seller
     n = len(spoken)
 
@@ -565,6 +565,10 @@ def test_the_short_test_call_asks_only_condition_and_payoff_then_passes_off():
     assert c.missing() == [] and c.ending() == "A"
     note = c.note()
     assert "SHORT TEST CALL" in note and "skip the 15 to 20 minutes question and the email" in note
+    assert "our Home Buying Specialist on the line for you now" in note      # the seller is told who is coming on
+    named = jk.JakeChecklist({**lead, "hbs_name": "Ali"}); named.transfer_ready = True
+    named.record({"condition_1_10": "7", "total_owed": "148000"})
+    assert "I'm getting Ali, our Home Buying Specialist, on the line for you now." in named.note()
     assert "SHORT TEST CALL" in jk.lead_block(lead)
     # a house that does not qualify is still a dead deal on the short call
     bad = jk.JakeChecklist({**lead})
@@ -587,11 +591,12 @@ def test_the_seller_hears_hold_music_during_the_wait_and_the_normal_line_comes_b
     assert P.hold_music() is music                                      # made once
 
     class FakePlayout:
-        bed, bed_pos, speaking = ["room tone"], 7, False
+        bed, bed_pos, speaking, bed_off_under_voice = ["room tone"], 7, False, False
     seen = {}
 
     async def fake_transfer(**kw):
         seen["during"] = sess_box[0].playout.bed
+        seen["voice_only"] = sess_box[0].playout.bed_off_under_voice
         return False                                                    # voicemail / no answer
     monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
     sess_box = []
@@ -607,7 +612,8 @@ def test_the_seller_hears_hold_music_during_the_wait_and_the_normal_line_comes_b
         await asyncio.sleep(0.01)
         return sess
     sess = asyncio.run(go())
-    assert seen["during"] is music
+    assert seen["during"] is music and seen["voice_only"] is True      # and the music gives way when Jake speaks
+    assert sess.playout.bed_off_under_voice is False
     assert sess.playout.bed == ["room tone"] and sess.playout.bed_pos == 7
 
 

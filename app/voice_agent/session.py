@@ -365,11 +365,11 @@ BRIEF_WAIT_TEXT = "Okay, he's on. Give me just a few seconds to fill him in, so 
 # The seller is never left in silence while the specialist rings or is being briefed: a short line every few seconds.
 HOLD_FIRST_SECS = 8.0       # the first line, this long after "I'm getting him on the line for you now" (the music starts at once)
 HOLD_EVERY_SECS = 10.0      # then one this often, over the hold music
-HOLD_RING_LINES = ["He's just picking up, {name}. One moment.", "Still ringing him, {name}. Thanks for holding."]
+HOLD_RING_LINES = ["{hbs} is just picking up, {name}. One moment.", "Still ringing him, {name}. Thanks for holding."]
 HOLD_BRIEF_LINES = ["Still here, {name}. Just filling him in, a few more seconds.", "Almost done, {name}. Thanks for your patience."]
 STILL_THERE_TEXT = "Thanks for holding, {name}. Are you still there?"
 STILL_THERE_WAIT = 5.0      # how long the seller has to say something before the hand-over goes on anyway
-HERE_HE_IS_TEXT = "Perfect. Here he is."
+HERE_HE_IS_TEXT = "Perfect. Here's {hbs}."
 
 
 @dataclass
@@ -2040,13 +2040,14 @@ class CallSession:
 
         hold = {"phase": "ring", "last": time.monotonic() - (HOLD_EVERY_SECS - HOLD_FIRST_SECS), "n": 0}
         name = str(self.lead.vars.get("seller_first_name") or "").strip()
+        hbs = str(self.lead.vars.get("hbs_name") or "").strip()
 
         async def say(text: str) -> bool:     # one line to the seller, only when nobody is talking
             if self.ended.is_set() or self.moved or (self.reply_task and not self.reply_task.done()) or self._voice_now(time.monotonic()):
                 return False
             hold["last"] = time.monotonic() + 30          # nothing else starts while this one is being said
             try:
-                line = text.format(name=name).replace(", .", ".").replace(" ,", ",")
+                line = text.format(name=name, hbs=hbs or "he").replace(", .", ".").replace(" ,", ",").replace("Here's he.", "Here he is.").replace("he is just picking up", "He's just picking up")
                 await asyncio.wait_for(self._speak_text(("[calm] " if self.expressive else "") + line), 8)
                 return True
             except Exception as e:  # noqa: BLE001 - a holding line must never stop the transfer
@@ -2071,6 +2072,7 @@ class CallSession:
                 from .playout import hold_music
                 bed = (self.playout.bed, self.playout.bed_pos)
                 self.playout.bed, self.playout.bed_pos = hold_music(), 0
+                self.playout.bed_off_under_voice = True
                 self._ev("transfer_hold_music")
             except Exception as e:  # noqa: BLE001 - no music is not a reason to stop a transfer
                 log.warning("hold music failed: %s", e)
@@ -2117,6 +2119,7 @@ class CallSession:
                 company.cancel()
             if bed and self.playout:              # the specialist was not reached: back to the normal line for the rest of the call
                 self.playout.bed, self.playout.bed_pos = bed
+                self.playout.bed_off_under_voice = False
         if ok:
             await self._shutdown("transfer")
             return

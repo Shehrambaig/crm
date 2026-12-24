@@ -308,6 +308,7 @@ class Playout:
         self._in_flight: set[str] = set()  # marks sent to Twilio, echo not back yet
         self.on_mark = None  # callback(label)
         self.bed = ambience()
+        self.bed_off_under_voice = False    # True while the bed is hold music: it gives way to the voice
         self.bed_pos = 0
         self.frames_sent = 0
         self.t0: float | None = None
@@ -508,7 +509,8 @@ class Playout:
                             self.gain += max(-GAIN_STEP, min(GAIN_STEP, d))
                         if self.gain * fade < 0.995:
                             v = g711.scale_ulaw(v, self.gain * fade)
-                        frame = g711.mix_ulaw(v, self.bed[self.bed_pos])
+                        # hold music stops while Jake is speaking (call 46: the two were mixed and hard to follow)
+                        frame = v if self.bed_off_under_voice else g711.mix_ulaw(v, self.bed[self.bed_pos])
                         is_voice = True
                         self.last_voice_frame_at = self.t0 + (self.frames_sent + 1) * 0.02
                         # shift mark offsets

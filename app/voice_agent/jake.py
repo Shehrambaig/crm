@@ -380,8 +380,10 @@ class JakeChecklist(Checklist):
                              "action again and do NOT use ending B. If the seller says something, answer with ONE short calm sentence "
                              "(for example \"He's just coming on now.\") and nothing else.")
             elif e == "A" and quick_test(self.lead):
+                who = str(self.lead.get("hbs_name") or "").strip()
+                who = f"{who}, our Home Buying Specialist," if who else "our Home Buying Specialist"
                 lines.append("DECISION: pass-off" + flag + ". SHORT TEST CALL: skip the 15 to 20 minutes question and the email. Say exactly "
-                             "\"Perfect. Stay right here with me, I'm getting him on the line for you now.\" and write the transfer action in the same reply. "
+                             f"\"Perfect. Stay right here with me, I'm getting {who} on the line for you now.\" and write the transfer action in the same reply. "
                              "Do NOT say the \"[HBS], I've got…\" line yourself: the system says it when he joins.")
             elif e == "A":
                 lines.append("DECISION: pass-off" + flag + ". Use ending A. After the seller says yes, get the email and say it back, "
