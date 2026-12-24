@@ -13,9 +13,11 @@ from __future__ import annotations
 import json
 import time
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import asyncpg
 
+from app import inbound_rules
 from app.config import get_settings
 
 _CACHE_TTL = 10.0  # seconds — webhooks read per-call; admin edits show up within this
@@ -44,6 +46,24 @@ def _defaults() -> dict[str, Any]:
         "inbound_ring_secs": s.twilio_inbound_ring_secs,
         "inbound_ring_numbers": s.twilio_inbound_ring or "",  # extra PSTN simul-ring
         "inbound_vm_greeting": "We're sorry we missed your call. Please leave a message after the tone.",
+        # An uploaded clip (crm.vm_recordings id, MP3/WAV) played INSTEAD of speaking
+        # the greeting text. 0 = speak the text.
+        "inbound_vm_greeting_clip_id": 0,
+        # Per-number overrides: {"+1727…": {"text": "...", "clip_id": 0}}. A number
+        # without an entry uses the global greeting above.
+        "inbound_vm_greetings_by_number": {},
+        # Ring only agents who have the CRM open and aren't on Break/Lunch. OFF =
+        # ring the whole roster, as before. (An agent's own Away switch in the
+        # Inbox is honoured either way.)
+        "inbound_ring_available_only": False,
+        # --- business hours (OFF until an admin enables them) ---
+        # Outside these hours a caller skips the ring and goes straight to voicemail
+        # with the after-hours greeting.
+        "business_hours_enabled": False,
+        "business_hours_tz": "America/New_York",
+        "business_hours": inbound_rules.default_hours(),
+        "after_hours_greeting": inbound_rules.DEFAULT_AFTER_HOURS_GREETING,
+        "after_hours_greeting_clip_id": 0,
         # PSTN forwards must press 1 before they're bridged — otherwise a cell
         # phone's voicemail answers first and swallows the caller.
         "inbound_screen_forwards": True,
@@ -77,7 +97,22 @@ def _coerce(key: str, value: Any) -> Any:
             v = max(1, min(8, v))
         if key == "inbound_ring_secs":
             v = max(5, min(60, v))
+        if key.endswith("_clip_id"):
+            v = max(0, v)
         return v
+    if key == "business_hours":
+        return inbound_rules.normalize_hours(value)
+    if key == "inbound_vm_greetings_by_number":
+        return inbound_rules.normalize_number_greetings(value)
+    if want is dict:
+        raise ValueError(f"{key} has no validator")
+    if key == "business_hours_tz":
+        try:
+            ZoneInfo(str(value))
+        except Exception:  # noqa: BLE001 — ZoneInfoNotFoundError, ValueError, …
+            raise ValueError(f"unknown timezone {value!r} (use an IANA name like America/New_York)")
+    if key == "after_hours_greeting" and not str(value).strip():
+        raise ValueError("after_hours_greeting cannot be empty")
     if key == "pd_surplus_policy" and value != "message":
         raise ValueError("pd_surplus_policy must be 'message' — abandoned calls must get the identification message")
     if key == "pd_amd_mode" and value not in ("async", "sync"):
@@ -98,13 +133,75 @@ def invalidate() -> None:
     _cache = None
 
 
+_TRUE = frozenset({"true", "1", "on", "yes"})
+_FALSE = frozenset({"false", "0", "off", "no"})
+
+
+def _unquote(value: Any) -> Any:
+    """Peel legacy JSON string quoting off a stored value: '"text"' -> 'text'
+    (bounded — a value double-encoded more than once is still unwrapped)."""
+    for _ in range(3):
+        if not (isinstance(value, str) and len(value) >= 2 and value[0] == value[-1] == '"'):
+            break
+        try:
+            value = json.loads(value)
+        except ValueError:
+            break
+    return value
+
+
+def _typed(default: Any, value: Any) -> Any:
+    """Normalise a stored value to its setting's type.
+
+    put() used to json.dumps() values into the jsonb column on a connection whose
+    jsonb codec ALSO encodes, so rows written before that was fixed hold JSON
+    *strings* ("true", "25", "\"text\"", "{...}"). They are decoded here to what
+    the admin actually saved: a toggle saved OFF ("false") reads as OFF — it used
+    to read as ON, because bool("false") is True. No data migration: the row
+    becomes a real boolean/number the next time an admin saves that setting.
+    A value that can't be understood falls back to the setting's default."""
+    want = type(default)
+    value = _unquote(value)
+    if want is bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            t = value.strip().lower()
+            return True if t in _TRUE else False if t in _FALSE else default
+        if isinstance(value, (int, float)):
+            return bool(value)
+        return default
+    if want is int:
+        if isinstance(value, str):
+            value = value.strip()
+            if value.lower() in ("true", "false"):
+                return default
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            try:
+                return int(float(value))  # "25.0"
+            except (TypeError, ValueError, OverflowError):
+                return default
+    if want in (dict, list):
+        for _ in range(2):  # JSON in a string (possibly quoted twice)
+            if not isinstance(value, str):
+                break
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return default
+        return value if isinstance(value, want) else default
+    return value if isinstance(value, str) else str(value)
+
+
 async def all_settings(conn: asyncpg.Connection) -> dict[str, Any]:
     """Every key with its effective value (DB override or default) — the admin GET."""
     out = _defaults()
     rows = await conn.fetch("SELECT key, value FROM crm.phone_settings")
     for r in rows:
         if r["key"] in out:
-            out[r["key"]] = r["value"]
+            out[r["key"]] = _typed(out[r["key"]], r["value"])
     return out
 
 
@@ -121,8 +218,9 @@ async def get_cached(conn: asyncpg.Connection) -> dict[str, Any]:
 
 async def put(conn: asyncpg.Connection, updates: dict[str, Any], updated_by: str | None) -> dict[str, Any]:
     """Validate + upsert a batch of settings. Returns the new effective map."""
-    for key, value in updates.items():
-        coerced = _coerce(key, value)  # raises KeyError/ValueError on bad input
+    # validate the whole batch first so a bad key can't leave it half-applied
+    coerced_all = {key: _coerce(key, value) for key, value in updates.items()}  # KeyError/ValueError
+    for key, coerced in coerced_all.items():
         await conn.execute(
             """
             INSERT INTO crm.phone_settings(key, value, updated_by)
@@ -130,7 +228,9 @@ async def put(conn: asyncpg.Connection, updates: dict[str, Any], updated_by: str
             ON CONFLICT (key) DO UPDATE
                 SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()
             """,
-            key, json.dumps(coerced), updated_by,
+            # the pool's jsonb codec does the encoding — json.dumps here would store
+            # a JSON *string* ("false" instead of false)
+            key, coerced, updated_by,
         )
     invalidate()
     return await all_settings(conn)

@@ -20,6 +20,7 @@ import os
 import random
 import time
 import wave
+from collections import deque
 from pathlib import Path
 
 from . import g711
@@ -35,6 +36,14 @@ STALL_SECS = 0.12   # the 20 ms audio clock waking this late is audible
 PRIME_MS = float(os.environ.get("VOICE_AGENT_PRIME_MS", "300"))
 PRIME_MAX_SECS = float(os.environ.get("VOICE_AGENT_PRIME_MAX_SECS", "0.5"))
 LEAD_FRAMES = 4  # ~80 ms queued at Twilio: small enough for instant barge-in, big enough for jitter
+# Giving way to the seller. A person who is interrupted does not go silent mid-word: he gets quieter while
+# he finds out whether it is a real interruption, trails off, and picks the phrase up again if it was not.
+# (Call 40: the instant mute and the sentence started again from the top were the first things noticed.)
+SOFT_STOP = os.environ.get("VOICE_AGENT_SOFT_STOP", "1") != "0"
+DUCK_GAIN = float(os.environ.get("VOICE_AGENT_DUCK_GAIN", "0.5"))   # voice level while the seller may only be saying "mm-hmm"
+GAIN_STEP = 0.1          # per 20 ms frame: getting quieter or coming back takes about 100 ms
+FADE_FRAMES = 10         # a stop trails off over 200 ms, or ends at the next gap between words if that comes first
+REWIND_FRAMES = 30       # on carrying on, go back to the last gap between words, at most 0.6 s
 AMBIENCE_DBFS = float(os.environ.get("VOICE_AGENT_AMBIENCE_DBFS", "-46"))  # the faint floor of a normal call
 
 
@@ -266,6 +275,12 @@ class Playout:
         self._in_stream = False     # a streamed reply is being fed and has not been marked complete
         self.on_gap = None          # callback(ms): a streamed reply ran dry mid-line, then resumed
         self.paused = False         # held mid-line while we find out whether the seller is really interrupting
+        self.gain = 1.0             # voice level now; moves towards _gain_to a step per frame
+        self._gain_to = 1.0
+        self._stopping = 0          # frames left of a trail-off; 0 = not stopping
+        self._rewind = bytearray()  # what was said since the last gap between words: said again on carrying on
+        self._recent: deque = deque(maxlen=REWIND_FRAMES)   # (frame, level) of the voice just played
+        self._vpeak = -90.0         # loudest voice frame of this reply: a "gap" is judged against it
         self._task: asyncio.Task | None = None
         self.record = record
         self.rec_out = bytearray()  # mu-law, Sam side incl. ambience, aligned to the clock
@@ -291,12 +306,16 @@ class Playout:
                     self._prime_deadline = now + PRIME_MAX_SECS
             elif self._primed and 0.03 < dry < 5.0 and self.on_gap:
                 self.on_gap(round(dry * 1000))   # the line ran dry mid-reply for this long
+        if stream and not self._in_stream:
+            self._gain_to = 1.0     # a new reply never starts quiet
         if stream:
             self._in_stream = True
         else:
             self._primed = True     # ready-made clips are whole already: play at once
         if not self.voice and not self.speaking:
             self.voice_started_at = now
+            self._vpeak = -90.0
+            self._recent.clear()
         self.voice += ulaw
         if mark:
             self.marks.append((len(self.voice), mark))
@@ -318,6 +337,10 @@ class Playout:
         """Barge-in: drop everything not yet played. Returns labels that were cut."""
         cut = [label for _, label in self.marks]
         self.paused = False
+        self._stopping = 0
+        self._rewind = bytearray()
+        self._recent.clear()
+        self.gain = self._gain_to = 1.0
         self._primed = True
         self._in_stream = False
         self.voice.clear()
@@ -332,12 +355,57 @@ class Playout:
             await self.send_json({"event": "clear", "streamSid": self.stream_sid})
         return cut
 
+    def _gap(self) -> float:
+        """Below this level a voice frame is the gap between two words."""
+        return max(-50.0, self._vpeak - 28.0) if self._vpeak > -35.0 else -50.0
+
     def pause(self) -> None:
-        """Stop feeding voice (the ~80 ms already at Twilio plays out). Nothing is dropped."""
-        self.paused = True
+        """Give way: trail off over 200 ms (or stop at the next gap between words) and hold the rest of
+        the line. Nothing is dropped: what was said since the last gap is kept to be said again."""
+        if self.paused or self._stopping:
+            return
+        mid_word = bool(self._recent) and self._recent[-1][1] >= self._gap()
+        if not (SOFT_STOP and self.voice and self._primed and mid_word):
+            self.paused = True          # nothing playing, or already between two words: a clean stop
+            return
+        back = []
+        for fr, lv in reversed(self._recent):
+            if lv < self._gap():
+                break
+            back.append(fr)
+        # no gap in the last 0.6 s: carry on from where the trail-off began instead
+        self._rewind = bytearray(b"".join(reversed(back))) if len(back) < len(self._recent) else bytearray()
+        self._stopping = FADE_FRAMES
 
     def resume(self) -> None:
+        """Carry on with the held line, from the last gap between words, coming back in over ~100 ms."""
+        n = len(self._rewind)
+        if n:
+            self.voice[0:0] = self._rewind
+            self.marks = [(off + n, label) for off, label in self.marks]
+            self._rewind = bytearray()
+            self.gain = min(self.gain, 0.4)
+        self._stopping = 0
+        self._recent.clear()
+        self._gain_to = 1.0
         self.paused = False
+
+    def duck(self, gain: float = DUCK_GAIN) -> None:
+        """Keep talking, quieter: the seller made a sound and it may only be "mm-hmm"."""
+        self._gain_to = gain if SOFT_STOP else 1.0
+
+    def unduck(self) -> None:
+        self._gain_to = 1.0
+
+    async def fade_out(self) -> None:
+        """Before a line is dropped: let it trail off instead of cutting mid-word."""
+        if not (SOFT_STOP and self.voice and not self.paused and self._primed):
+            return
+        self.pause()
+        t = time.monotonic()
+        while not self.paused and time.monotonic() - t < 0.35:
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(LEAD_FRAMES * 0.02)     # the tail already handed to Twilio plays out
 
     def handle_mark(self, label: str) -> None:
         self._in_flight.discard(label)
@@ -380,6 +448,23 @@ class Playout:
                         del self.voice[:fb]
                         if len(v) < fb:
                             v += bytes([g711.MULAW_SILENCE]) * (fb - len(v))
+                        lv = g711.rms_dbfs(v)
+                        self._vpeak = max(self._vpeak, lv)
+                        fade = 1.0
+                        if self._stopping:              # trailing off: quieter each frame, done at a gap
+                            self._rewind += v
+                            self._stopping -= 1
+                            fade = self._stopping / FADE_FRAMES
+                            if self._stopping == 0 or lv < self._gap():
+                                self._stopping = 0
+                                self.paused = True
+                        else:
+                            self._recent.append((v, lv))
+                        if self.gain != self._gain_to:
+                            d = self._gain_to - self.gain
+                            self.gain += max(-GAIN_STEP, min(GAIN_STEP, d))
+                        if self.gain * fade < 0.995:
+                            v = g711.scale_ulaw(v, self.gain * fade)
                         frame = g711.mix_ulaw(v, self.bed[self.bed_pos])
                         is_voice = True
                         self.last_voice_frame_at = self.t0 + (self.frames_sent + 1) * 0.02

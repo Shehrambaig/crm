@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS crm.inbound_sms (
     received_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS crm_inbound_sms_from_idx ON crm.inbound_sms(from_phone);
+CREATE INDEX IF NOT EXISTS crm_inbound_sms_received_idx ON crm.inbound_sms(received_at);
 
 -- Idempotency for the auto-text cadence: one fallback SMS per lead after N
 -- "No Answer" dispositions. Presence of a row => already auto-texted.
@@ -220,6 +221,19 @@ ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS pd_outcome text;
 CREATE INDEX IF NOT EXISTS crm_call_logs_pd_outcome_idx ON crm.call_logs(created_at) WHERE pd_outcome IS NOT NULL;
 -- Per-number daily attempt caps (FL/OK/MD) count lead legs to a number in 24h.
 CREATE INDEX IF NOT EXISTS crm_call_logs_to_created_idx ON crm.call_logs(to_phone, created_at);
+-- Stable agent key. `agent` (display name) is only set on the ONE row per call the
+-- dashboards count — the customer-facing leg (manual + PD: the lead leg, inbound:
+-- the caller leg); agent_email (lowercased) is on every leg the CRM can attribute.
+ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS agent_email text;
+CREATE INDEX IF NOT EXISTS crm_call_logs_agent_email_idx ON crm.call_logs(agent_email, created_at);
+-- Call History (app/call_history.py) bounds + sorts every table by its time column.
+CREATE INDEX IF NOT EXISTS crm_call_logs_created_idx ON crm.call_logs(created_at);
+-- Blind (cold) transfer audit trail (app/handoff.py blind_transfer): who handed the
+-- call to whom, and how it ended (ringing / answered / returned / voicemail / failed).
+ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS transferred_by text;
+ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS transferred_to text;
+ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS transferred_at timestamptz;
+ALTER TABLE crm.call_logs ADD COLUMN IF NOT EXISTS transfer_outcome text;
 
 -- Power-dialer session snapshots (app/twilio_dialer.py persist/restore): a CRM
 -- restart restores live sessions instead of hanging up on whoever answers next.
@@ -244,6 +258,7 @@ CREATE TABLE IF NOT EXISTS crm.inbound_voicemails (
     created_at    timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS crm_inbound_vm_from_idx ON crm.inbound_voicemails(from_phone);
+CREATE INDEX IF NOT EXISTS crm_inbound_vm_created_idx ON crm.inbound_voicemails(created_at);
 
 -- Inbox read-state (agent surfaces): who handled a voicemail / read a thread.
 ALTER TABLE crm.inbound_voicemails ADD COLUMN IF NOT EXISTS read_at timestamptz;
@@ -274,6 +289,7 @@ CREATE TABLE IF NOT EXISTS crm.outbound_sms (
     updated_at    timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS crm_outbound_sms_to_idx ON crm.outbound_sms(to_phone);
+CREATE INDEX IF NOT EXISTS crm_outbound_sms_created_idx ON crm.outbound_sms(created_at);
 
 -- Phone-system settings the /admin UI edits (typed keys defined in app/phone_settings.py;
 -- unset keys fall back to .env then code defaults, so this table can start empty).
@@ -390,6 +406,36 @@ CREATE TABLE IF NOT EXISTS crm.notifications (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS crm_notifications_user_idx ON crm.notifications(user_name, created_at DESC);
+
+-- Inbound calls nobody answered (app/inbound_rules.py). One row per call: who
+-- called, which CRM number, why it was missed, who was rung (emails) and the
+-- number's assigned agent — those people get the live alert and see the row in
+-- the Inbox's Missed tab. A voicemail, if left, joins on call_sid.
+CREATE TABLE IF NOT EXISTS crm.missed_calls (
+    id               bigserial PRIMARY KEY,
+    call_sid         text UNIQUE,
+    from_phone       text,
+    to_phone         text,
+    reason           text NOT NULL DEFAULT 'no_answer',  -- no_answer | abandoned | after_hours | nobody_available | no_targets | fallback
+    rang             text[] NOT NULL DEFAULT '{}',
+    assigned_to      text,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    handled_at       timestamptz,
+    handled_by       text,
+    handled_by_email text
+);
+CREATE INDEX IF NOT EXISTS crm_missed_calls_created_idx ON crm.missed_calls(created_at DESC);
+-- Per-agent "Away" switch (Inbox header): an Away agent's softphone is not rung.
+-- Its own table, not a column on agent_phone_prefs: a prefs row would add a
+-- non-roster user to the inbound ring roster as a side effect.
+CREATE TABLE IF NOT EXISTS crm.agent_availability (
+    email text PRIMARY KEY,                 -- lowercased
+    away  boolean NOT NULL DEFAULT false,
+    since timestamptz NOT NULL DEFAULT now()
+);
+-- Inbound MMS attachments: [{"url", "content_type"}] exactly as Twilio posted them
+-- (served to the browser only through the authenticated /api/inbox/media proxy).
+ALTER TABLE crm.inbound_sms ADD COLUMN IF NOT EXISTS media jsonb;
 
 -- One team chat channel (the dashboard's chat rail). @mentions are resolved at
 -- post time against the roster and denormalized here for highlight rendering.

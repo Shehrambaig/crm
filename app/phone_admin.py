@@ -26,7 +26,7 @@ from urllib.parse import parse_qsl
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from app import auth, compliance, live_calls, phone_settings, telephony, twilio_dialer, twilio_telephony as tw
+from app import auth, compliance, inbound_rules, live_calls, phone_settings, presence, telephony, twilio_dialer, twilio_telephony as tw
 from app.config import get_settings
 from app.db import pool
 
@@ -80,10 +80,51 @@ class SettingsIn(BaseModel):
 async def put_phone_settings(body: SettingsIn, user: dict = Depends(require_admin)) -> dict:
     try:
         async with pool().acquire() as conn:
+            for clip in _greeting_clip_ids(body.updates):
+                # Twilio <Play> can't decode browser-recorded webm — refuse it here
+                # rather than have callers hear the spoken fallback unexpectedly
+                if not await inbound_rules.clip_playable(conn, clip):
+                    raise ValueError(
+                        f"greeting clip {clip} is missing or not MP3/WAV — upload an MP3 or WAV "
+                        "in Set Strategy (browser-recorded clips can't be played to callers)")
             eff = await phone_settings.put(conn, body.updates, user.get("email"))
     except (KeyError, ValueError) as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "settings": eff}
+
+
+def _greeting_clip_ids(updates: dict) -> set[int]:
+    """Every non-zero greeting clip id named in a settings update."""
+    ids: set[int] = set()
+
+    def add(v) -> None:
+        try:
+            if int(v or 0) > 0:
+                ids.add(int(v))
+        except (TypeError, ValueError):
+            pass  # phone_settings._coerce reports the bad value
+
+    for key in ("inbound_vm_greeting_clip_id", "after_hours_greeting_clip_id"):
+        add((updates or {}).get(key))
+    per = (updates or {}).get("inbound_vm_greetings_by_number")
+    if isinstance(per, dict):
+        for g in per.values():
+            if isinstance(g, dict):
+                add(g.get("clip_id"))
+    return ids
+
+
+@admin_router.get("/api/admin/greeting-clips")
+async def greeting_clips(user: dict = Depends(require_admin)) -> dict:
+    """Uploaded audio clips (the voicemail-drop library) usable as a greeting, with
+    whether Twilio can play each one to a caller."""
+    async with pool().acquire() as conn:
+        rows = await conn.fetch("SELECT id, name, mime FROM crm.vm_recordings ORDER BY name")
+    return {"clips": [
+        {"id": r["id"], "name": r["name"], "mime": r["mime"],
+         "playable": (r["mime"] or "").split(";")[0].strip().lower() in inbound_rules.PLAYABLE_MIMES}
+        for r in rows
+    ]}
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +199,9 @@ async def patch_number(sid: str, body: NumberPatch, user: dict = Depends(require
     if body.wire_to_crm:
         updates["VoiceUrl"] = tw.public_url("/api/twilio/hooks/inbound")
         updates["VoiceMethod"] = "POST"
+        # call-ended callback: the only signal for a caller who hangs up mid-ring
+        updates["StatusCallback"] = tw.public_url("/api/twilio/hooks/status")
+        updates["StatusCallbackMethod"] = "POST"
         updates["SmsUrl"] = tw.public_url("/api/twilio/hooks/sms")
         updates["SmsMethod"] = "POST"
     if updates:
@@ -244,6 +288,8 @@ async def buy_number(body: BuyIn, user: dict = Depends(require_admin)) -> dict:
     try:
         payload["VoiceUrl"] = tw.public_url("/api/twilio/hooks/inbound")
         payload["VoiceMethod"] = "POST"
+        payload["StatusCallback"] = tw.public_url("/api/twilio/hooks/status")
+        payload["StatusCallbackMethod"] = "POST"
         payload["SmsUrl"] = tw.public_url("/api/twilio/hooks/sms")
         payload["SmsMethod"] = "POST"
     except tw.TwilioNotConfigured:
@@ -561,7 +607,9 @@ async def inbox_threads(
         rows = await conn.fetch(
             f"""
             WITH msgs AS (
-                SELECT {_P10 % 'from_phone'} AS p10, from_phone AS raw, body,
+                SELECT {_P10 % 'from_phone'} AS p10, from_phone AS raw,
+                       CASE WHEN COALESCE(body, '') = '' AND raw->>'NumMedia' ~ '^[1-9]'
+                            THEN '[attachment]' ELSE body END AS body,
                        received_at AS at, 'in' AS dir, read_at
                   FROM crm.inbound_sms
                  WHERE from_phone IS NOT NULL AND from_phone <> '' {in_f}
@@ -629,10 +677,11 @@ async def inbox_thread(
             f"""
             SELECT * FROM (
                 SELECT id, 'in' AS dir, from_phone AS other, body, received_at AS at,
-                       NULL AS status, NULL AS agent, read_at
+                       NULL AS status, NULL AS agent, read_at, media, raw
                   FROM crm.inbound_sms WHERE {_P10 % 'from_phone'} = $1 {in_f}
                 UNION ALL
-                SELECT id, 'out', to_phone, body, created_at, status, agent, created_at
+                SELECT id, 'out', to_phone, body, created_at, status, agent, created_at,
+                       NULL::jsonb, NULL::jsonb
                   FROM crm.outbound_sms WHERE {_P10 % 'to_phone'} = $1 {out_f}
             ) t ORDER BY at ASC LIMIT $2
             """,
@@ -642,8 +691,88 @@ async def inbox_thread(
     return {
         "phone10": p10,
         "suppressed": supp,
-        "messages": [dict(r) for r in rows],
+        "messages": [_thread_message(dict(r)) for r in rows],
     }
+
+
+def _sms_media(row: dict) -> list[dict]:
+    """An inbound text's attachments: the stored `media` list, else re-derived from
+    the raw Twilio payload (rows received before the column existed)."""
+    import json
+
+    media = row.get("media")
+    if isinstance(media, str):  # tolerate a double-encoded jsonb value
+        try:
+            media = json.loads(media)
+        except ValueError:
+            media = None
+    if not isinstance(media, list):
+        raw = row.get("raw")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                raw = None
+        media = inbound_rules.parse_media(raw) if isinstance(raw, dict) else []
+    return [m for m in media if isinstance(m, dict) and m.get("url")]
+
+
+def _thread_message(m: dict) -> dict:
+    """Swap the raw payload for browser-safe attachment refs: the Twilio media URL
+    (which needs account credentials) never leaves the server — the browser gets a
+    cookie-gated CRM proxy path instead."""
+    media = _sms_media(m) if m.get("dir") == "in" else []
+    m.pop("raw", None)
+    m["media"] = [
+        {"idx": i, "content_type": x.get("content_type") or "", "url": f"/api/inbox/media/{m['id']}/{i}"}
+        for i, x in enumerate(media)
+    ]
+    return m
+
+
+# Types the browser may render inline; anything else downloads as an attachment
+# (an SVG or HTML "picture" opened inline would run script on the CRM's origin).
+_INLINE_MEDIA = {"image/jpeg", "image/png", "image/gif", "image/webp",
+                 "audio/mpeg", "audio/mp4", "audio/ogg", "audio/amr", "video/mp4", "video/3gpp"}
+_MEDIA_MAX_BYTES = 20 * 1024 * 1024
+
+
+@agent_router.get("/api/inbox/media/{sms_id}/{idx}")
+async def inbox_media(sms_id: int, idx: int, crm_session: str | None = Cookie(default=None)):
+    """One attachment of an inbound MMS, fetched from Twilio with the account's
+    credentials and relayed to a signed-in agent who may see that conversation."""
+    import httpx
+    from fastapi.responses import Response as RawResponse
+
+    user = auth.verify_jwt(crm_session)
+    if not user:
+        raise HTTPException(401, "not authenticated")
+    async with pool().acquire() as conn:
+        row = await conn.fetchrow("SELECT id, to_phone, media, raw FROM crm.inbound_sms WHERE id=$1", sms_id)
+        nums = await _visible_numbers(conn, user)
+    if not row or (nums is not None and compliance.last10(row["to_phone"] or "") not in _last10s(nums)):
+        raise HTTPException(404, "no such attachment")
+    media = _sms_media(dict(row))
+    if idx < 0 or idx >= len(media) or not inbound_rules.is_twilio_media_url(media[idx]["url"]):
+        raise HTTPException(404, "no such attachment")
+    _require_rest()
+    async with httpx.AsyncClient(timeout=30.0, auth=tw._auth()) as client:
+        r = await client.get(media[idx]["url"], follow_redirects=True)
+    if r.status_code >= 400:
+        raise HTTPException(502, f"media fetch failed ({r.status_code})")
+    if len(r.content) > _MEDIA_MAX_BYTES:
+        raise HTTPException(413, "attachment too large")
+    ctype = (media[idx].get("content_type") or r.headers.get("content-type") or "").split(";")[0].strip().lower()
+    inline = ctype in _INLINE_MEDIA
+    return RawResponse(
+        content=r.content,
+        media_type=ctype if inline else "application/octet-stream",
+        headers={
+            "Content-Disposition": "inline" if inline else f'attachment; filename="attachment-{sms_id}-{idx}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
 
 
 class ReplyIn(BaseModel):
@@ -681,7 +810,15 @@ async def inbox_reply(
             p10, *vis_args,
         )
         if scoped and not thread_from:
-            # never texted one of their numbers — this thread isn't theirs to answer
+            # "Text back" on a missed call: they CALLED one of this agent's numbers
+            thread_from = await conn.fetchval(
+                f"SELECT to_phone FROM crm.missed_calls "
+                f"WHERE {_P10 % 'from_phone'} = $1 AND {_P10 % 'to_phone'} = ANY($2::text[]) "
+                f"ORDER BY created_at DESC LIMIT 1",
+                p10, *vis_args,
+            )
+        if scoped and not thread_from:
+            # never contacted one of their numbers — this thread isn't theirs to answer
             raise HTTPException(403, "this conversation is not on your numbers")
     verdict = compliance.evaluate([phone], None, supp)
     if not verdict["callable"]:
@@ -803,8 +940,10 @@ async def inbox_unread(crm_session: str | None = Cookie(default=None)) -> dict:
     async with pool().acquire() as conn:
         nums = await _visible_numbers(conn, auth.verify_jwt(crm_session))
         scoped = nums is not None
+        missed, missed_no_vm = await _missed_unhandled(conn, auth.verify_jwt(crm_session), nums)
         if scoped and not nums:
-            return {"sms_threads": 0, "voicemails": 0}
+            return {"sms_threads": 0, "voicemails": 0,
+                    "missed_calls": missed, "missed_without_voicemail": missed_no_vm}
         vis_f = f"AND {_P10 % 'to_phone'} = ANY($1::text[])" if scoped else ""
         vis_args = [_last10s(nums)] if scoped else []
         sms = await conn.fetchval(
@@ -816,7 +955,211 @@ async def inbox_unread(crm_session: str | None = Cookie(default=None)) -> dict:
             f"SELECT count(*) FROM crm.inbound_voicemails WHERE read_at IS NULL {vis_f}",
             *vis_args,
         )
-    return {"sms_threads": sms or 0, "voicemails": vms or 0}
+    return {"sms_threads": sms or 0, "voicemails": vms or 0,
+            "missed_calls": missed, "missed_without_voicemail": missed_no_vm}
+
+
+# ---------------------------------------------------------------------------
+# Missed calls (crm.missed_calls — written by app/inbound_rules.py)
+# ---------------------------------------------------------------------------
+
+def _missed_where(user: dict | None, nums: list[str] | None, start: int = 1) -> tuple[str, list]:
+    """SQL condition (on alias m) + its args, numbered from $start: which missed
+    calls this user may see. Admins: all. Everyone else: calls they were rung for,
+    calls to a number assigned to them, and calls to their mailbox numbers."""
+    if nums is None:
+        return "TRUE", []
+    email = str((user or {}).get("email") or "").strip().lower()
+    if not email:
+        return "FALSE", []
+    return (
+        f"(lower(m.assigned_to) = ${start} OR ${start} = ANY(m.rang) "
+        f"OR {_P10 % 'm.to_phone'} = ANY(${start + 1}::text[]))",
+        [email, _last10s(nums)],
+    )
+
+
+async def _missed_unhandled(conn, user: dict | None, nums: list[str] | None) -> tuple[int, int]:
+    """(unhandled missed calls, of which without a voicemail). 0s on any error —
+    the badge must never break the rest of the unread counts."""
+    try:
+        where, args = _missed_where(user, nums)
+        row = await conn.fetchrow(
+            f"""
+            SELECT count(*) AS n,
+                   count(*) FILTER (WHERE NOT EXISTS (
+                       SELECT 1 FROM crm.inbound_voicemails v WHERE v.call_sid = m.call_sid)) AS no_vm
+              FROM crm.missed_calls m
+             WHERE m.handled_at IS NULL AND {where}
+            """,
+            *args,
+        )
+        return int(row["n"] or 0), int(row["no_vm"] or 0)
+    except Exception:  # noqa: BLE001
+        return 0, 0
+
+
+@agent_router.get("/api/inbox/missed")
+async def inbox_missed(
+    limit: int = Query(100, le=300), include_handled: bool = True,
+    crm_session: str | None = Cookie(default=None),
+) -> dict:
+    """Inbound calls nobody answered, newest first: who called, which CRM number,
+    the matching lead, the voicemail (if one was left) and the handled state."""
+    user = auth.verify_jwt(crm_session)
+    async with pool().acquire() as conn:
+        nums = await _visible_numbers(conn, user)
+        where, args = _missed_where(user, nums, start=2)
+        open_only = "" if include_handled else "AND m.handled_at IS NULL"
+        rows = await conn.fetch(
+            f"""
+            SELECT m.id, m.call_sid, m.from_phone, m.to_phone, m.reason, m.rang, m.assigned_to,
+                   m.created_at, m.handled_at, m.handled_by,
+                   v.id AS vm_id, v.duration_secs AS vm_secs, v.transcription AS vm_text,
+                   v.read_at AS vm_read_at
+              FROM crm.missed_calls m
+              LEFT JOIN LATERAL (
+                    SELECT id, duration_secs, transcription, read_at
+                      FROM crm.inbound_voicemails
+                     WHERE call_sid = m.call_sid ORDER BY id DESC LIMIT 1) v ON true
+             WHERE {where} {open_only}
+             ORDER BY m.created_at DESC LIMIT $1
+            """,
+            limit, *args,
+        )
+        # cached 60 s and never raises — a failed lead lookup must not 500 the tab
+        leads = await inbound_rules.leads_cached(conn, [compliance.last10(r["from_phone"] or "") for r in rows])
+        unhandled, _ = await _missed_unhandled(conn, user, nums)
+    return {"unhandled": unhandled, "missed": [
+        {
+            "id": r["id"], "call_sid": r["call_sid"], "from_phone": r["from_phone"],
+            "to_phone": r["to_phone"], "reason": r["reason"], "rang": list(r["rang"] or []),
+            "assigned_to": r["assigned_to"], "created_at": r["created_at"],
+            "handled_at": r["handled_at"], "handled_by": r["handled_by"],
+            "lead": leads.get(compliance.last10(r["from_phone"] or "")),
+            "voicemail": {
+                "id": r["vm_id"], "duration_secs": r["vm_secs"],
+                "transcription": r["vm_text"], "read_at": r["vm_read_at"],
+            } if r["vm_id"] else None,
+        }
+        for r in rows
+    ]}
+
+
+class HandledIn(BaseModel):
+    handled: bool = True
+
+
+@agent_router.post("/api/inbox/missed/{mid}/handled")
+async def missed_set_handled(
+    mid: int, body: HandledIn, crm_session: str | None = Cookie(default=None)
+) -> dict:
+    """Mark a missed call handled (called/texted back, or nothing to do) — records
+    who and when — or reopen it. Handling it also marks its voicemail heard."""
+    user = auth.verify_jwt(crm_session) or {}
+    name = user.get("name") or user.get("email")
+    async with pool().acquire() as conn:
+        nums = await _visible_numbers(conn, user)
+        where, args = _missed_where(user, nums, start=5)
+        row = await conn.fetchrow(
+            f"""
+            UPDATE crm.missed_calls m
+               SET handled_at       = CASE WHEN $2 THEN now() END,
+                   handled_by       = CASE WHEN $2 THEN $3::text END,
+                   handled_by_email = CASE WHEN $2 THEN $4::text END
+             WHERE m.id = $1 AND {where}
+            RETURNING m.call_sid, m.handled_at, m.handled_by
+            """,
+            mid, body.handled, name, str(user.get("email") or "").lower() or None, *args,
+        )
+        if not row:
+            raise HTTPException(404, "no such missed call")
+        if body.handled and row["call_sid"]:
+            await conn.execute(
+                "UPDATE crm.inbound_voicemails SET read_at = now(), read_by = $2 "
+                "WHERE call_sid = $1 AND read_at IS NULL",
+                row["call_sid"], name,
+            )
+    return {"ok": True, "handled_at": row["handled_at"], "handled_by": row["handled_by"]}
+
+
+@agent_router.get("/api/inbox/missed/{mid}/audio")
+async def missed_audio(mid: int, crm_session: str | None = Cookie(default=None)):
+    """The voicemail left on a missed call, proxied like /api/inbox/voicemails/…/audio
+    but authorised by the missed call's scope (an agent who was rung may hear it)."""
+    import httpx
+    from fastapi.responses import Response as RawResponse
+
+    user = auth.verify_jwt(crm_session)
+    async with pool().acquire() as conn:
+        nums = await _visible_numbers(conn, user)
+        where, args = _missed_where(user, nums, start=2)
+        url = await conn.fetchval(
+            f"""
+            SELECT v.recording_url FROM crm.missed_calls m
+              JOIN crm.inbound_voicemails v ON v.call_sid = m.call_sid
+             WHERE m.id = $1 AND {where} ORDER BY v.id DESC LIMIT 1
+            """,
+            mid, *args,
+        )
+    if not url:
+        raise HTTPException(404, "no recording")
+    _require_rest()
+    async with httpx.AsyncClient(timeout=30.0, auth=tw._auth()) as client:
+        r = await client.get(url + ".mp3", follow_redirects=True)
+    if r.status_code >= 400:
+        raise HTTPException(502, f"recording fetch failed ({r.status_code})")
+    return RawResponse(content=r.content, media_type="audio/mpeg")
+
+
+# ---------------------------------------------------------------------------
+# Availability: the agent's own "Away" switch for inbound calls
+# ---------------------------------------------------------------------------
+
+class AwayIn(BaseModel):
+    away: bool
+
+
+async def _availability(conn, user: dict) -> dict:
+    email = str(user.get("email") or "").strip().lower()
+    row = await conn.fetchrow("SELECT away, since FROM crm.agent_availability WHERE email = $1", email)
+    cfg = await phone_settings.get_cached(conn)
+    return {
+        "email": email,
+        "away": bool(row and row["away"]),
+        "since": row["since"] if row and row["away"] else None,
+        # what the inbound router sees for this agent right now
+        "online": bool((presence.snapshot().get(email) or {}).get("online")),
+        "ring_available_only": cfg.get("inbound_ring_available_only") is True,
+    }
+
+
+@agent_router.get("/api/inbox/availability")
+async def get_availability(crm_session: str | None = Cookie(default=None)) -> dict:
+    user = auth.verify_jwt(crm_session)
+    if not user or not user.get("email"):
+        raise HTTPException(401, "not authenticated")
+    async with pool().acquire() as conn:
+        return await _availability(conn, user)
+
+
+@agent_router.put("/api/inbox/availability")
+async def put_availability(body: AwayIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    """Away = inbound calls stop ringing this agent's softphone until they switch
+    back. Stored in the DB (survives restarts and tab reloads); the inbound webhook
+    reads it on every call."""
+    user = auth.verify_jwt(crm_session)
+    if not user or not user.get("email"):
+        raise HTTPException(401, "not authenticated")
+    async with pool().acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO crm.agent_availability(email, away, since) VALUES ($1, $2, now())
+            ON CONFLICT (email) DO UPDATE SET away = EXCLUDED.away, since = now()
+            """,
+            str(user["email"]).strip().lower(), body.away,
+        )
+        return {"ok": True, **(await _availability(conn, user))}
 
 
 # ---------------------------------------------------------------------------

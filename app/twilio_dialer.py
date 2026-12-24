@@ -42,6 +42,7 @@ import uuid
 import zlib
 from dataclasses import asdict, dataclass, field
 from typing import Awaitable, Callable
+from xml.sax.saxutils import quoteattr
 
 from app import twilio_telephony as tw_real
 
@@ -90,6 +91,7 @@ class Leg:
     answered_by: str | None = None
     caller: str = ""                 # the caller ID this leg went out on
     amd_pending: bool = False        # async AMD verdict not in yet
+    rec_api: bool = False            # a REST-started leg recording is running (notice was played first)
     started_at: float = field(default_factory=time.time)
     ended_at: float | None = None
 
@@ -107,6 +109,8 @@ class PDSession:
     surplus_clip_id: int | None = None  # custom operator-busy identification clip (never the VM clip)
     surplus_policy: str = "message"     # kept for API compat — abandonment ALWAYS gets the message
     async_amd: bool = True              # AsyncAmd: bridge humans instantly, AMD verdict later
+    record_calls: bool = False          # phone setting at session start: record bridged calls
+    recording_notice: bool = True       # ...and announce the consent notice into the bridge
     dial_after: float = 0.0             # don't originate before this (text-first grace period)
     state: str = "waiting_agent"        # waiting_agent | running | passing_off | stopping | done
     effective_lines: int = 0
@@ -185,6 +189,8 @@ def start_session(
     async_amd: bool = True,
     prior_bridged: int = 0,
     prior_abandoned: int = 0,
+    record_calls: bool = False,
+    recording_notice: bool = True,
 ) -> PDSession:
     _prune()
     s = PDSession(
@@ -199,6 +205,8 @@ def start_session(
         surplus_clip_id=surplus_clip_id,
         surplus_policy="message",
         async_amd=async_amd,
+        record_calls=bool(record_calls),
+        recording_notice=bool(recording_notice),
         prior_bridged=max(0, prior_bridged),
         prior_abandoned=max(0, prior_abandoned),
         dial_after=time.time() + max(0, dial_delay_secs),
@@ -268,6 +276,51 @@ def abandon_twiml(callback: str | None, clip_url: str | None = None) -> str:
     return tw.twiml(
         tw.verb_gather(tw.public_url("/api/twilio/hooks/pd/optout"), intro + optout),
         tw.verb_hangup(),
+    )
+
+
+async def stop_leg_recording(s: "PDSession", call_sid: str) -> bool:
+    """Stop a REST-started recording on a lead leg (machine detected / lifted out).
+    Best-effort; True when a recording was running and the stop went through."""
+    leg = s.legs.get(call_sid)
+    if not leg or not leg.rec_api:
+        return False
+    leg.rec_api = False
+    try:
+        await tw.stop_call_recording(call_sid)
+        return True
+    except tw_real.TwilioError as e:  # already over
+        s.log(f"could not stop the recording on {leg.lead.name or leg.lead.phone}: {str(e)[:80]}")
+        return False
+
+
+def is_machine_leg(call_sid: str | None) -> bool:
+    """A power-dialer leg that answering-machine detection classified as a machine
+    or fax — nothing on it is worth transcribing."""
+    if not call_sid:
+        return False
+    for s in _sessions.values():
+        leg = s.legs.get(call_sid)
+        if leg is not None:
+            ab = leg.answered_by or ""
+            return ab.startswith("machine") or ab == "fax"
+    return False
+
+
+def _record_leg(conference_twiml: str, callback_url: str) -> str:
+    """Record ONE lead's leg of the session conference (their voice + what they
+    hear), from the moment they are bridged until they leave the bridge.
+
+    The session conference outlives every call in it, so a <Conference record>
+    would be one file per SESSION. `record` on the wrapping <Dial> is per call:
+    it starts when this leg joins and stops when it hangs up or is redirected
+    away (async-AMD machine → VM clip, pass-off/transfer lift-out), and its
+    callback URL carries the leg's own sid so it lands on that crm.call_logs row."""
+    return conference_twiml.replace(
+        "<Dial>",
+        f'<Dial record="record-from-answer" recordingStatusCallback={quoteattr(callback_url)}'
+        ' recordingStatusCallbackMethod="POST">',
+        1,
     )
 
 
@@ -606,9 +659,14 @@ async def handle_answer(
             leg.phase = "bridged"
             s.humans_bridged += 1
             s.log(f"{'ANSWER' if leg.amd_pending else 'HUMAN'} on {who} — bridged to operator")
-            return tw.twiml(
-                tw.verb_conference(conference_name(s.id), start_on_enter=True, end_on_exit=False)
-            )
+            bridge = tw.verb_conference(conference_name(s.id), start_on_enter=True, end_on_exit=False)
+            # With the consent notice ON, recording must NOT start at the bridge:
+            # the notice is announced into the conference a beat later, and the
+            # routes start the recording through the REST API only once that
+            # announce has gone through (twilio_routes._pd_notice_then_record).
+            if s.record_calls and not s.recording_notice:
+                bridge = _record_leg(bridge, tw.public_url(f"/api/twilio/hooks/recording?leg={call_sid}"))
+            return tw.twiml(bridge)
 
         # surplus answer (operator busy or away) — an abandoned call
         leg.phase = "abandoned"
@@ -711,11 +769,17 @@ async def handle_status(session_id: str, lead_id: str, call_sid: str, status: st
     await _fill(s)
 
 
-async def begin_handoff(session_id: str, call_sid: str) -> dict | None:
+async def begin_handoff(session_id: str, call_sid: str, *, blind: bool = False) -> dict | None:
     """Lift a bridged seller OUT of the session conference into a fresh pass-off
     conference (they wait on hold music until the operator's Device hops over —
     the session conference is about to die with the operator's leg). Dialing
-    pauses until the operator returns (agent_joined flips passing_off back)."""
+    pauses until the operator returns (agent_joined flips passing_off back).
+
+    blind=True is the cold-transfer variant (app/handoff.py blind_transfer): the
+    operator does NOT follow the seller. The seller starts the `xfer-*`
+    conference alone (so a transfer target can be dialed into it), recording
+    carries on there when the session records, and the session keeps dialing —
+    the operator's leg never left the session conference."""
     s = _sessions.get(session_id)
     if not s:
         return None
@@ -723,9 +787,15 @@ async def begin_handoff(session_id: str, call_sid: str) -> dict | None:
         leg = s.legs.get(call_sid)
         if leg is None or leg.phase != "bridged":
             return None
-        conf = f"handoff-{uuid.uuid4().hex[:10]}"
+        conf = f"{'xfer' if blind else 'handoff'}-{uuid.uuid4().hex[:10]}"
+        # carry the recording on only if this call was actually being recorded:
+        # with the notice ON that means the notice went through (leg.rec_api)
+        rec_on = s.record_calls and (leg.rec_api or not s.recording_notice)
         url = tw.public_url(tw.sign_query(
-            "/api/twilio/hooks/conf-join", {"conf": conf, "soe": "0", "eoe": "1", "rec": "0", "agent": ""},
+            "/api/twilio/hooks/conf-join",
+            {"conf": conf, "soe": "1", "eoe": "1", "rec": "1" if rec_on else "0", "agent": call_sid}
+            if blind else
+            {"conf": conf, "soe": "0", "eoe": "1", "rec": "0", "agent": ""},
         ))
         try:
             await tw.redirect_call(call_sid, url)
@@ -735,12 +805,21 @@ async def begin_handoff(session_id: str, call_sid: str) -> dict | None:
         leg.phase = "passed_off"
         leg.ended_at = time.time()
         leg.amd_pending = False
+        if leg.rec_api:
+            # a REST-started recording survives the redirect; the pass-off/transfer
+            # conference records its own piece — end this one here (as a <Dial
+            # record> would have) so the call isn't recorded twice
+            await stop_leg_recording(s, call_sid)
         if s.operator_call_sid == call_sid:
             s.operator_call_sid = None
-        s.state = "passing_off"
-        s.log(f"pass-off: {leg.lead.name or leg.lead.phone} lifted out to {conf} — dialing paused")
+        if blind:
+            s.log(f"blind transfer: {leg.lead.name or leg.lead.phone} lifted out to {conf} — dialing continues")
+            _schedule_pump(s)  # the operator is free again: refill the line
+        else:
+            s.state = "passing_off"
+            s.log(f"pass-off: {leg.lead.name or leg.lead.phone} lifted out to {conf} — dialing paused")
         _mark_dirty(s)
-        return {"conference": conf, "lead": leg.lead}
+        return {"conference": conf, "lead": leg.lead, "caller": leg.caller or s.caller_id}
 
 
 def owns_leg(s: PDSession, call_sid: str) -> bool:

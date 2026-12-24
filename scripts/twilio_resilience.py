@@ -4,9 +4,11 @@
      The agent's browser leg then reports its end to the CRM, which cancels a
      manual call's still-ringing seller leg (that leg is REST-originated, so it is
      not a Twilio child of the agent leg and nothing else would stop it).
-  2. Every number: VoiceFallbackUrl -> the STATIC fallback-voice.xml (nginx), so a
-     caller gets a voicemail prompt instead of Twilio's "application error" while
-     the app restarts. SmsFallbackUrl likewise.
+  2. Every number routed to this CRM: VoiceFallbackUrl -> the STATIC
+     fallback-voice.xml (nginx), so a caller gets a voicemail prompt instead of
+     Twilio's "application error" while the app restarts; SmsFallbackUrl likewise;
+     StatusCallback -> /api/twilio/hooks/status (missed-call detection when the
+     caller hangs up mid-ring). Numbers routed elsewhere are skipped.
   3. Every Messaging Service: FallbackUrl -> the static fallback-sms.xml (a
      Messaging Service overrides each number's own SMS URLs).
 
@@ -74,16 +76,29 @@ def main() -> None:
             else:
                 print(f"  ok   TwiML app StatusCallback already {want_status}")
 
-        # 2) numbers
+        # 2) numbers — only the ones whose voice webhook is THIS CRM. A number routed
+        #    elsewhere (e.g. a hosted voice agent) is left alone: our fallback would be
+        #    wrong for it and our status hook would log its calls as missed.
         nums = c.get(f"{API}/Accounts/{acct}/IncomingPhoneNumbers.json", params={"PageSize": 200}).json()
         for n in nums.get("incoming_phone_numbers", []):
-            if n.get("voice_fallback_url") == voice_fb and n.get("sms_fallback_url") == sms_fb:
-                print(f"  ok   {n['phone_number']} fallbacks already set")
+            if not (n.get("voice_url") or "").startswith(base + "/"):
+                print(f"  skip {n['phone_number']} — voice webhook is not this CRM ({(n.get('voice_url') or 'none')[:60]})")
                 continue
-            post(f"{API}/Accounts/{acct}/IncomingPhoneNumbers/{n['sid']}.json",
-                 {"VoiceFallbackUrl": voice_fb, "VoiceFallbackMethod": "GET",
-                  "SmsFallbackUrl": sms_fb, "SmsFallbackMethod": "GET"},
-                 f"{n['phone_number']} voice/SMS fallback -> static TwiML")
+            want = {}
+            if n.get("voice_fallback_url") != voice_fb:
+                want.update({"VoiceFallbackUrl": voice_fb, "VoiceFallbackMethod": "GET"})
+            if (n.get("sms_url") or "").startswith(base + "/") and n.get("sms_fallback_url") != sms_fb:
+                want.update({"SmsFallbackUrl": sms_fb, "SmsFallbackMethod": "GET"})
+            # The number's own StatusCallback is the only webhook Twilio documents as
+            # firing when a caller hangs up while agents are still ringing — the
+            # missed-call record depends on it.
+            if n.get("status_callback") != want_status:
+                want.update({"StatusCallback": want_status, "StatusCallbackMethod": "POST"})
+            if not want:
+                print(f"  ok   {n['phone_number']} fallbacks + status callback already set")
+                continue
+            post(f"{API}/Accounts/{acct}/IncomingPhoneNumbers/{n['sid']}.json", want,
+                 f"{n['phone_number']}: " + ", ".join(k for k in want if not k.endswith("Method")))
 
         # 3) messaging services
         svcs = c.get(f"{MSG_API}/Services", params={"PageSize": 50}).json()

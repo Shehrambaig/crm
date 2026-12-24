@@ -38,6 +38,7 @@ from .checklist import Checklist
 from . import jake as jk, transfer as xfer
 from .llm import ACTION_SCRAP_RX, BG_TRACKER, Brain, TurnResult, expressive_mode, free_mode, judge_monologue, track_answers
 from .tone import ReplyTone, ToneLadder, split_lead_tag, tag_sentences
+from .spoken import speakable
 from .ringback import RingDetector
 from .playout import SilenceCap, typing_clip
 from .playout import AudioConverter, Playout
@@ -178,6 +179,13 @@ GATE_PREROLL_FRAMES = 20       # 400 ms
 PAUSE_ON = os.environ.get("VOICE_AGENT_PAUSE_RESUME", "1") != "0"
 PAUSE_AFTER = float(os.environ.get("VOICE_AGENT_PAUSE_AFTER", "0.40"))
 RESUME_AFTER = 0.70            # voice stopped this long ago and no words arrived: carry on
+# Giving way like a person (call 40: "it stops abruptly, people don't do that"). 0.4 s of the seller's voice no
+# longer stops Sam: he keeps talking at a lower level while it may only be "mm-hmm". He holds the line only if
+# the voice is still going at HOLD_AFTER with no words to judge yet, and then trails off instead of going
+# silent mid-word. A back-channel or a courtesy ("you're welcome") never stops him at all.
+DUCK_ON = os.environ.get("VOICE_AGENT_DUCK", "1") != "0"
+HOLD_AFTER = float(os.environ.get("VOICE_AGENT_HOLD_AFTER", "1.0"))
+DUCK_BACK_AFTER = 0.35         # the voice stopped this long ago: back to full level
 PAUSE_MAX = 4.0                # never hold a line longer than this without words
 # End of turn: Smart Turn listens to HOW the seller stopped. On calls 1/3/4/5 it called 91% of 108
 # real turn ends "finished" and 67% of 36 mid-sentence pauses "not finished".
@@ -295,6 +303,54 @@ def _is_backchannel(t: str) -> bool:
     return 0 < len(w) <= 3 and all(x in BACKCHANNEL for x in w)
 
 
+# Said over Sam's line, these are a listener being polite or agreeing, not taking the floor. Call 40:
+# "You're welcome." cancelled the line he had just started and he began it again from the top.
+COURTESY = {"youre welcome", "you are welcome", "welcome", "no problem", "no worries", "of course", "thank you",
+            "thanks", "thank you so much", "thanks a lot", "thanks so much", "appreciate it", "i appreciate it",
+            "i appreciate that", "go ahead", "go on", "im listening", "im here", "you bet", "sure thing"}
+AGREEING = {"sounds good", "makes sense", "that makes sense", "fair enough", "understood", "i understand",
+            "i hear you", "i know", "for sure", "absolutely", "definitely", "perfect", "great", "all good"}
+
+
+def _ack_key(t: str) -> str:
+    w = [x.replace("'", "") for x in _words(t)]
+    while w and w[0] in BACKCHANNEL and len(w) > 1:      # "uh, you're welcome", "yeah, no problem"
+        w = w[1:]
+    while w and w[-1] in BACKCHANNEL and len(w) > 1:     # "no problem, yeah"
+        w = w[:-1]
+    return " ".join(w)
+
+
+def _is_courtesy(t: str) -> bool:
+    return _ack_key(t) in COURTESY
+
+
+def _is_listening(t: str) -> bool:
+    """A back-channel, a courtesy or plain agreement: the seller is following, not interrupting."""
+    return _is_backchannel(t) or _ack_key(t) in COURTESY or _ack_key(t) in AGREEING
+
+
+SENT_SPLIT_RX = re.compile(r"[^.?!…]+(?:[.?!…]+[\"”']?\s*|$)")
+
+
+def _cut_split(full: str, heard: str) -> dict | None:
+    """A line cut off by the seller: what they heard and what is still unsaid, split at a sentence start.
+    The sentence the cut fell in counts as heard only if most of it (60%) was out; otherwise it is said
+    again whole. None when nothing whole was heard (he just says the line) or nothing is left."""
+    clean = TAG_RX.sub("", full or "").strip()
+    pos = min(len(clean), len(TAG_RX.sub("", heard or "").strip()))
+    start = 0
+    for m in SENT_SPLIT_RX.finditer(clean):
+        if m.start() <= pos < m.end():
+            start = m.end() if pos - m.start() >= 0.6 * len(m.group(0).rstrip()) else m.start()
+            break
+        start = m.end()
+    done, rest = clean[:start].strip(), clean[start:].strip()
+    if not done or len(_words(rest)) < 3:
+        return None
+    return {"heard": done, "rest": rest}
+
+
 def _num_var(vars_: dict, key: str, default: float) -> float:
     """A 0..1 voice setting from the call's vars (saved /agents settings or the test-call body), else the default."""
     try:
@@ -325,6 +381,7 @@ class CallSession:
         self.transfer_to = str(lead.vars.get("transfer_to") or "").strip() if self.jake else ""
         self.transfer_from = str(lead.vars.get("transfer_from") or os.environ.get("VOICE_AGENT_FROM") or "").strip()
         self._transfer_task: asyncio.Task | None = None
+        self.moved = False             # the seller's call has been handed to the specialist: it must outlive this session
         if self.jake:
             self.checklist.transfer_ready = bool(self.transfer_to and self.transfer_from)
         self.judge_model = judge_model or os.environ.get("VOICE_AGENT_RANT_MODEL", "claude-haiku-5-5")
@@ -395,6 +452,8 @@ class CallSession:
         self._preroll: deque = deque(maxlen=GATE_PREROLL_FRAMES)
         self.gated_frames = 0
         self._paused_at = 0.0
+        self._ducked_at = 0.0                          # talking on at a lower level since then
+        self._cut_line: dict | None = None             # a line the seller cut off: what they heard / what is unsaid
         self._reply_has_audio = False
         self._after_sam_at = 0.0                       # when words heard under Sam were carried into a new turn
         self._pause_onset = 0.0
@@ -778,7 +837,7 @@ class CallSession:
         """The text for the voice. With tone on, the ladder plans the reply on its first chunk: Sam's
         own tag, or an eased one on the way back to normal. A tag only colours a few words, so a
         sustained tone is repeated on every sentence of the reply."""
-        chunk = ACTION_SCRAP_RX.sub("", chunk)
+        chunk = speakable(ACTION_SCRAP_RX.sub("", chunk))     # "$187,400" -> the words; the history keeps the digits
         on = getattr(self, "expressive", None)
         if not (expressive_mode() if on is None else on):
             return TAG_RX.sub("", chunk)
@@ -814,6 +873,15 @@ class CallSession:
         if recent:
             n += ("\nYour recent replies opened with: " + ", ".join(f'"{o}"' for o in dict.fromkeys(recent))
                   + ". Do NOT open this reply with any of those. Best: no acknowledgement word at all, start with the content.")
+        cut = getattr(self, "_cut_line", None)
+        if cut:
+            tail = " ".join(cut["heard"].split()[-14:])
+            n += ("\nCUT OFF: the seller spoke over your last line. They heard it up to: \"…" + tail + "\". Not yet said: \""
+                  + cut["rest"] + "\". If what they said needs an answer (a question, an objection, new information, "
+                  "or the answer to what you were asking), deal with that as the rules say. If it does not (\"mm-hmm\", "
+                  "\"okay\", \"you're welcome\", or words that make no sense as a reply), your whole reply is the part not "
+                  "yet said, word for word, starting at its first word, with nothing in front. Either way, never say again "
+                  "the part they already heard. For this one reply this comes before the POINTER.")
         return n
 
     def _turn_text(self) -> str:
@@ -873,8 +941,8 @@ class CallSession:
             self._check_pause(now, text)
             await self._check_barge_in(now, text)
             return
-        if self._paused_at:  # the line ended while held (nothing left to resume)
-            self._paused_at = 0.0
+        if self._paused_at or self._ducked_at:  # the line ended while held or quiet (nothing left to resume)
+            self._paused_at = self._ducked_at = 0.0
             if self.playout:
                 self.playout.resume()
         if self._was_busy and self._unanswered_at:
@@ -935,6 +1003,8 @@ class CallSession:
                 self._wait_anchor = time.monotonic() - WAIT_SOUND_SHIFT   # a fresh wait, not the old turn's
                 self.reply_task = asyncio.create_task(self._reply(None, ""))
                 return
+            if self._transfer_task and not self._transfer_task.done():
+                return                 # the specialist's phone is ringing: no "are you still there?" over it (call 39)
             if (self._lead_in and self.idle_since and now - self.idle_since >= LEAD_IN_FOLLOWUP
                     and silence >= LEAD_IN_FOLLOWUP and not self._voice_now(now)):
                 # Call 38: "So let me just get the basics straight real quick." and then 9 s of both sides waiting.
@@ -1067,20 +1137,45 @@ class CallSession:
         if not self.svad or not PAUSE_ON or not self.playout:
             return
         protected = now - self.reply_started < BARGE_IGNORE_START or now < self.barge_hold_until
+        quiet = now - self.vad_last
+        if not self._paused_at and self._ducked_at:
+            # Talking on at a lower level. Back to full once the sound is over; hold the line only if
+            # the voice keeps going and there are still no words that say what it is.
+            back = None
+            if protected:
+                back = "protected"
+            elif not self._voice_now(now) and quiet >= DUCK_BACK_AFTER:
+                back = "listening" if _is_listening(text) else "no_words"
+            elif now - self._ducked_at >= PAUSE_MAX:
+                back = "timeout"
+            if back:
+                self.playout.unduck()
+                self._ev("talked_through", why=back, ms=round((now - self._ducked_at) * 1000), text=text)
+                self._ducked_at = 0.0
+            elif (not _is_listening(text) and self._voice_now(now) and now - self.speech_onset >= HOLD_AFTER
+                  and self.playout.speaking):
+                self.playout.pause()
+                self._paused_at = now
+                self._ev("paused", voice_ms=round((now - self.speech_onset) * 1000), after_duck=True)
+            return
         if not self._paused_at:
             if (not protected and self._voice_now(now) and now - self.speech_onset >= PAUSE_AFTER
                     and self.speech_onset != self._pause_onset and self.playout.speaking):
-                self.playout.pause()
-                self._paused_at = now
                 self._pause_onset = self.speech_onset   # one hold per burst of voice: no pause/resume flicker
-                self._ev("paused", voice_ms=round((now - self.speech_onset) * 1000))
+                if DUCK_ON:
+                    self.playout.duck()
+                    self._ducked_at = now
+                    self._ev("ducked", voice_ms=round((now - self.speech_onset) * 1000))
+                else:
+                    self.playout.pause()
+                    self._paused_at = now
+                    self._ev("paused", voice_ms=round((now - self.speech_onset) * 1000))
             return
-        quiet = now - self.vad_last
         why = None
         if protected:
             why = "protected"
-        elif _is_backchannel(text) and quiet >= 0.3:
-            why = "backchannel"           # "mm-hmm", "yeah": they are listening, not interrupting
+        elif _is_listening(text) and quiet >= 0.3:
+            why = "backchannel"           # "mm-hmm", "yeah", "you're welcome": they are listening, not interrupting
         elif not self._voice_now(now) and quiet >= RESUME_AFTER:
             why = "no_words"              # a cough, a noise, a word too short to matter
         elif now - self._paused_at >= PAUSE_MAX:
@@ -1088,7 +1183,7 @@ class CallSession:
         if why:
             self.playout.resume()
             self._ev("resumed", why=why, held_ms=round((now - self._paused_at) * 1000), text=text)
-            self._paused_at = 0.0
+            self._paused_at = self._ducked_at = 0.0
 
     async def _nudge(self) -> None:
         """The seller has said nothing since Sam's last line."""
@@ -1194,7 +1289,7 @@ class CallSession:
             return
         if now - self.reply_started < BARGE_IGNORE_START or now < self.barge_hold_until:
             return
-        if _is_backchannel(text):
+        if _is_listening(text):
             return
         words = _words(text)
         sam_words = " ".join(_words(self.reply_text))
@@ -1203,8 +1298,8 @@ class CallSession:
         real = [w for w in words if w not in BACKCHANNEL and len(w) > 1 and not NOISE_RX.match(w)]  # a lone letter or a hiss is noise
         long_burst = ((self._voice_now(now) if self.svad else self.vad_speech)
                       and (now - self.speech_onset) * 1000 >= BARGE_LONG_WORD_MS)
-        if self._paused_at:
-            long_burst = True   # already held on 0.4 s of real voice: one real word settles it
+        if self._paused_at or self._ducked_at:
+            long_burst = True   # already giving way on 0.4 s of real voice: one real word settles it
         pre_audio = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio
                          and not self._cutin_hold)
         starter = len(words) == 1 and words[0].strip("-'") in STARTERS and not text.rstrip().endswith("?")
@@ -1222,21 +1317,30 @@ class CallSession:
         if pre_audio:
             self._was_busy = False
             self._unanswered_at = time.monotonic()
-        self._paused_at = 0.0
+        self._paused_at = self._ducked_at = 0.0
         self.barge_hold_until = time.monotonic() + 0.4  # the cancelled reply is "busy" for a tick: no double fire
         self._drop_spec()
         if self.reply_task and not self.reply_task.done():
             self.reply_task.cancel()
+        full, prev = self.reply_text, getattr(self, "_cut_line", None)
         heard = await self._cut_playout()
         if heard is not None:
             self.brain.add_assistant(heard + ("…" if heard else ""))
             self.last_sam_text = heard
+            cut = _cut_split(full, heard)
+            if prev and _continues(prev, full):          # cut off again while finishing a cut-off line
+                cut = {"heard": (prev["heard"] + " " + (cut["heard"] if cut else "")).strip(),
+                       "rest": cut["rest"] if cut else TAG_RX.sub("", full).strip()}
+            self._cut_line = cut
+            if cut:
+                self._ev("cut_line", heard=cut["heard"][-120:], rest=cut["rest"][:160])
         self.reply_text = ""
 
     async def _cut_playout(self) -> str | None:
         """Clear queued audio; return the part of the current reply the seller heard."""
         if not self.playout:
             return None
+        await self.playout.fade_out()       # trail off, never a cut mid-word
         await self.playout.clear()
         if not self.reply_text:
             return None
@@ -1787,7 +1891,7 @@ class CallSession:
             while self.playout and self.playout.speaking:
                 await asyncio.sleep(0.03)
             # "mm-hmm"s said over Sam are not a turn of their own.
-            if _is_backchannel(self._turn_text()) and not self.vad_speech:
+            if (_is_backchannel(self._turn_text()) or _is_courtesy(self._turn_text())) and not self.vad_speech:
                 self._reset_turn()
         except BaseException:
             filler_task.cancel()
@@ -1826,8 +1930,17 @@ class CallSession:
         self._ack_only = bool(said.strip()) and "?" not in said and len(_words(said)) <= 3 and not ending
         self.last_sam_text = self.reply_text or self.last_sam_text
         self._lead_in = bool(self.jake and not tool_names and not ending and jk.lead_in_hanging(self.reply_text or ""))
+        if self.jake and jk.RETRACT_RX.search(self.reply_text or ""):
+            gone = self.checklist.retract()
+            if gone:
+                self._ev("notes_retracted", fields=gone)
+        cut, self._cut_line = getattr(self, "_cut_line", None), None
         if self.jake:
-            said = self.checklist.mark_said(self.reply_text or "")     # the pointer: which script steps this reply said
+            done = self.reply_text or ""
+            if cut and _continues(cut, done):     # he finished a line the seller had cut off: the two halves are one line
+                done = cut["heard"] + " " + done
+                self._ev("line_continued", rest=cut["rest"][:120])
+            said = self.checklist.mark_said(done)     # the pointer: which script steps this reply said
             if said:
                 self._ev("script_step", steps=said, open=len(self.checklist.missing()))
         if self.jake and re.search(r"seguir en espa[ñn]ol", self.reply_text or "", re.I):
@@ -1877,6 +1990,9 @@ class CallSession:
         async def before_move():
             # the specialist is on: record the result before Twilio takes the seller off our stream
             self.outcome = self._vet_end_call({"outcome": "pass_off", "ending": "A", "reason": "live transfer to the specialist"})
+            # Call 39: the move ends our audio stream, and the stream's clean-up then hung up the seller's call one
+            # second into the conference. From here the call belongs to the seller and the specialist.
+            self.moved = True
         to = self.transfer_to
         if to == "extension":                 # ring whoever on the team has waited longest
             from . import ext_api
@@ -1902,6 +2018,7 @@ class CallSession:
         if ok:
             await self._shutdown("transfer")
             return
+        self.moved = False                     # the move did not happen: the call is still ours
         if self.ended.is_set():
             return
         self.outcome = None
@@ -1986,6 +2103,12 @@ class CallSession:
 
 def _norm(t: str) -> str:
     return " ".join(_words(t))
+
+
+def _continues(cut: dict, reply: str) -> bool:
+    """`reply` picks a cut-off line up where it stopped (it contains the first words of the unsaid part)."""
+    start = " ".join(_words(cut.get("rest", ""))[:4])
+    return bool(start) and start in _norm(TAG_RX.sub("", reply or ""))
 
 
 async def _drain_queue(q: asyncio.Queue):

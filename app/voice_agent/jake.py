@@ -93,6 +93,7 @@ _STEP = {s[0]: s for s in STEPS}
 _SAID = {s[0]: re.compile(s[3], re.I) for s in STEPS}
 # Script lines that lead into the next one and have no question of their own. Call 38: Jake said one as a whole
 # reply three times and both sides waited 5 to 9 seconds, because the seller had nothing to answer.
+RETRACT_RX = re.compile(r"(may|might|must) have (gotten|got|heard) that wrong|i misheard|heard (you|that) wrong", re.I)
 LEAD_IN_RX = re.compile(r"basics straight real quick|couple quick numbers|appreciate you walking me through", re.I)
 
 
@@ -194,6 +195,8 @@ class JakeChecklist(Checklist):
         self.asked: dict[str, int] = {}   # step -> how many of Jake's replies contained its line
         self.last_step: str | None = None
         self.pointer_on = True            # off once the call goes on in Spanish (the lines are no longer recognisable)
+        self.turn_no = 0                  # seller turns so far
+        self._saved_at: dict[str, int] = {}   # field -> the seller turn its value was last saved on
 
     # -- what Jake said -------------------------------------------------------------------
     def mark_said(self, text: str) -> list[str]:
@@ -212,10 +215,26 @@ class JakeChecklist(Checklist):
                 if self.slots.get(k) != v.strip():
                     self.slots[k] = v.strip()
                     changed.append(k)
+                    self._saved_at[k] = self.turn_no
         if any(k in BIG_ITEMS for k in changed):          # one summary line for the deal check and the outcome
             yes = [f"{BIG_ITEMS[k]}: {self.slots[k]}" for k in BIG_ITEMS if k in self.slots and not _is_no(self.slots[k])]
             self.slots["big_problems"] = "; ".join(yes) if yes else ("none" if not self.open_items() else "none so far")
         return changed
+
+    def turn_done(self) -> None:
+        super().turn_done()
+        self.turn_no += 1
+
+    def retract(self, turns: int = 4) -> list[str]:
+        """Jake has just said he got something wrong. What the note-taker saved in the last few turns for a
+        question Jake never asked came from the misheard words: forget it, so the question is asked properly.
+        Call 39: "occupied" was heard as "auctioned", a sale date was saved, and the sale-date question was skipped."""
+        asked_fields = {f for k, n in self.asked.items() if n for f in _STEP[k][4]}
+        gone = [k for k, t in self._saved_at.items() if self.turn_no - t < turns and k not in asked_fields and k in self.slots]
+        for k in gone:
+            del self.slots[k]
+            del self._saved_at[k]
+        return gone
 
     # -- applicability / progress ---------------------------------------------------------
     def applies(self, slot: str) -> bool:

@@ -248,6 +248,8 @@ app.include_router(handoff.router)             # /api/calls/handoff/* + its Twil
 app.include_router(slack_routes.router)        # /api/slack/* — per-agent Slack bridge (OAuth + events)
 app.include_router(vcard_routes.router)        # /api/vcard/send — Podio-button MMS of the team card
 app.include_router(voice_agent_routes.router)  # /api/voice-agent/* — our own Sam (raw ElevenLabs APIs), test-only
+from app import call_history  # noqa: E402 — Call History / interaction audit log
+app.include_router(call_history.router)        # /api/calls/history* + /api/calls/summary + /api/calls/{sid}/detail
 
 # --- Session gate: every /api/* route needs a valid login EXCEPT the auth handshake
 # and the inbound webhooks (Podio/smrtPhone call those with no cookie). Without this,
@@ -2047,24 +2049,41 @@ class CallLogIn(BaseModel):
 @app.post("/api/calls/{call_sid}/log")
 async def call_log(call_sid: str, body: CallLogIn, crm_session: str | None = Cookie(default=None)) -> dict:
     """The post-call prompt: notes/disposition land on the CRM's own crm.call_logs
-    record (the sid the browser knows is the parent/client leg)."""
+    record (the sid the browser knows is the parent/client leg).
+
+    Only the agent on the call (or a phone admin, CRM_ADMIN_EMAILS) may write to
+    it — a call SID is not a secret, and any signed-in user used to be able to
+    overwrite anyone's notes/disposition. A call nobody is attributed to yet is
+    claimed by its first writer."""
     saved: dict = {}
-    agent = (auth.verify_jwt(crm_session) or {}).get("name")
+    user = auth.verify_jwt(crm_session) or {}
+    agent = user.get("name")
+    agent_email = str(user.get("email") or "").strip().lower() or None
     async with pool().acquire() as conn:
+        await twilio_routes.require_call_owner(conn, call_sid, user, admin=phone_admin.is_admin(user))
         updated = await conn.execute(
             """
             UPDATE crm.call_logs
                SET notes = COALESCE($2, notes), disposition = COALESCE($3, disposition),
-                   agent = COALESCE(agent, $4), updated_at = now()
-             WHERE call_sid = $1 OR parent_sid = $1
+                   -- `agent` only on customer-facing legs: naming the browser leg
+                   -- too would count the dial twice on the team dashboard
+                   agent = CASE WHEN COALESCE(from_phone, '') LIKE 'client:%'
+                                  OR COALESCE(direction, '') = 'outbound-client'
+                                THEN agent ELSE COALESCE(agent, $4) END,
+                   agent_email = COALESCE(agent_email, $5),
+                   updated_at = now()
+             WHERE (call_sid = $1 OR parent_sid = $1)
+               -- extra recording pieces are not calls: stamping `agent` on them
+               -- made the dashboard count each as a dial
+               AND COALESCE(direction, '') <> 'recording-segment'
             """,
-            call_sid, (body.notes or "").strip() or None, body.status_text, agent,
+            call_sid, (body.notes or "").strip() or None, body.status_text, agent, agent_email,
         )
-        if updated.endswith("0"):  # no webhook row yet (e.g. callbacks unreachable) — keep the note anyway
+        if updated.split()[-1] == "0":  # no webhook row yet (e.g. callbacks unreachable) — keep the note anyway
             await conn.execute(
-                "INSERT INTO crm.call_logs(call_sid, notes, disposition, agent) VALUES($1,$2,$3,$4) "
+                "INSERT INTO crm.call_logs(call_sid, notes, disposition, agent, agent_email) VALUES($1,$2,$3,$4,$5) "
                 "ON CONFLICT (call_sid) DO UPDATE SET notes=EXCLUDED.notes, disposition=EXCLUDED.disposition, updated_at=now()",
-                call_sid, (body.notes or "").strip() or None, body.status_text, agent,
+                call_sid, (body.notes or "").strip() or None, body.status_text, agent, agent_email,
             )
     if body.notes and body.notes.strip():
         saved["notes"] = True
@@ -2151,9 +2170,11 @@ async def dialer_hangup(body: HangupIn, crm_session: str | None = Cookie(default
             for c in await twilio_telephony.list_calls({"ParentCallSid": body.call_sid}):
                 targets.append(c["sid"])
             lead_sid = await twilio_routes.cancel_manual_lead_leg(body.call_sid)
-            entry = live_calls.get(f"call-{body.call_sid}")
-            if entry and entry.lead_call_sid and entry.lead_call_sid != lead_sid:
-                targets.append(entry.lead_call_sid)  # bridged seller leg
+            # bridged seller leg — but never one this agent already transferred /
+            # passed off (the stale call-<sid> entry still names it)
+            seller_sid = handoff.seller_leg_for_hangup(body.call_sid)
+            if seller_sid and seller_sid != lead_sid:
+                targets.append(seller_sid)
         else:
             if not manager:
                 raise HTTPException(403, "ending every call on the account is manager-only")
@@ -2412,37 +2433,41 @@ async def dialer_agents() -> dict:
 
 
 class TransferIn(BaseModel):
-    call_sid: str
-    to_number: str
+    call_sid: str                      # the browser's own leg (any call type)
+    to_number: str | None = None       # a phone number (a teammate's number rings their CRM browser if they're available)
+    to_email: str | None = None        # ...or a teammate by email
+    session_id: str | None = None      # power dialer: optional, resolved from call_sid otherwise
     in_call_number: str | None = None  # the lead's number (the other in-call party)
     warm: bool = False
 
 
 @app.post("/api/calls/transfer")
-async def transfer_call_ep(body: TransferIn) -> dict:
-    """Pass a live call to another agent/number. warm=False → blind transfer (you drop,
-    lead↔target bridged). warm=True → add the target as a conference participant first.
-    Allowlist-gated like every other outbound action."""
-    if _test_blocked(body.to_number):
-        return {"ok": False, "blocked": True, "reasons": [_TEST_REASON]}
-    # Blind transfer: live-redirect the PSTN child leg (the lead) to dial the target;
-    # the agent's browser leg drops. Warm transfer is the pass-off flow (app/handoff.py).
+async def transfer_call_ep(body: TransferIn, crm_session: str | None = Cookie(default=None)) -> dict:
+    """Blind (cold) transfer of the caller's live call to a teammate or a number —
+    manual, power-dialer and answered inbound calls alike. The engine is
+    app/handoff.py blind_transfer(): the target is dialed into the call's
+    conference, then the caller's own leg is released; an unanswered transfer
+    rings them back, then falls to voicemail. Warm transfer is the Add-call
+    pass-off (/api/calls/handoff/*). Only the agent on the call (or a phone
+    admin) may transfer it — that one failure is a real 403; everything else
+    keeps the {ok: false, error|blocked} shape the dialer UI reads."""
     if body.warm:
         return {"ok": False, "error": "use the Add call pass-off for a warm transfer"}
+    user = auth.verify_jwt(crm_session) or {}
     try:
-        kids = await twilio_telephony.child_calls(body.call_sid)
-        live = next((c for c in kids if c.get("status") == "in-progress"), None)
-        if not live:
-            return {"ok": False, "error": "no live leg found to transfer"}
-        caller = await twilio_telephony.allowed_caller_id(None)
-        twiml_url = twilio_telephony.public_url(twilio_telephony.sign_query(
-            "/api/twilio/hooks/transfer-twiml",
-            {"to": twilio_telephony.normalize_e164(body.to_number), "callerid": caller},
-        ))
-        await twilio_telephony.redirect_call(live["sid"], twiml_url)
-        return {"ok": True, "warm": False, "raw": {"redirected": live["sid"]}}
+        out = await handoff.blind_transfer(
+            user, call_sid=body.call_sid, to_number=body.to_number,
+            to_email=body.to_email, session_id=body.session_id,
+        )
+    except handoff.TransferBlocked as e:
+        return {"ok": False, "blocked": True, "reasons": e.reasons}
+    except HTTPException as e:
+        if e.status_code == 403:
+            raise
+        return {"ok": False, "error": str(e.detail)[:200]}
     except twilio_telephony.TwilioError as e:
         return {"ok": False, "error": str(e)[:200]}
+    return {"ok": True, "warm": False, **out}
 
 
 @app.get("/api/calls/latest-outbound")
@@ -2603,7 +2628,8 @@ async def stream(crm_session: str | None = Cookie(default=None)) -> StreamingRes
         presence.connect(u.get("email"), u.get("name"))
         try:
             yield "event: ping\ndata: connected\n\n"
-            async for data in broadcaster.subscribe():
+            # the email scopes personal events (missed calls) to their recipients
+            async for data in broadcaster.subscribe(u.get("email")):
                 yield f"data: {data}\n\n"
         finally:
             presence.disconnect(u.get("email"))
@@ -2613,3 +2639,8 @@ async def stream(crm_session: str | None = Cookie(default=None)) -> StreamingRes
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# --- sign in with Google / Slack (/auth/*) ---
+from app import auth_sso  # noqa: E402
+app.include_router(auth_sso.router)

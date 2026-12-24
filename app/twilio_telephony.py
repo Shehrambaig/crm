@@ -520,6 +520,24 @@ async def announce_conference(conference_sid: str, announce_url: str) -> dict:
                        {"AnnounceUrl": announce_url, "AnnounceMethod": "POST"})
 
 
+async def start_call_recording(call_sid: str, status_callback: str) -> dict:
+    """Start recording ONE live call leg through the REST API (Twilio supports
+    this for a leg that is inside a conference). The recording-ready callback
+    carries CallSid + RecordingSid (RecordingSource=StartCallRecordingAPI). Unlike
+    a <Dial record>, it keeps running if the leg is redirected — stop it with
+    stop_call_recording() when that matters."""
+    return await _rest("POST", f"/Calls/{call_sid}/Recordings.json", {
+        "RecordingStatusCallback": status_callback,
+        "RecordingStatusCallbackMethod": "POST",
+        "RecordingStatusCallbackEvent": "completed",
+    })
+
+
+async def stop_call_recording(call_sid: str) -> dict:
+    """Stop whatever recording is currently running on a call leg."""
+    return await _rest("POST", f"/Calls/{call_sid}/Recordings/Twilio.CURRENT.json", {"Status": "stopped"})
+
+
 async def end_conference(conference_sid: str) -> dict:
     return await _rest("POST", f"/Conferences/{conference_sid}.json", {"Status": "completed"})
 

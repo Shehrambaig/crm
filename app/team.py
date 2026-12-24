@@ -122,6 +122,7 @@ async def team_metrics(crm_session: str | None = Cookie(default=None)) -> dict:
                    count(*) FILTER (WHERE direction = 'inbound')                                           AS inbound
               FROM crm.call_logs
              WHERE created_at >= $1 AND agent IS NOT NULL AND agent <> ''
+               AND COALESCE(direction, '') <> 'recording-segment'  -- an extra recording piece is not a dial
              GROUP BY lower(agent)
             """,
             today,
@@ -137,6 +138,7 @@ async def team_metrics(crm_session: str | None = Cookie(default=None)) -> dict:
                    count(*) FILTER (WHERE direction <> 'inbound') AS dials
               FROM crm.call_logs
              WHERE created_at >= $1 AND agent IS NOT NULL AND agent <> ''
+               AND COALESCE(direction, '') <> 'recording-segment'  -- an extra recording piece is not a dial
              GROUP BY 1, 2
             """,
             week,
