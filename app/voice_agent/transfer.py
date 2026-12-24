@@ -120,6 +120,10 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
                 params["AsyncAmd"] = "true"
                 params["AsyncAmdStatusCallback"] = tw.public_url("/api/voice-agent/status")
                 params["AsyncAmdStatusCallbackMethod"] = "POST"
+                # Call 44: a person who answered and said more than a short "hello" (2.4 s is Twilio's default
+                # limit) was taken for a voicemail four seconds in, and the pass-off was dropped. 6 s is the most
+                # Twilio allows: only a long, unbroken greeting counts as a machine now.
+                params["MachineDetectionSpeechThreshold"] = "6000"
         call = await tw._rest("POST", "/Calls.json", params)
     except Exception as e:  # noqa: BLE001
         on_event("transfer_dial_failed", error=str(e)[:160])

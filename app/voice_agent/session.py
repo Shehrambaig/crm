@@ -364,7 +364,7 @@ BRIEF_RENDER_SECS = 8.0     # how long the voice may take to render the speciali
 BRIEF_WAIT_TEXT = "Okay, he's on. Give me just a few seconds to fill him in, so you don't have to repeat yourself."
 # The seller is never left in silence while the specialist rings or is being briefed: a short line every few seconds.
 HOLD_FIRST_SECS = 5.0       # the first line, this long after "I'm bringing him on now"
-HOLD_EVERY_SECS = 7.0       # then one this often
+HOLD_EVERY_SECS = 10.0      # then one this often, over the hold music
 HOLD_RING_LINES = ["He's just picking up, {name}. One moment.", "Still ringing him, {name}. Thanks for holding."]
 HOLD_BRIEF_LINES = ["Still here, {name}. Just filling him in, a few more seconds.", "Almost done, {name}. Thanks for your patience."]
 STILL_THERE_TEXT = "Thanks for holding, {name}. Are you still there?"
@@ -2058,6 +2058,16 @@ class CallSession:
                         self._ev("transfer_hold_line", phase=hold["phase"])
                     hold["n"] += 1
         company = asyncio.create_task(keep_company()) if to else None
+        bed = None
+        if to and self.playout and os.environ.get("VOICE_AGENT_HOLD_MUSIC_ON", "1").lower() in ("1", "true", "yes"):
+            try:                                  # hold music for the wait, in place of the faint room tone; Jake's lines play over it
+                from .playout import hold_music
+                bed = (self.playout.bed, self.playout.bed_pos)
+                self.playout.bed, self.playout.bed_pos = hold_music(), 0
+                self._ev("transfer_hold_music")
+            except Exception as e:  # noqa: BLE001 - no music is not a reason to stop a transfer
+                log.warning("hold music failed: %s", e)
+                bed = None
 
         async def on_answered():              # the seller hears why there is a short wait
             hold["phase"], hold["n"] = "brief", 0
@@ -2097,6 +2107,8 @@ class CallSession:
         finally:
             if company:
                 company.cancel()
+            if bed and self.playout:              # the specialist was not reached: back to the normal line for the rest of the call
+                self.playout.bed, self.playout.bed_pos = bed
         if ok:
             await self._shutdown("transfer")
             return

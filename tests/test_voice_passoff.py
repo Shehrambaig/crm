@@ -176,6 +176,7 @@ def test_on_a_phone_the_summary_starts_at_once_and_a_voicemail_is_hung_up_on(mon
     dial = t.log[0][2]
     assert ok and dial["MachineDetection"] == "Enable" and dial["AsyncAmd"] == "true"
     assert dial["AsyncAmdStatusCallback"] == "https://x.test/api/voice-agent/status"
+    assert dial["MachineDetectionSpeechThreshold"] == "6000"            # call 44: a talking person was taken for a voicemail at the 2.4 s default
     assert dial["Twiml"].startswith("<Response><Play>")                # nothing before the summary
     assert events[:3] == ["transfer_dialing", "transfer_answered", "transfer_brief_started"]
     # a voicemail: Twilio tells us a few seconds in, by its callback
@@ -574,3 +575,37 @@ def test_the_short_test_call_asks_only_condition_and_payoff_then_passes_off():
     full = jk.JakeChecklist({k: v for k, v in lead.items() if k != "quick"})
     assert len(full.missing()) > 8 and "SHORT TEST CALL" not in jk.lead_block({k: v for k, v in lead.items() if k != "quick"})
     assert jk.quick_test({"quick": "0"}) is False and jk.quick_test({}) is False and jk.quick_test(None) is False
+
+
+def test_the_seller_hears_hold_music_during_the_wait_and_the_normal_line_comes_back_if_nobody_is_reached(monkeypatch, page):
+    """Call 44: "Hassan didn't have any music". The wait now has music under Jake's lines."""
+    from app.voice_agent import playout as P
+    music = P.hold_music()
+    assert len(music) > 200 and {len(f) for f in music} == {160}        # a loop of several seconds, in whole 20 ms frames
+    level = sum(P.g711.rms_dbfs(f) for f in music) / len(music)
+    assert -32 < level < -22                                            # heard as music, well under a voice
+    assert P.hold_music() is music                                      # made once
+
+    class FakePlayout:
+        bed, bed_pos, speaking = ["room tone"], 7, False
+    seen = {}
+
+    async def fake_transfer(**kw):
+        seen["during"] = sess_box[0].playout.bed
+        return False                                                    # voicemail / no answer
+    monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
+    sess_box = []
+
+    async def go():
+        sess, said, shut = make_jake(monkeypatch, "+17275550189")
+        sess.playout = FakePlayout()
+        sess_box.append(sess)
+        try:
+            await sess._transfer()
+        except Exception:  # noqa: BLE001 - what Jake does after a failed transfer is not this test's subject
+            pass
+        await asyncio.sleep(0.01)
+        return sess
+    sess = asyncio.run(go())
+    assert seen["during"] is music
+    assert sess.playout.bed == ["room tone"] and sess.playout.bed_pos == 7

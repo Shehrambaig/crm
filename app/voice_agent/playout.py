@@ -101,6 +101,49 @@ def _load_ambience() -> list[bytes]:
 
 
 _AMBIENCE: list[bytes] | None = None
+_HOLD_MUSIC: list[bytes] | None = None
+HOLD_MUSIC_DBFS = float(os.environ.get("VOICE_AGENT_HOLD_MUSIC_DBFS", "-27"))   # clearly music, well under a voice (about -20)
+
+
+def hold_music() -> list[bytes]:
+    """What the seller hears while the specialist rings and is briefed: a soft, slow loop of plucked
+    notes, made here in code (no file, nothing to license). It takes the place of the background bed
+    for the wait, so Jake's lines are heard over it. VOICE_AGENT_HOLD_MUSIC = a mono WAV to use instead."""
+    global _HOLD_MUSIC
+    if _HOLD_MUSIC is None:
+        path = os.environ.get("VOICE_AGENT_HOLD_MUSIC")
+        pcm: list[float] = []
+        if path:
+            try:
+                with wave.open(path, "rb") as w:
+                    raw, rate, ch, width = w.readframes(w.getnframes()), w.getframerate(), w.getnchannels(), w.getsampwidth()
+                if width != 2 or ch != 1 or rate not in (8000, 16000):
+                    raise ValueError("want a mono 16-bit WAV at 8 or 16 kHz")
+                data = raw if rate == 8000 else pcm16k_to_8k(raw)
+                pcm = [float(x) for x in array.array("h", data)]
+            except Exception:  # noqa: BLE001
+                log.exception("bad hold music file %s; using the built-in loop", path)
+                pcm = []
+        if not pcm:
+            rate, step = 8000, 0.42                                    # one note every 0.42 s
+            chords = [(261.63, 329.63, 392.00, 493.88), (220.00, 261.63, 329.63, 392.00),      # Cmaj7, Am7
+                      (174.61, 220.00, 261.63, 329.63), (196.00, 246.94, 293.66, 392.00)]      # Fmaj7, G
+            notes = [f for c in chords for f in (c[0], c[2], c[1], c[3])]
+            total = int(len(notes) * step * rate)
+            pcm = [0.0] * total
+            for i, f in enumerate(notes):
+                t0, length = int(i * step * rate), int(1.6 * rate)     # each note rings on over the next ones
+                for n in range(length):
+                    t = n / rate
+                    env = min(1.0, t / 0.012) * math.exp(-t * 2.6)     # a soft pluck
+                    v = env * (math.sin(2 * math.pi * f * t) + 0.35 * math.sin(4 * math.pi * f * t) + 0.12 * math.sin(6 * math.pi * f * t))
+                    pcm[(t0 + n) % total] += v * 6000                  # the tail wraps round, so the loop has no seam
+        frames_pcm = array.array("h", [int(max(-32000, min(32000, x))) for x in pcm])
+        ul = g711.pcm_to_ulaw(frames_pcm)
+        frames = [ul[i:i + g711.FRAME_BYTES] for i in range(0, len(ul) - g711.FRAME_BYTES + 1, g711.FRAME_BYTES)]
+        gain = g711.gain_for_dbfs(frames, HOLD_MUSIC_DBFS)
+        _HOLD_MUSIC = [g711.scale_ulaw(f, gain) for f in frames]
+    return _HOLD_MUSIC
 
 
 def ambience() -> list[bytes]:
