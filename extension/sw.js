@@ -3,8 +3,10 @@
 // click-to-call requests from web pages to the phone page.
 const DEFAULT_BASE = "https://crm.360homeoffers.com";
 const DEFAULTS = { base: DEFAULT_BASE, available: true, callerId: "", mic: "", speaker: "", ringer: "", dark: false, everywhere: false };
-let callWindowId = null;
-let lastStatus = null;
+// Chrome stops this worker after ~30 s idle, in the middle of a call too, and every variable here
+// starts again from scratch. What must outlive that (the last call status, the call window) is kept
+// in chrome.storage.session, and the call window is found by asking Chrome which windows exist.
+let opening = null;                                         // one call window being opened at a time
 let wasDown = false;
 let lastUnread = null;
 
@@ -59,13 +61,27 @@ function badge(state) {
 }
 
 async function openWindow(url, width, height) { return chrome.windows.create({ url, type: "popup", width, height, focused: true }); }
-async function openCallWindow() {
-  if (callWindowId !== null) {
-    try { await chrome.windows.update(callWindowId, { focused: true, drawAttention: true }); return; } catch (e) { callWindowId = null; }
+async function callWindows() {                              // every open call window, whoever opened it
+  const found = await chrome.runtime.getContexts({ contextTypes: ["TAB"], documentUrls: [chrome.runtime.getURL("call.html")] }).catch(() => []);
+  const ids = [...new Set(found.map((c) => c.windowId).filter((id) => id !== undefined && id >= 0))];
+  const { callWindowId } = await chrome.storage.session.get({ callWindowId: null });
+  if (callWindowId !== null && !ids.includes(callWindowId)) {
+    try { await chrome.windows.get(callWindowId); ids.unshift(callWindowId); } catch (e) { await chrome.storage.session.remove("callWindowId"); }
   }
-  callWindowId = (await openWindow("call.html", 400, 700)).id;
+  return ids;
 }
-chrome.windows.onRemoved.addListener((id) => { if (id === callWindowId) callWindowId = null; });
+function openCallWindow(focus = true) {
+  if (!opening) opening = (async () => {
+    const [keep, ...extra] = await callWindows();
+    for (const id of extra) chrome.windows.remove(id).catch(() => {});   // never more than one
+    if (keep !== undefined) {
+      if (focus) await chrome.windows.update(keep, { focused: true, drawAttention: true }).catch(() => {});
+      return;
+    }
+    await chrome.storage.session.set({ callWindowId: (await openWindow("call.html", 400, 700)).id });
+  })().catch(() => {}).finally(() => { opening = null; });
+  return opening;
+}
 
 function why(state) {
   return !state.online ? "No internet connection." : !state.signedIn ? "You're signed out of the CRM." : !state.micOk ? "The microphone isn't allowed."
@@ -73,7 +89,7 @@ function why(state) {
 }
 const note = (id, title, message, extra = {}) => chrome.notifications.create(id, { type: "basic", iconUrl: "icons/icon_128.png", title, message, ...extra });
 
-function onPhoneState(state) {
+async function onPhoneState(state) {
   badge(state);
   const c = state.call;
   // what the call bar inside web pages shows (pages can't hear the phone page directly)
@@ -90,7 +106,9 @@ function onPhoneState(state) {
   }
   if (u && state.signedIn) lastUnread = { ...u };
   const status = c ? c.status : null;
+  const { lastStatus } = await chrome.storage.session.get({ lastStatus: null });
   if (status === lastStatus) return;
+  await chrome.storage.session.set({ lastStatus: status });
   if (status === "ringing") {
     const card = c.card;
     note("call", card && card.seller ? `Pass-off: ${card.seller}` : `Incoming call${c.name ? ": " + c.name : ""}`, card && card.address ? card.address : (c.number || ""),
@@ -100,7 +118,6 @@ function onPhoneState(state) {
     chrome.notifications.clear("call");
     if (status === "active" || status === "dialing") openCallWindow();
   }
-  lastStatus = status;
 }
 
 chrome.notifications.onButtonClicked.addListener((id, i) => {
