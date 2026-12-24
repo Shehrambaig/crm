@@ -31,6 +31,7 @@
     stop: ["No room", "What is owed leaves no room for an offer."] };
   var CSS = [
     ":host{all:initial}",
+    "[hidden]{display:none !important}",              // the panel sets display:flex, which would otherwise beat the hidden attribute: Close did nothing
     "*{box-sizing:border-box;font-family:Geist,system-ui,-apple-system,'Segoe UI',sans-serif}",
     ".panel{--ink:#131a22;--paper:#fff;--soft:#f5f6f8;--line:#e6e8ec;--text:#18212b;--mute:#667085;--ok:#0b7a53;--okbg:#e7f5ee;--warn:#96610a;--warnbg:#fdf2d8;--bad:#b3261e;--badbg:#fdeceb;--blue:#2457d6}",
     ".panel.dark{--paper:#161c24;--soft:#1e2630;--line:#2b3440;--text:#e8ecf1;--mute:#9aa6b4;--okbg:#12392b;--ok:#5ad3a3;--warnbg:#3d2f10;--warn:#f0c264;--badbg:#431b18;--bad:#ff8a80;--blue:#8fb0ff}",
@@ -310,7 +311,7 @@
   }
   function close() {
     if (S.draft.trim() && !window.confirm("The note you typed is not saved. Close anyway?")) return;
-    if (ONLY) { window.close(); return; }
+    if (ONLY) { (window.PASSOFF_CLOSE || function () { window.close(); })(); return; }   // Chrome ignores window.close() in an extension window it opened itself
     panel.hidden = true; S.draft = ""; clearInterval(S.recTimer); draw(); tab.focus();
   }
   function saveNote() {

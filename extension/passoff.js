@@ -6,6 +6,11 @@
   window.PASSOFF_API_BASE = BASE;
   window.PASSOFF_ONLY = new URLSearchParams(location.search).get("id") || "none";
   window.PASSOFF_DARK = !!(b && b.dark);
+  // Close: Chrome does not let this page close its own window with window.close(), so the window is removed by its id.
+  window.PASSOFF_CLOSE = async () => {
+    try { const w = await chrome.windows.getCurrent(); await chrome.windows.remove(w.id); }
+    catch (e) { window.close(); }
+  };
   const s = document.createElement("script");
   s.src = "passoff_widget.js";
   document.body.appendChild(s);

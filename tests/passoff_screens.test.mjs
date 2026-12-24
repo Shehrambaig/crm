@@ -204,6 +204,7 @@ async function noteWindow(search, routes, { dark = false } = {}) {
   const w = dom.window, crm = fakeCrm(routes);
   w.fetch = crm.fetch; w.confirm = () => true; w.close = () => { w.closed_ = true; };
   w.chrome = extChrome((m) => (m.dst === "sw" && m.type === "boot" ? { base: "https://crm.test", dark } : null));
+  w.chrome.windows = { getCurrent: async () => ({ id: 77 }), remove: async (id) => { w.removed_ = id; } };
   const real = w.document.body.appendChild.bind(w.document.body);
   w.document.body.appendChild = (n) => { if (n.tagName === "SCRIPT") { w.loaded_ = n.getAttribute("src"); w.eval(read("extension/" + n.getAttribute("src"))); return n; } return real(n); };
   w.eval(read("extension/lib.js") + "\n;\n" + read("extension/passoff.js"));
@@ -229,8 +230,8 @@ test("extension: the note window shows the pass-off, saves a note, and closes it
   [...p.root.querySelectorAll("button")].find((b) => b.textContent === "Save note").click(); await tick(10);
   assert.deepEqual(p.crm.calls.find((c) => c.method === "POST").body, { text: "From the extension" });
   assert.ok(p.text().includes("Saved.") && p.text().includes("From the extension"));
-  [...p.root.querySelectorAll("button")].find((b) => b.textContent === "Close").click();
-  assert.equal(p.w.closed_, true);
+  [...p.root.querySelectorAll("button")].find((b) => b.textContent === "Close").click(); await tick(10);
+  assert.equal(p.w.removed_, 77, "Close removes the window by its id: window.close() is ignored by Chrome here");
   p.close();
 });
 
@@ -341,4 +342,9 @@ test("worker: the call window and the note window open side by side, never one o
   const [call, notes] = w.made.at;
   assert.ok(call[0] + call[2] <= notes[0], `the notes (left ${notes[0]}) start after the call window ends (${call[0] + call[2]})`);
   assert.equal(call[1], notes[1], "level with each other");
+});
+
+test("CRM: a closed panel is really not drawn (the hidden rule beats the panel's own display)", { skip: false }, () => {
+  const css = read("app/voice_agent/passoff_widget.js");
+  assert.ok(css.includes('"[hidden]{display:none !important}"'), "without this rule Close does nothing and an empty panel covers the CRM for everyone");
 });
