@@ -352,7 +352,7 @@ def _actions_prompt(jake: bool = False) -> str:
             "\"ending\" is A, B, C, D or E when one was used. \"reason\": one short line for the CRM. "
             "Add \"follow_up_when\" with the day and time the seller agreed to, and \"email\" when they gave one.\n"
             "- Live transfer (ending A only, and only when the CALL STATE note says ending A): "
-            "<say>[calm] Okay. Stay on with me, I'm bringing him on now.</say><transfer>{\"email\": \"the email they gave\"}</transfer>. "
+            "<say>[calm] Perfect. Stay right here with me, I'm getting him on the line for you now. You'll hear a little music for a few seconds while I connect him.</say><transfer>{\"email\": \"the email they gave\"}</transfer>. "
             "The system dials the specialist. If he joins, the system introduces him and you are done. If he does not, the system tells you, "
             "and you go on with ending B.\n"
             "- Voicemail greeting, an automated message, or a call-screening assistant: write only "

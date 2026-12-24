@@ -363,7 +363,7 @@ def _num_var(vars_: dict, key: str, default: float) -> float:
 BRIEF_RENDER_SECS = 8.0     # how long the voice may take to render the specialist's summary before it is skipped
 BRIEF_WAIT_TEXT = "Okay, he's on. Give me just a few seconds to fill him in, so you don't have to repeat yourself."
 # The seller is never left in silence while the specialist rings or is being briefed: a short line every few seconds.
-HOLD_FIRST_SECS = 5.0       # the first line, this long after "I'm bringing him on now"
+HOLD_FIRST_SECS = 8.0       # the first line, this long after "I'm getting him on the line for you now" (the music starts at once)
 HOLD_EVERY_SECS = 10.0      # then one this often, over the hold music
 HOLD_RING_LINES = ["He's just picking up, {name}. One moment.", "Still ringing him, {name}. Thanks for holding."]
 HOLD_BRIEF_LINES = ["Still here, {name}. Just filling him in, a few more seconds.", "Almost done, {name}. Thanks for your patience."]

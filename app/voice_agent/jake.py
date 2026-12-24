@@ -185,8 +185,10 @@ def lead_block(lead: dict, today: _dt.date | None = None) -> str:
     ]
     if quick_test(lead):
         lines.append("SHORT TEST CALL (an internal test of the pass-off with a teammate, not a real seller): after your opener, "
-                     "ask ONLY two script questions, in the script's own words and in this order: the condition scale (all six numbers), "
-                     "then the total payoff. Skip every other script step, including the bridges. Then follow the DECISION in the call state.")
+                     "ask ONLY these two questions, one at a time, each as one short sentence, and do NOT explain the scale or read out "
+                     "what the numbers mean: first \"On a scale of 1 to 10, what condition is the house in?\", then "
+                     "\"And roughly how much do you owe on it in total?\". Take whatever number they give. Skip every other script step, "
+                     "including the bridges and the lead-ins. Then follow the DECISION in the call state.")
     return "\n".join(lines)
 
 
@@ -374,11 +376,11 @@ class JakeChecklist(Checklist):
             flag = " (borderline: flagged for the specialist)" if v is not None and v.band == "borderline" else ""
             if e == "A" and quick_test(self.lead):
                 lines.append("DECISION: pass-off" + flag + ". SHORT TEST CALL: skip the 15 to 20 minutes question and the email. Say exactly "
-                             "\"Okay. Stay on with me, I'm bringing him on now.\" and write the transfer action in the same reply. "
+                             "\"Perfect. Stay right here with me, I'm getting him on the line for you now. You'll hear a little music for a few seconds while I connect him.\" and write the transfer action in the same reply. "
                              "Do NOT say the \"[HBS], I've got…\" line yourself: the system says it when he joins.")
             elif e == "A":
                 lines.append("DECISION: pass-off" + flag + ". Use ending A. After the seller says yes, get the email and say it back, "
-                             "say \"Okay. Stay on with me, I'm bringing him on now.\" and write the transfer action. "
+                             "say \"Perfect. Stay right here with me, I'm getting him on the line for you now. You'll hear a little music for a few seconds while I connect him.\" and write the transfer action. "
                              "Do NOT say the \"[HBS], I've got…\" line yourself: the system says it when he joins.")
             else:
                 why = "the specialist did not pick up" if self.transfer_failed else "no closer is free right now"
