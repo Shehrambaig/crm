@@ -58,6 +58,7 @@ async function micAllowed() {
   try { return (await navigator.permissions.query({ name: "microphone" })).state === "granted"; } catch (e) { return false; }
 }
 
+let lastExpired = 0;
 async function connect() {
   if (connecting) return;                       // one attempt at a time: overlapping ones only add load
   connecting = true;
@@ -82,11 +83,16 @@ async function connectOnce() {
   try {
     if (device) { device.updateToken(cfg.twilio_token); if (device.state !== "registered") await device.register(); }
     else {
-      device = new Twilio.Device(cfg.twilio_token, { closeProtection: false, codecPreferences: ["opus", "pcmu"] });
+      device = new Twilio.Device(cfg.twilio_token, { closeProtection: false, codecPreferences: ["opus", "pcmu"], logLevel: "silent" });   // its problems reach us through the "error" event and are reported from there
       device.on("registered", () => { state.registered = true; state.error = ""; state.lineError = ""; tries = 0; publish(); beat(); applyAudio(); });
       device.on("unregistered", () => { state.registered = false; publish(); if (!call) retry(Math.min(120000, 10000 * 2 ** tries++)); });   // get the line back, backing off
       // the reason the line is down stays on screen until the line is back (a retry must not wipe it)
-      device.on("error", (e) => { state.lineError = ((e && e.code) ? e.code + ": " : "") + ((e && e.message) || String(e)); state.error = state.lineError; publish(); if (self.crmReport) crmReport("phone line", state.lineError); });
+      device.on("error", (e) => {
+        // 20104: the line's pass expired, which is what happens when the computer sleeps past its renewal.
+        // Not a fault: fetch a new pass now and say nothing, unless it keeps happening.
+        if (e && e.code === 20104 && Date.now() - lastExpired > 60000) { lastExpired = Date.now(); if (!call) { clearTimeout(tokenTimer); tokenTimer = null; setTimeout(connect, 0); } return; }
+        state.lineError = ((e && e.code) ? e.code + ": " : "") + ((e && e.message) || String(e)); state.error = state.lineError; publish(); if (self.crmReport) crmReport("phone line", state.lineError);
+      });
       device.on("tokenWillExpire", () => connect());
       device.on("incoming", onIncoming);
       await device.register();
@@ -281,6 +287,16 @@ async function transfer(m) {
   return ask(post("/api/calls/transfer", { call_sid: sid, to_number: m.number || undefined, to_email: m.email || undefined, in_call_number: c.number || undefined }));
 }
 
+// The call status picked after a call ("No Answer", "Left VM" ...): saved on the call's log, which the CRM
+// copies to the Podio communication item.
+async function saveStatus(m) {
+  const sid = (m.call && m.call.sid) || m.sid || (state.call && state.call.sid);
+  const text = String(m.status || "").trim().slice(0, 40);
+  if (!sid) return { ok: false, error: "This call has no log to save the status on." };
+  if (!text) return { ok: false, error: "Pick a status." };
+  return ask(post("/api/calls/" + encodeURIComponent(sid) + "/log", { status_text: text }));
+}
+
 async function saveNote(m) {
   const c = m.call || state.call;                      // the call window passes the ended call, so a note can be saved after hang-up
   if (!c) return { ok: false, error: "No call to add the note to." };
@@ -314,6 +330,7 @@ async function handle(m) {
     case "leave": return leave();
     case "transfer": return transfer(m);
     case "note": return saveNote(m);
+    case "callStatus": return saveStatus(m);
     case "dnc": return ask(post("/api/voice-agent/ext/dnc", { phone: m.phone, reason: m.reason || "" }));
     case "clearNotice": state.notice = null; publish(); return { ok: true };
     case "devices": return listDevices();

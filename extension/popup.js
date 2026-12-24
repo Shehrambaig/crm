@@ -18,9 +18,30 @@ function show(name) {
 }
 for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => { openThread = null; show(b.dataset.tab); });
 
+// Signed out: one screen that says so and opens the CRM's sign-in, instead of a dialer that cannot dial.
+let signinShown = false;
+function signin(out) {
+  const box = $("signin");
+  document.body.classList.toggle("out", out);
+  box.hidden = !out;
+  if (out === signinShown) return;
+  signinShown = out;
+  if (!out) { box.replaceChildren(); show(tab); return; }
+  const msg = h("div.small.mute", { text: "" });
+  box.replaceChildren(
+    h("img", { src: "icons/icon_128.png", alt: "", width: 72, height: 72 }),
+    h("h1", { text: "Welcome back" }),
+    h("div.mute", { text: "Sign in to the CRM and your phone line connects by itself." }),
+    h("button.big.blue", { text: "Sign in to the CRM", onclick: () => chrome.tabs.create({ url: BASE + "/auth/signin" }) }),
+    h("button.link", { text: "I've signed in. Check again", onclick: async () => { msg.textContent = "Checking…"; await phone("refresh"); setTimeout(() => { if (signinShown) msg.textContent = "Still signed out. Sign in on the CRM tab first."; }, 2500); } }),
+    msg,
+    h("div.small.mute.foot", { text: "CRM Phone v" + chrome.runtime.getManifest().version }));
+}
+
 function chrome_state(s) {
   if (!s || s.ok === false) return;
   S = s;
+  signin(s.signedIn === false && s.online !== false);
   const c = s.call;
   $("callBanner").hidden = !c;
   if (c) { $("callBanner").className = "banner" + (c.status === "ringing" ? " ring" : "");
@@ -129,9 +150,26 @@ async function loadCalls(body) {
     const name = (x.lead && (x.lead.title || "").split("·")[0].trim()) || fmtPhone(x.other_number) || "Unknown";
     const leadId = x.lead && x.lead.podio_item_id;
     return h("li", {}, h("span.dir." + (missed ? "missed" : inbound ? "in" : "out"), { text: inbound ? "↙" : "↗", title: (inbound ? "Incoming" : "Outgoing") + (missed ? ", not answered" : "") }),
-      h("div.grow", {}, h("div.t", { text: name }), h("div.t.small.mute", { text: [x.lead ? fmtPhone(x.other_number) : "", x.outcome || x.status || "", x.duration_secs ? clock(x.duration_secs) : "", ago(x.at)].filter(Boolean).join(" · ") })),
-      x.other_number ? actions(x.other_number, x.lead ? name : "", leadId) : null);
+      h("div.grow", {}, h("div.t", { text: name }), h("div.t.small.mute", { text: [x.lead ? fmtPhone(x.other_number) : "", x.disposition || x.outcome || x.status || "", x.duration_secs ? clock(x.duration_secs) : "", ago(x.at)].filter(Boolean).join(" · ") })),
+      x.other_number ? actions(x.other_number, x.lead ? name : "", leadId) : null,
+      /^CA/.test(x.sid || "") ? h("button.mini", { text: x.notes ? "Note ✓" : "Note", "aria-label": "Add a note to this call", onclick: (e) => { e.stopPropagation(); noteBox(e.target.closest("li"), x); } }) : null,
+      x.notes ? h("div.small.mute.wide", { text: "Note: " + x.notes }) : null);
   })));
+}
+// A note typed under a past call: saved on that call's log (and so on its Podio communication item).
+function noteBox(li, x) {
+  const old = li.querySelector(".notebox"); if (old) { old.remove(); return; }
+  const ta = h("textarea", { rows: 2, placeholder: "Note for this call…", "aria-label": "Call note" }); ta.value = x.notes || "";
+  const msg = h("span.small.mute", { text: "" });
+  const save = h("button.mini.blue", { text: "Save", onclick: async () => {
+    if (!ta.value.trim()) { msg.textContent = "The note is empty."; return; }
+    save.disabled = true;
+    const r = await crm("/api/calls/" + encodeURIComponent(x.sid) + "/log", { notes: ta.value.trim() });
+    save.disabled = false;
+    if (r.ok) { x.notes = ta.value.trim(); show("recent"); } else msg.textContent = r.error || "The note was not saved.";
+  } });
+  li.append(h("div.notebox.wide", {}, ta, h("div.row.tight", {}, msg, save)));
+  ta.focus();
 }
 async function loadMissed(body) {
   const r = await crm("/api/inbox/missed");

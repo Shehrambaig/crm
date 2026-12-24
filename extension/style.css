@@ -76,3 +76,14 @@ html.dark .bar { background:var(--paper); } .bar { background:var(--paper); }
 .steps li.bad span:first-child { color:var(--stop); font-weight:600; } .steps li span:last-child { flex:none; }
 .savednote { padding:6px 0; border-bottom:1px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere; }
 #notes { margin-bottom:8px; }
+
+/* ---- 0.2.8: signed-out screen, after-call status, a note on a past call ---- */
+body.popup.out .tabs, body.popup.out #view, body.popup.out .banner, body.popup.out #notice { display:none; }
+.signin { display:flex; flex-direction:column; align-items:center; text-align:center; gap:12px; padding:56px 28px 24px; min-height:540px; box-sizing:border-box; }
+.signin[hidden] { display:none; }
+.signin img { border-radius:18px; } .signin h1 { font-size:24px; margin:10px 0 0; } .signin button.big { flex:none; width:100%; margin-top:14px; } .signin .foot { margin-top:auto; }
+.after { padding:12px 16px 0; } .after[hidden] { display:none; } .after h2 { margin-top:10px; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:6px; } .chips button { padding:6px 10px; font-size:13px; border-radius:16px; }
+.chips button[aria-pressed=true] { background:var(--go); border-color:var(--go); color:#fff; }
+.pair { display:flex; gap:8px; } .after .pair button { flex:1; }
+.list li { flex-wrap:wrap; } .wide { flex-basis:100%; } .notebox textarea { margin:6px 0; }

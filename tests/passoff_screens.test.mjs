@@ -181,7 +181,9 @@ test("CRM: a thin deal, a dead deal and a deal check without numbers each read c
 
 // ------------------------------------------------------------------ the extension's screens
 function extChrome(onMessage) {
-  return { runtime: { sendMessage: async (m) => onMessage(m), onMessage: { addListener() {} }, getURL: (p) => "chrome-extension://x/" + p } };
+  const heard = [], tabs = [];
+  return { heard, tabs_: tabs, runtime: { sendMessage: async (m) => onMessage(m), onMessage: { addListener(f) { heard.push(f); } }, getURL: (p) => "chrome-extension://x/" + p, getManifest: () => ({ version: "9.9.9" }) },
+    tabs: { create: async (o) => { tabs.push(o.url); } }, storage: { local: { get: async (d) => d, set: async () => {} } } };
 }
 async function extPage(html, scripts, { search = "", routes = {}, onMessage = () => null } = {}) {
   const dom = new JSDOM(read(html).replace(/<script[^>]*><\/script>/g, "").replace(/<link[^>]*>/g, ""), { url: "chrome-extension://x/" + html.split("/").pop() + search, runScripts: "outside-only", pretendToBeVisual: true });
@@ -190,7 +192,8 @@ async function extPage(html, scripts, { search = "", routes = {}, onMessage = ()
   w.chrome = extChrome((m) => { sent.push(m); return onMessage(m); });
   w.eval(scripts.map(read).join("\n;\n"));
   await tick(20);
-  return { w, crm, sent, text: () => w.document.body.textContent, $: (id) => w.document.getElementById(id), close: () => dom.window.close() };
+  const push = async (state) => { for (const f of w.chrome.heard) f({ src: "phone", type: "state", state }); await tick(10); };
+  return { w, crm, sent, push, tabs: w.chrome.tabs_, text: () => w.document.body.textContent, $: (id) => w.document.getElementById(id), close: () => dom.window.close() };
 }
 const boot = (m) => (m.dst === "sw" && m.type === "boot" ? { base: "https://crm.test", dark: false } : null);
 
@@ -407,4 +410,87 @@ test("extension: every page and the background worker load the reporter first", 
   }
   const sw = read("extension/sw.js");
   assert.ok(sw.includes('importScripts("report.js")') && sw.indexOf("importScripts") < sw.indexOf("const DEFAULT_BASE"));
+});
+
+// ------------------------------------------------------------------ 0.2.8: signed out, after the call, a note on a past call
+const POPUP = ["extension/lib.js", "extension/popup.js"];
+const phoneState = (extra = {}) => ({ signedIn: true, registered: true, micOk: true, online: true, serverOk: true, available: true, callerIds: {}, unread: {}, call: null, ...extra });
+const popupMsg = (state) => (m) => boot(m) || (m.dst === "phone" && m.type === "getState" ? state : m.dst === "phone" && m.type === "devices" ? { mics: [], speakers: [], chosen: {} } : { ok: true });
+
+test("popup: signed out shows one sign-in screen, not a dialer; signing in brings the dialer back", { skip }, async () => {
+  const p = await extPage("extension/popup.html", POPUP, { onMessage: popupMsg(phoneState({ signedIn: false, registered: false })) });
+  const box = p.$("signin");
+  assert.equal(box.hidden, false);
+  assert.ok(p.w.document.body.classList.contains("out"), "the tabs and the dialer are hidden by the signed-out class");
+  for (const piece of ["Welcome back", "Sign in to the CRM", "CRM Phone v9.9.9"]) assert.ok(box.textContent.includes(piece), piece);
+  [...box.querySelectorAll("button")].find((b) => b.textContent === "Sign in to the CRM").click(); await tick(5);
+  assert.deepEqual(p.tabs, ["https://crm.test/auth/signin"]);
+  [...box.querySelectorAll("button")].find((b) => b.textContent.startsWith("I've signed in")).click(); await tick(5);
+  assert.ok(p.sent.some((m) => m.dst === "phone" && m.type === "refresh"), "check again asks the phone to look");
+  await p.push(phoneState());
+  assert.equal(box.hidden, true); assert.ok(!p.w.document.body.classList.contains("out"));
+  assert.ok(p.$("dialTo"), "the dialer is drawn again");
+  // offline is not signed out: no sign-in screen
+  const off = await extPage("extension/popup.html", POPUP, { onMessage: popupMsg(phoneState({ signedIn: false, online: false })) });
+  assert.equal(off.$("signin").hidden, true);
+  // the style really hides the tabs when signed out, and really hides the sign-in box when signed in
+  const css = read("extension/style.css");
+  assert.ok(css.includes("body.popup.out .tabs") && css.includes(".signin[hidden] { display:none; }"));
+  p.close(); off.close();
+});
+
+test("call window: after the call it asks how it went, saves the status on that call, and offers call again and text", { skip }, async () => {
+  const live = { status: "active", kind: "outbound", number: "+17275550159", name: "Hassan", card: null, cardId: "", sid: "CA77", since: Date.now() - 65000, muted: false, held: false, members: [], lead: { id: 42 } };
+  let reply = { ok: true };
+  const p = await extPage("extension/call.html", ["extension/lib.js", "extension/call.js"], { onMessage: (m) => boot(m) || (m.dst === "phone" && m.type === "getState" ? { call: live } : m.type === "callStatus" ? reply : { ok: true }) });
+  assert.equal(p.$("after").hidden, true, "nothing about 'how did it go' while the call is live");
+  await p.push({ call: null });
+  const box = p.$("after");
+  assert.equal(box.hidden, false);
+  assert.ok(box.textContent.includes("Talked for 01:0"), box.textContent);
+  const chip = (t) => [...box.querySelectorAll(".chips button")].find((b) => b.textContent === t);
+  chip("Left VM").click(); await tick(10);
+  const sent = p.sent.find((m) => m.type === "callStatus");
+  assert.equal(sent.status, "Left VM"); assert.equal(sent.call.sid, "CA77");
+  assert.equal(chip("Left VM").getAttribute("aria-pressed"), "true"); assert.ok(box.textContent.includes("Saved: Left VM"));
+  await p.push({ call: null });                                         // a later update must not wipe the pick
+  assert.equal(chip("Left VM").getAttribute("aria-pressed"), "true");
+  reply = { ok: false, error: "The CRM said 500" };
+  chip("Callback").click(); await tick(10);
+  assert.equal(chip("Callback").getAttribute("aria-pressed"), "false"); assert.ok(box.textContent.includes("The CRM said 500"), "a failed save says so and is not shown as saved");
+  [...box.querySelectorAll("button")].find((b) => b.textContent === "Call again").click(); await tick(5);
+  assert.equal(JSON.stringify(p.sent.find((m) => m.type === "dialRequest")), JSON.stringify({ dst: "sw", type: "dialRequest", to: "+17275550159", name: "Hassan", leadId: 42 }));
+  [...box.querySelectorAll("button")].find((b) => b.textContent === "Text").click(); await tick(5);
+  assert.ok(p.sent.some((m) => m.type === "textRequest" && m.to === "+17275550159"));
+  // a new call hides it again
+  await p.push({ call: { ...live, sid: "CA78", since: Date.now() } });
+  assert.equal(box.hidden, true);
+  p.close();
+});
+
+test("popup: a past call takes a note, saved on that call; a text row has no note button", { skip }, async () => {
+  const rows = [{ type: "call", direction: "outbound", other_number: "+17275550159", sid: "CA9", at: new Date().toISOString(), disposition: "Left VM", notes: "" },
+    { type: "call", direction: "inbound", other_number: "+17275550160", sid: "", at: new Date().toISOString() }];
+  const p = await extPage("extension/popup.html", POPUP, { search: "#recent", onMessage: popupMsg(phoneState()),
+    routes: { "GET /api/calls/history?limit=40": { body: { rows } }, "POST /api/calls/CA9/log": { body: { ok: true, saved: { notes: true } } } } });
+  await tick(30);
+  const notes = [...p.w.document.querySelectorAll("button")].filter((b) => b.textContent === "Note");
+  assert.equal(notes.length, 1, "only the call with a log gets a Note button");
+  assert.ok(p.text().includes("Left VM"), "the status picked after the call shows in the list");
+  notes[0].click(); await tick(5);
+  const ta = p.w.document.querySelector(".notebox textarea");
+  [...p.w.document.querySelectorAll(".notebox button")].find((b) => b.textContent === "Save").click(); await tick(10);
+  assert.ok(p.text().includes("The note is empty."));
+  ta.value = "Call back after 5"; [...p.w.document.querySelectorAll(".notebox button")].find((b) => b.textContent === "Save").click(); await tick(30);
+  const call = p.crm.calls.find((c) => c.url === "/api/calls/CA9/log");
+  assert.ok(call && JSON.stringify(call.body) === JSON.stringify({ notes: "Call back after 5" }), JSON.stringify(p.crm.calls));
+  assert.ok(p.text().includes("Note: Call back after 5"));
+  p.close();
+});
+
+test("phone line: an expired pass is renewed at once and quietly; other line errors are still reported", { skip: false }, () => {
+  const src = read("extension/offscreen.js");
+  const i = src.indexOf('device.on("error"'), block = src.slice(i, src.indexOf('device.on("tokenWillExpire"'));
+  assert.ok(/e\.code === 20104[^\n]*setTimeout\(connect, 0\)[^\n]*return;/.test(block), "20104 reconnects and returns before the report");
+  assert.ok(block.indexOf("return;") < block.indexOf('crmReport("phone line"'));
 });

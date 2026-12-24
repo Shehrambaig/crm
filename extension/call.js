@@ -18,13 +18,13 @@ function render(s) {
   if (s.notice && Date.now() - s.notice.at < 15000) say(s.notice.text);
   if (!c) {
     $("kind").textContent = cur ? "Call ended" : "No call"; $("timer").textContent = "";
-    $("controls").replaceChildren(); showPanel("");
+    $("controls").replaceChildren(); showPanel(""); afterCall();
     // stay open while a note is being written; otherwise close after 30 s
     if (cur && !closing) closing = setInterval(() => { if (!noteDirty && !$("note").value.trim()) window.close(); }, 30000);
     bar.append(h("button.big", { text: "Close", onclick: () => window.close() }));
     return;
   }
-  clearInterval(closing); closing = null;
+  clearInterval(closing); closing = null; $("after").hidden = true; afterFor = null;
   if (!cur || cur.since !== c.since && cur.sid !== c.sid) { $("note").value = ""; $("noteMsg").textContent = ""; say(""); }
   cur = c;
   const card = c.card || {};
@@ -55,6 +55,33 @@ function render(s) {
     if (others || c.kind === "passoff") bar.append(h("button.big", { text: "Leave call", title: "Leave the call to the people you added", disabled: !on, onclick: () => act("leave") }));
     bar.append(h("button.big.stop", { text: "Hang up", onclick: () => tell("hangup") }));
   }
+}
+
+// ---- after the call: how it went, and the next step ---------------------------------------------
+const STATUSES = ["Answered", "No Answer", "Left VM", "Callback", "Appt Set", "Not Interested", "Wrong Number"];
+let afterFor = null;
+function afterCall() {
+  const box = $("after");
+  if (!cur) { box.hidden = true; return; }
+  if (afterFor === cur) return;                 // already drawn for this call: a state update must not wipe the picked status
+  afterFor = cur;
+  const c = cur, number = (c.card && c.card.phone) || c.number, name = (c.card && c.card.seller) || c.name || "";
+  const talked = c.status === "active" ? Math.max(0, Math.floor((Date.now() - c.since) / 1000)) : 0;
+  const msg = h("div.small.mute", { text: c.sid ? "" : "This call has no log, so a status can't be saved on it." });
+  const pick = async (b, status) => {
+    for (const x of b.parentNode.children) x.setAttribute("aria-pressed", "false");
+    const r = await tell("callStatus", { status, call: c });
+    if (r && r.ok) { b.setAttribute("aria-pressed", "true"); msg.textContent = "Saved: " + status; }
+    else msg.textContent = (r && r.error) || "The status was not saved.";
+  };
+  box.replaceChildren(
+    h("div.small.mute", { text: talked ? "Talked for " + clock(talked) : "Not connected" }),
+    h("h2", { text: "How did it go?" }),
+    h("div.chips", {}, STATUSES.map((s) => h("button", { text: s, "aria-pressed": "false", disabled: !c.sid, onclick: (e) => pick(e.target, s) }))), msg,
+    number ? h("div.pair", { style: "margin-top:12px" },
+      h("button.go", { text: "Call again", onclick: async () => { const r = await worker("dialRequest", { to: number, name, leadId: c.lead && c.lead.id }); if (!(r && r.ok)) say((r && r.error) || "The call could not start."); } }),
+      h("button.blue", { text: "Text", onclick: () => worker("textRequest", { to: number, name, leadId: c.lead && c.lead.id }) })) : null);
+  box.hidden = false;
 }
 
 // ---- the panels under the control buttons ---------------------------------------------------
