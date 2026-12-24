@@ -2578,7 +2578,7 @@ def test_live_transfer_moves_the_seller_only_after_a_person_answers(monkeypatch)
         return ok, calls, events
 
     ok, calls, events = asyncio.run(go([{"status": "ringing"}, {"status": "in-progress", "answered_by": "human"}], intro=b"\xff" * 800))
-    assert ok and ("POST", "/Calls/CAseller.json", {"Twiml": xfer.conference_twiml("jake-1")}) in calls
+    assert ok and ("POST", "/Calls/CAseller.json", {"Twiml": xfer.seller_twiml("jake-1")}) in calls
     assert calls[0][2]["MachineDetection"] == "Enable" and "transfer_intro_played" in events
     ann = next(c for c in calls if c[1] == "/Conferences/CF1.json")[2]["AnnounceUrl"]
     token = ann.rsplit("/", 1)[1]

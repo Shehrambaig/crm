@@ -2103,7 +2103,8 @@ class CallSession:
             ok = bool(to) and await xfer.warm_transfer(
                 seller_call_sid=self.call_sid, to=to, from_=self.transfer_from,
                 room=f"jake-{self.id}", intro_ulaw=self.pre.get("transfer_intro"),
-                on_event=ev, before_move=before_move, brief_ulaw=brief, on_answered=on_answered, on_landed=on_landed)
+                on_event=ev, before_move=before_move, brief_ulaw=brief, on_answered=on_answered, on_landed=on_landed,
+                specialist_name=hbs)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001

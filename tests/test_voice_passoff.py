@@ -737,3 +737,28 @@ def test_when_the_specialist_is_lost_jake_is_told_to_say_so_and_book_a_time(monk
     c.transfer_live = True
     c.ending = lambda: "A"
     assert "ANSWER what they actually asked" in c.note() and "Ali is our Home Buying Specialist" in c.note()
+
+
+def test_a_seller_whose_specialist_drops_after_joining_is_told_and_not_cut_off_in_silence(monkeypatch):
+    """Call 50: the specialist said two words and hung up; the seller's line just went dead."""
+    x = xfer.seller_twiml("jake-1", "Ali")
+    assert x.startswith("<Response><Dial><Conference") and x.index("</Dial>") < x.index("<Say")   # heard only once the room has closed
+    assert "the call with Ali got disconnected" in x and "Ali will call you right back on this number" in x and x.endswith("<Hangup/></Response>")
+    assert "Our specialist will call you right back" in xfer.seller_twiml("jake-1")
+    odd = xfer.seller_twiml("jake-1", "A<b>&\n" + "x" * 100)
+    import xml.dom.minidom
+    xml.dom.minidom.parseString(odd)                                    # a strange name cannot break the instructions
+    assert "<b>" not in odd
+    t = Twilio(answered_by="human", brief_polls=1)
+    monkeypatch.setattr(xfer.tw, "_rest", t.rest)
+    monkeypatch.setattr(xfer.tw, "hangup_call", t.hang)
+    monkeypatch.setattr(xfer.tw, "public_url", lambda p: "https://x.test" + p)
+    monkeypatch.setattr(xfer, "host_audio", lambda b: "tok")
+
+    async def go():
+        return await xfer.warm_transfer(seller_call_sid="CAseller", to="+15555550101", from_="+15555550102", room="jake-1", intro_ulaw=None,
+                                        on_event=lambda k, **kw: None, poll=0.01, brief_ulaw=b"\xff" * 800, specialist_name="Ali")
+    assert asyncio.run(go()) is True
+    moved = [c for c in t.log if c[0] == "POST" and c[1] == "/Calls/CAseller.json"]
+    assert moved[0][2]["Twiml"] == xfer.seller_twiml("jake-1", "Ali")
+    assert "<Say" not in t.log[0][2]["Twiml"]                           # the specialist's own side is unchanged

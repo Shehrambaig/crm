@@ -57,6 +57,19 @@ def conference_twiml(name: str) -> str:
             f"{name}</Conference></Dial></Response>")
 
 
+def seller_twiml(name: str, specialist: str = "") -> str:
+    """The seller's side of the room. If the specialist's call drops (after two words or after twenty
+    minutes), the room closes; the seller is then NOT cut off in silence: Twilio carries on to the next
+    line here and tells them the specialist will call straight back. A seller who hangs up never hears it."""
+    from xml.sax.saxutils import escape
+    who = escape(" ".join(str(specialist or "").split())[:40]) or "Our specialist"
+    return ("<Response><Dial><Conference beep=\"false\" startConferenceOnEnter=\"true\" endConferenceOnExit=\"true\">"
+            f"{name}</Conference></Dial>"
+            f"<Pause length=\"1\"/><Say voice=\"Polly.Matthew-Neural\">Sorry about that, it looks like the call with {who} got disconnected. "
+            f"{who} will call you right back on this number in the next few minutes. Thank you for your patience.</Say>"
+            "<Pause length=\"1\"/><Hangup/></Response>")
+
+
 def amd_result(call_sid: str, answered_by: str) -> None:
     """Twilio's verdict on who answered a specialist's phone (human, machine_start, fax, unknown). It
     arrives a few seconds into the call, so the summary does not have to wait for it."""
@@ -93,7 +106,7 @@ async def _in_room(room: str, call_sid: str) -> bool:
 
 async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str, intro_ulaw: bytes | None,
                         on_event=lambda *a, **k: None, before_move=None, poll: float = 1.0,
-                        brief_ulaw: bytes | None = None, on_answered=None, on_landed=None) -> bool:
+                        brief_ulaw: bytes | None = None, on_answered=None, on_landed=None, specialist_name: str = "") -> bool:
     """True once the seller and the specialist are in the conference. False = nobody answered (or the
     specialist left before the seller joined); the seller's call was not touched.
 
@@ -133,7 +146,7 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
     try:
         return await _after_dial(sid=sid, seller_call_sid=seller_call_sid, room=room, intro_ulaw=intro_ulaw, on_event=on_event,
                                  before_move=before_move, poll=poll, browser=browser, brief_token=brief_token, brief_secs=brief_secs,
-                                 lead=lead, on_answered=on_answered, on_landed=on_landed)
+                                 lead=lead, on_answered=on_answered, on_landed=on_landed, specialist_name=specialist_name)
     except asyncio.CancelledError:
         # The seller hung up while the specialist was ringing or hearing the summary (call 48: the specialist
         # was left in an empty room with hold music, long after the seller had gone). Tell them and end their call.
@@ -162,7 +175,7 @@ async def _seller_left(sid: str, on_event) -> None:
 
 
 async def _after_dial(*, sid, seller_call_sid, room, intro_ulaw, on_event, before_move, poll, browser, brief_token, brief_secs,
-                      lead, on_answered, on_landed) -> bool:
+                      lead, on_answered, on_landed, specialist_name="") -> bool:
     answered_at, ok = None, False
     deadline = time.monotonic() + RING_SECS + 12
     while time.monotonic() < deadline:
@@ -240,7 +253,7 @@ async def _after_dial(*, sid, seller_call_sid, room, intro_ulaw, on_event, befor
     if before_move:
         await before_move()
     try:
-        await tw._rest("POST", f"/Calls/{seller_call_sid}.json", {"Twiml": conference_twiml(room)})
+        await tw._rest("POST", f"/Calls/{seller_call_sid}.json", {"Twiml": seller_twiml(room, specialist_name)})
     except Exception as e:  # noqa: BLE001
         on_event("transfer_move_failed", error=str(e)[:160])
         await _seller_left(sid, on_event)            # the seller's call could not be moved: almost always because it is over
