@@ -2073,6 +2073,7 @@ class CallSession:
                 bed = (self.playout.bed, self.playout.bed_pos)
                 self.playout.bed, self.playout.bed_pos = hold_music(), 0
                 self.playout.bed_off_under_voice = True
+                self.playout.voice_bed = bed[0] or None
                 self._ev("transfer_hold_music")
             except Exception as e:  # noqa: BLE001 - no music is not a reason to stop a transfer
                 log.warning("hold music failed: %s", e)
@@ -2117,6 +2118,7 @@ class CallSession:
             if bed and self.playout:              # the specialist was not reached: back to the normal line for the rest of the call
                 self.playout.bed, self.playout.bed_pos = bed
                 self.playout.bed_off_under_voice = False
+                self.playout.voice_bed = None
         if ok:
             await self._shutdown("transfer")
             return

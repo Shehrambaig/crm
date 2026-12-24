@@ -309,6 +309,7 @@ class Playout:
         self.on_mark = None  # callback(label)
         self.bed = ambience()
         self.bed_off_under_voice = False    # True while the bed is hold music: it gives way to the voice
+        self.voice_bed: list[bytes] | None = None   # what sits under the voice meanwhile: the call's normal room tone
         self.bed_pos = 0
         self.frames_sent = 0
         self.t0: float | None = None
@@ -510,7 +511,10 @@ class Playout:
                         if self.gain * fade < 0.995:
                             v = g711.scale_ulaw(v, self.gain * fade)
                         # hold music stops while Jake is speaking (call 46: the two were mixed and hard to follow)
-                        frame = v if self.bed_off_under_voice else g711.mix_ulaw(v, self.bed[self.bed_pos])
+                        # ...and his voice keeps the same faint room tone under it as in the rest of the call, so he does
+                        # not sound like a different person (call 51: "the one who speaks during the music seems different").
+                        under = (self.voice_bed[self.bed_pos % len(self.voice_bed)] if self.voice_bed else None) if self.bed_off_under_voice else self.bed[self.bed_pos]
+                        frame = g711.mix_ulaw(v, under) if under is not None else v
                         is_voice = True
                         self.last_voice_frame_at = self.t0 + (self.frames_sent + 1) * 0.02
                         # shift mark offsets

@@ -600,6 +600,7 @@ def test_the_seller_hears_hold_music_during_the_wait_and_the_normal_line_comes_b
     async def fake_transfer(**kw):
         seen["during"] = sess_box[0].playout.bed
         seen["voice_only"] = sess_box[0].playout.bed_off_under_voice
+        seen["under_voice"] = sess_box[0].playout.voice_bed
         return False                                                    # voicemail / no answer
     monkeypatch.setattr(xfer, "warm_transfer", fake_transfer)
     sess_box = []
@@ -616,7 +617,8 @@ def test_the_seller_hears_hold_music_during_the_wait_and_the_normal_line_comes_b
         return sess
     sess = asyncio.run(go())
     assert seen["during"] is music and seen["voice_only"] is True      # and the music gives way when Jake speaks
-    assert sess.playout.bed_off_under_voice is False
+    assert sess.playout.bed_off_under_voice is False and sess.playout.voice_bed is None
+    assert seen["under_voice"] == ["room tone"]                         # Jake's voice keeps the call's normal room tone, so he sounds the same
     assert sess.playout.bed == ["room tone"] and sess.playout.bed_pos == 7
 
 
