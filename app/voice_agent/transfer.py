@@ -57,16 +57,21 @@ def conference_twiml(name: str) -> str:
             f"{name}</Conference></Dial></Response>")
 
 
+# What the seller hears if the specialist's call drops after they were joined. It makes no promise of a
+# call back (user decision 2026-12-25). {who} is the specialist's first name.
+DROPPED_TEXT = ("Sorry about that, it looks like the call with {who} got disconnected. "
+                "Everything you told us is saved, so you won't have to repeat any of it. Thank you for your patience.")
+
+
 def seller_twiml(name: str, specialist: str = "") -> str:
     """The seller's side of the room. If the specialist's call drops (after two words or after twenty
     minutes), the room closes; the seller is then NOT cut off in silence: Twilio carries on to the next
-    line here and tells them the specialist will call straight back. A seller who hangs up never hears it."""
+    line here and tells them what happened. A seller who hangs up never hears it."""
     from xml.sax.saxutils import escape
     who = escape(" ".join(str(specialist or "").split())[:40]) or "Our specialist"
     return ("<Response><Dial><Conference beep=\"false\" startConferenceOnEnter=\"true\" endConferenceOnExit=\"true\">"
             f"{name}</Conference></Dial>"
-            f"<Pause length=\"1\"/><Say voice=\"Polly.Matthew-Neural\">Sorry about that, it looks like the call with {who} got disconnected. "
-            f"{who} will call you right back on this number in the next few minutes. Thank you for your patience.</Say>"
+            f"<Pause length=\"1\"/><Say voice=\"Polly.Matthew-Neural\">{escape(DROPPED_TEXT).replace('{who}', who)}</Say>"
             "<Pause length=\"1\"/><Hangup/></Response>")
 
 

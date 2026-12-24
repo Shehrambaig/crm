@@ -743,12 +743,14 @@ def test_when_the_specialist_is_lost_jake_is_told_to_say_so_and_book_a_time(monk
 
 def test_a_seller_whose_specialist_drops_after_joining_is_told_and_not_cut_off_in_silence(monkeypatch):
     """Call 50: the specialist said two words and hung up; the seller's line just went dead."""
+    import xml.dom.minidom
     x = xfer.seller_twiml("jake-1", "Ali")
     assert x.startswith("<Response><Dial><Conference") and x.index("</Dial>") < x.index("<Say")   # heard only once the room has closed
-    assert "the call with Ali got disconnected" in x and "Ali will call you right back on this number" in x and x.endswith("<Hangup/></Response>")
-    assert "Our specialist will call you right back" in xfer.seller_twiml("jake-1")
+    assert "the call with Ali got disconnected" in x and "Everything you told us is saved" in x and x.endswith("<Hangup/></Response>")
+    assert "call you" not in x and "call back" not in x                 # no promise of a call back
+    assert "the call with Our specialist got disconnected" in xfer.seller_twiml("jake-1")
+    xml.dom.minidom.parseString(x)
     odd = xfer.seller_twiml("jake-1", "A<b>&\n" + "x" * 100)
-    import xml.dom.minidom
     xml.dom.minidom.parseString(odd)                                    # a strange name cannot break the instructions
     assert "<b>" not in odd
     t = Twilio(answered_by="human", brief_polls=1)
