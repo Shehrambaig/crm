@@ -267,6 +267,11 @@ _OPEN_PREFIX = (
     # lines the gate answered 401 and the introduction was never played.
     "/api/voice-agent/audio/",
     "/api/voice-agent/announce/",
+    # Twilio reports a finished pass-off recording here, and the recording links written into Podio play
+    # from here. Neither caller has a cookie: each address carries a signature this CRM made (checked in
+    # the handler), the same way /api/twilio/hooks/rec-play works.
+    "/api/voice-agent/recording/",
+    "/api/voice-agent/rec-play/",
 )
 
 

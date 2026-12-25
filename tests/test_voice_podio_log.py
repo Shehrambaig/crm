@@ -249,3 +249,13 @@ def test_recording_ready_and_play_link_take_only_a_link_we_signed(monkeypatch, t
     r = c.get("/api/voice-agent/rec-play/abc123?exp=9&sig=good")
     assert r.status_code == 200 and r.content == b"RIFFdata" and r.headers["content-type"].startswith("audio/wav")
     assert c.get("/api/voice-agent/rec-play/..%2Fsecret?exp=9&sig=good").status_code in (403, 404)
+
+
+def test_the_two_addresses_are_open_to_callers_without_a_sign_in():
+    """The CRM's gate answers 401 to anything under /api/ that is not listed. Twilio and a Podio link have
+    no cookie, so without these two entries the recording was never reported and no link played (seen live)."""
+    import re
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1].joinpath("app/main.py").read_text()
+    block = src[src.index("_OPEN_PREFIX = ("):src.index('@app.middleware("http")')]
+    assert '"/api/voice-agent/recording/",' in block and '"/api/voice-agent/rec-play/",' in block
