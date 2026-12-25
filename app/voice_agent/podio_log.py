@@ -148,13 +148,10 @@ def note_parts(call: dict, base_url: str = "") -> list[dict]:
                       "plain": "Transfer steps: " + " / ".join(f"{t} ({c})" + (" - FAILED" if bad else "") for c, t, bad in rows)})
     for n in po.get("notes") or []:
         parts.append(_row(f"Note from {n.get('by') or 'the specialist'}", n.get("text")))
-    rec = recording_part(call)
-    if rec:
-        parts.append(rec)
-    if base_url and po:
-        url = f"{base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}"
-        parts.append({"kind": "link", "url": url, "text": "Open the notes, steps and recording in the CRM (sign-in needed)",
-                      "plain": f"Notes, steps and recording (CRM sign-in needed): {url}"})
+    url = f"{base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}" if base_url and po else ""
+    links = links_part(call, url, "Notes, steps and recording in the CRM (sign-in needed)", "Notes, steps and recording (CRM sign-in needed)")
+    if links:
+        parts.append(links)
     return parts
 
 
@@ -185,13 +182,10 @@ def passoff_parts(call: dict, base_url: str = "") -> list[dict]:
         parts.append(_decision_row(note))
     for n in po.get("notes") or []:
         parts.append(_row(f"Note from {n.get('by') or who}", n.get("text")))
-    rec = recording_part(call)
-    if rec:
-        parts.append(rec)
-    if base_url:
-        url = f"{base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}"
-        parts.append({"kind": "link", "url": url, "text": "Open the notes and transfer steps in the CRM (sign-in needed)",
-                      "plain": f"Notes and transfer steps (CRM sign-in needed): {url}"})
+    url = f"{base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}" if base_url else ""
+    links = links_part(call, url, "Notes and transfer steps in the CRM (sign-in needed)", "Notes and transfer steps (CRM sign-in needed)")
+    if links:
+        parts.append(links)
     return parts
 
 
@@ -240,28 +234,30 @@ def as_html(parts: list[dict]) -> str:
         elif k == "steps":
             flush(); out.append(_table(["Time", "Transfer step"], [[e(c), e(t) + (" <b>FAILED</b>" if bad else "")] for c, t, bad in p["rows"]]))
         elif k == "links":
-            flush(); out.append(_table(["Recording", ""], [[f"<b>{e(label)}</b>", link_html(url, "Play")] for label, url in p["rows"]]))
-        elif k == "link":
-            flush(); out.append(f"<p>{link_html(p['url'], p['text'])}</p>")
+            flush(); out.append(_table(["Links", ""], [[f"<b>{e(label)}</b>", link_html(url, text)] for label, url, text in p["rows"]]))
     flush()
     # a blank line between two tables; nothing is ever cut mid-table (a cut would leave Podio an unclosed table)
     return "".join(x if not (i and x.startswith("<table") and out[i - 1].endswith("</table>")) else _GAP + x for i, x in enumerate(out))
 
 
-def recording_part(call: dict) -> dict | None:
-    """Both recordings of the call, on both items: whichever item someone opens, they can play the whole call."""
+def links_part(call: dict, crm_url: str = "", crm_label: str = "", crm_plain: str = "") -> dict | None:
+    """One table of everything that opens: both recordings of the call (on both items, so whichever item someone
+    opens they can play the whole call) and the CRM page. The CRM link used to sit loose under the tables."""
     po = call.get("passoff") or {}
     who = po.get("hbs") or "the specialist"
     agent = (po.get("card") or {}).get("agent") or "Jake"
-    rows = []
+    rows, plain = [], []
     if call.get("recording_link"):
-        rows.append((f"1. {agent} and the seller", call["recording_link"]))
+        rows.append((f"Recording 1: {agent} and the seller", call["recording_link"], "Play"))
     sid = (call.get("xfer_rec") or {}).get("sid")
     if sid:
-        rows.append((f"2. {agent}'s summary to {who}, then {who} and the seller", pc.recording_link(sid)))
-    if not rows:
-        return None
-    return {"kind": "links", "rows": rows, "plain": "Recordings: " + " / ".join(label for label, _ in rows)}
+        rows.append((f"Recording 2: {agent}'s summary to {who}, then {who} and the seller", pc.recording_link(sid), "Play"))
+    if rows:
+        plain.append("Recordings: " + " / ".join(label.split(": ", 1)[1] for label, _, _ in rows))
+    if crm_url:
+        rows.append((crm_label, crm_url, "Open"))
+        plain.append(f"{crm_plain}: {crm_url}")
+    return {"kind": "links", "rows": rows, "plain": "\n".join(plain)} if rows else None
 
 
 def note_text(call: dict, base_url: str = "") -> str:

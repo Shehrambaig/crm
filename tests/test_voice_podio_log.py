@@ -286,7 +286,8 @@ def test_the_note_goes_to_podio_as_a_table_with_the_problem_checks_folded_into_o
     i = rows.index(["Time", "Transfer step"])
     assert rows[i + 1:i + 3] == [["0:10", "Ringing the specialist"], ["0:33", "The seller joined the specialist"]]
     assert ["Note from Ali Hamza", "Wants to close before the sale date."] in rows
-    assert h.endswith('<p><a href="https://crm.test/api/voice-agent/passoffs/page?id=abc123">Open the notes, steps and recording in the CRM (sign-in needed)</a></p>')
+    assert rows[-2:] == [["Links", ""], ["Notes, steps and recording in the CRM (sign-in needed)", "Open"]], "the CRM link is a row of a table, not a loose line under it (asked for live)"
+    assert '<a href="https://crm.test/api/voice-agent/passoffs/page?id=abc123">Open</a></td></tr></tbody></table>' in h and h.endswith("</table>")
     # Podio draws a bare <table> with no lines at all (seen live): every table carries the bordered markup of the "(Auto)" tables
     assert h.count("<table") == h.count('<table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;border:1px solid #d0d5dd">') >= 2
     assert h.count("<td") == h.count('<td style="padding:8px 14px;border:1px solid #d0d5dd;') and "background:#f2f4f7" in h
@@ -303,13 +304,14 @@ def test_both_items_carry_both_recordings(monkeypatch):
     c = call(recording_link="https://crm.test/own?exp=1&sig=o", xfer_rec={"sid": "RE" + "a" * 32, "secs": 60, "call_sid": "CA2"})
     for h in (pl.build_fields(c, "https://crm.test")["call-notes"], pl.build_passoff_fields(c, "https://crm.test")["call-notes"]):
         rows = _cells(h)
-        i = rows.index(["Recording", ""])
-        assert rows[i + 1:i + 3] == [["1. Jake and the seller", "Play"], ["2. Jake's summary to Ali, then Ali and the seller", "Play"]]
+        i = rows.index(["Links", ""])
+        assert rows[i + 1:i + 3] == [["Recording 1: Jake and the seller", "Play"], ["Recording 2: Jake's summary to Ali, then Ali and the seller", "Play"]]
+        assert rows[i + 3][1] == "Open" and len(rows) == i + 4
         assert '<a href="https://crm.test/own?exp=1&sig=o">Play</a>' in h and '<a href="https://crm.test/rec/RE' + "a" * 32 + '?exp=1&sig=s">Play</a>' in h
     # before the pass-off recording has arrived, item 1 lists the one there is; with none, no table at all
     c["xfer_rec"] = None
-    assert _cells(pl.build_fields(c)["call-notes"])[-1] == ["1. Jake and the seller", "Play"]
-    assert "Recording" not in pl.build_fields(call())["call-notes"]
+    assert _cells(pl.build_fields(c)["call-notes"])[-1] == ["Recording 1: Jake and the seller", "Play"]
+    assert "Links" not in pl.build_fields(call())["call-notes"]
 
 
 def test_what_the_seller_said_cannot_break_the_table():
