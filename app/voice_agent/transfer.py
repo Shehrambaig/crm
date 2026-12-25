@@ -18,6 +18,7 @@ If the summary could not be rendered, steps 2 and 3 are skipped and the rest is 
 """
 from __future__ import annotations
 
+import os
 import asyncio
 import logging
 import secrets
@@ -109,6 +110,28 @@ async def _in_room(room: str, call_sid: str) -> bool:
     return False
 
 
+RECORD_PASSOFF = os.environ.get("VOICE_AGENT_RECORD_PASSOFF", "1") != "0"
+
+
+def recording_params(room: str) -> dict:
+    """Record the specialist's line from the moment they answer until they hang up: the summary Jake gives
+    them, then their conversation with the seller. One mixed track, like the CRM's other call recordings.
+    Twilio tells us when the file is ready at a link we signed ourselves (it carries the call's id), and the
+    recording then goes on the call's Podio item. Without a public address there is nowhere to be told, so
+    the call is still recorded but nothing is linked."""
+    if not RECORD_PASSOFF:
+        return {}
+    out = {"Record": "true", "RecordingChannels": "mono"}
+    try:
+        call_id = room[5:] if room.startswith("jake-") else room
+        out["RecordingStatusCallback"] = tw.public_url(tw.sign_path(f"/api/voice-agent/recording/{call_id}", ttl_secs=86400))
+        out["RecordingStatusCallbackMethod"] = "POST"
+        out["RecordingStatusCallbackEvent"] = "completed"
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str, intro_ulaw: bytes | None,
                         on_event=lambda *a, **k: None, before_move=None, poll: float = 1.0,
                         brief_ulaw: bytes | None = None, on_answered=None, on_landed=None, specialist_name: str = "") -> bool:
@@ -142,6 +165,7 @@ async def warm_transfer(*, seller_call_sid: str, to: str, from_: str, room: str,
                 # limit) was taken for a voicemail four seconds in, and the pass-off was dropped. 6 s is the most
                 # Twilio allows: only a long, unbroken greeting counts as a machine now.
                 params["MachineDetectionSpeechThreshold"] = "6000"
+        params.update(recording_params(room))
         call = await tw._rest("POST", "/Calls.json", params)
     except Exception as e:  # noqa: BLE001
         on_event("transfer_dial_failed", error=str(e)[:160])

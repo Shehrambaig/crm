@@ -67,35 +67,72 @@ def test_a_made_up_lead_or_no_lead_leaves_the_contact_out_instead_of_breaking_th
     assert "contact" not in pl.build_fields(call(lead_id="not a number"))
 
 
+def test_item_one_carries_the_play_link_of_jakes_own_recording_when_there_is_one():
+    assert "call-recording-text" not in pl.build_fields(call())
+    assert pl.build_fields(call(recording_link="https://crm.test/play"))["call-recording-text"] == "https://crm.test/play"
+
+
+def test_the_pass_off_item_is_the_specialists_call_with_their_recording_and_what_they_were_told(monkeypatch):
+    monkeypatch.setattr(pl.pc, "recording_link", lambda sid: "https://crm.test/rec/" + sid)
+    c = call(xfer_rec={"sid": "RE" + "a" * 32, "secs": 372, "call_sid": "CA2"})
+    c["passoff"]["steps"][1:1] = [{"at": 1016.0, "kind": "transfer_brief_started", "text": "Jake is giving the specialist the summary", "bad": False},
+                                  {"at": 1033.0, "kind": "transfer_brief_done", "text": "Summary finished", "bad": False}]
+    f = pl.build_passoff_fields(c, "https://crm.test")
+    assert f["call-id"] == "CA2" and f["duration"] == 372 and f["outbound-status"] == pl.pc.OUT_ANSWERED and f["type"] == pl.pc.TYPE_OUTGOING_CALL
+    assert f["call-recording-text"] == "https://crm.test/rec/RE" + "a" * 32
+    assert f["contact"] == [2890001] and f["smrtphone-number"] == "+18135550100"
+    note = f["call-notes"].split("\n")
+    assert note[0] == "Pass-off from Jake (AI voice agent) to Ali"
+    assert note[1].startswith('The recording starts with the summary Ali heard, 0:17 long: "Ali, it\'s Jake with a quick summary on Hassan.')
+    assert note[2] == "After the summary the seller joins."
+    assert "Note from Ali Hamza: Wants to close before the sale date." in note
+    # the seller hung up during the summary: the item says so instead of reading like a completed hand-over
+    c["passoff"].update(state="not_connected"); c["passoff"]["steps"] = c["passoff"]["steps"][:3] + [{"at": 1030.0, "kind": "transfer_seller_left", "text": "The seller hung up before joining", "bad": True}]
+    first = pl.passoff_note(c).split("\n")[0]
+    assert first == "Pass-off from Jake (AI voice agent) to Ali: the seller did not join (The seller hung up before joining)"
+    assert "After the summary the seller joins." not in pl.passoff_note(c)
+    # the specialist's voicemail picked up: recorded, but not an answered call
+    c["passoff"]["steps"] = [{"at": 1010.0, "kind": "transfer_dialing", "text": "Ringing the specialist", "bad": False},
+                             {"at": 1020.0, "kind": "transfer_voicemail", "text": "A voicemail answered, so the seller was kept with Jake", "bad": True}]
+    vm = pl.build_passoff_fields(c)
+    assert vm["outbound-status"] == pl.pc.OUT_BUSY_NOANSWER and vm["duration"] == 0
+    assert vm["call-notes"].split("\n")[0] == "Pass-off from Jake (AI voice agent) to Ali: the seller did not join (A voicemail answered, so the seller was kept with Jake)"
+
+
+
 # ---- the write itself: once, updated after, and never while off -------------------------------------
 class FakeDb:
     def __init__(self, row): self.row = row; self.lead = None
     def acquire(self): return self
     async def __aenter__(self): return self
     async def __aexit__(self, *a): return False
+    def _col(self, q): return "podio_item2" if "podio_item2=" in q else "podio_item"
     async def execute(self, q, *a):
-        if "podio_item=NULL" in q and self.row["podio_item"] == 0: self.row["podio_item"] = None
-        elif "SET podio_item=$2" in q: self.row["podio_item"] = a[1]
+        if "SET xfer_rec=$2" in q: self.row["xfer_rec"] = a[1]
+        elif "SET podio_ctx=$2" in q: self.row["podio_ctx"] = a[1]
+        elif "=NULL" in q:
+            if self.row[self._col(q)] == 0: self.row[self._col(q)] = None
+        elif "=$2" in q: self.row[self._col(q)] = a[1]
     async def fetchrow(self, q, *a): return dict(self.row) if a[0] == self.row["id"] else None
     async def fetchval(self, q, *a):
-        if "podio_item=0" in q:
-            if self.row["podio_item"] is None: self.row["podio_item"] = 0; return self.row["id"]
-            return None
-        return self.lead
+        col = self._col(q)
+        if self.row[col] is None: self.row[col] = 0; return self.row["id"]
+        return None
 
 
 class FakePodio:
-    def __init__(self, fail=False): self.posts, self.puts, self.fail = [], [], fail
+    def __init__(self, fail=False): self.posts, self.puts, self.fail, self.n = [], [], fail, 776
     async def post(self, path, json=None):
         await asyncio.sleep(0.01)                           # Podio takes time: a second run can arrive meanwhile
         if self.fail: raise RuntimeError("Podio said 500")
-        self.posts.append((path, json)); return {"item_id": 777}
+        self.n += 1; self.posts.append((path, json)); return {"item_id": self.n}
     async def request(self, method, path, json=None): self.puts.append((method, path, json))
 
 
 @pytest.fixture
 def rig(monkeypatch):
-    row = {k: v for k, v in call().items() if k not in ("from_number", "lead_id")} | {"podio_item": None}
+    row = {k: v for k, v in call().items() if k not in ("from_number", "lead_id")} | {"podio_item": None, "podio_item2": None, "xfer_rec": None,
+                                                                                         "podio_ctx": {"from": "+18135550100", "lead": ""}, "recording": None}
     fdb, podio = FakeDb(row), FakePodio()
     monkeypatch.setattr(pl.db, "pool", lambda: fdb)
     monkeypatch.setattr(pl, "_ddl_done", True)
@@ -103,15 +140,19 @@ def rig(monkeypatch):
     async def comms(): return podio
     async def by_phone(conn, phone): return fdb.lead
     monkeypatch.setattr(pl.pc, "_comms", comms); monkeypatch.setattr(pl.pc, "_lead_by_phone", by_phone)
+    monkeypatch.setattr(pl.pc, "recording_link", lambda sid: "https://crm.test/rec/" + sid)
     monkeypatch.setattr(pl.tw, "public_url", lambda p: "https://crm.test" + p)
+    monkeypatch.setattr(pl.tw, "sign_path", lambda p, ttl_secs=0: p + "?exp=1&sig=s")
     return fdb, podio
 
 
 def test_one_item_per_call_then_only_its_note_is_updated(rig):
     fdb, podio = rig
     fdb.lead = 2890001                                   # no lead given: found by the seller's phone
-    assert asyncio.run(pl.log_call("abc123", "+18135550100")) == "created"
-    assert len(podio.posts) == 1 and podio.posts[0][1]["fields"]["contact"] == [2890001] and fdb.row["podio_item"] == 777
+    assert asyncio.run(pl.log_call("abc123")) == "created"
+    f = podio.posts[0][1]["fields"]
+    assert len(podio.posts) == 1 and f["contact"] == [2890001] and fdb.row["podio_item"] == 777
+    assert f["smrtphone-number"] == "+18135550100", "our number comes from what was saved when the call started"
     assert asyncio.run(pl.log_call("abc123")) == "updated"
     assert len(podio.posts) == 1, "a second run never makes a second item"
     assert podio.puts[0][:2] == ("PUT", "/item/777") and list(podio.puts[0][2]["fields"]) == ["call-notes"]
@@ -132,12 +173,70 @@ def test_a_podio_failure_is_swallowed_and_the_call_can_be_logged_later(rig, monk
     assert asyncio.run(pl.log_call("nope")) == "missing"
 
 
+def test_the_pass_off_item_waits_for_its_recording_and_is_made_once(rig, tmp_path):
+    fdb, podio = rig
+    wav = tmp_path / "abc123.wav"; wav.write_bytes(b"RIFF")
+    fdb.row["recording"] = str(wav)
+    assert asyncio.run(pl.log_all("abc123")) == ("created", "none"), "no pass-off recording yet: only the call's own item"
+    assert podio.posts[0][1]["fields"]["call-recording-text"] == "https://crm.test/api/voice-agent/rec-play/abc123?exp=1&sig=s"
+    asyncio.run(pl.save_passoff_recording("abc123", {"sid": "RE" + "b" * 32, "secs": 300, "call_sid": "CA2"}))
+    assert asyncio.run(pl.log_all("abc123")) == ("updated", "created")
+    two = podio.posts[1][1]["fields"]
+    assert len(podio.posts) == 2 and two["call-id"] == "CA2" and two["duration"] == 300 and two["call-recording-text"].endswith("RE" + "b" * 32)
+    assert fdb.row["podio_item"] == 777 and fdb.row["podio_item2"] == 778
+    assert asyncio.run(pl.log_all("abc123")) == ("updated", "updated") and len(podio.posts) == 2, "Twilio telling us twice makes no third item"
+
+
 def test_nothing_is_written_while_the_switch_is_off(rig, monkeypatch):
     fdb, podio = rig
+    fdb.row["xfer_rec"] = {"sid": "RE" + "c" * 32, "secs": 9}
     monkeypatch.undo()                                    # the real switch: off unless both settings say on
     monkeypatch.delenv("VOICE_AGENT_PODIO_LOG", raising=False)
     assert pl.enabled() is False
-    assert asyncio.run(pl.log_call("abc123")) == "off" and not podio.posts and not podio.puts
+    assert asyncio.run(pl.log_all("abc123")) == ("off", "off") and not podio.posts and not podio.puts
     monkeypatch.setenv("VOICE_AGENT_PODIO_LOG", "1")
     monkeypatch.setattr(pl, "get_settings", lambda: type("S", (), {"crm_podio_comm_log": False, "podio_communications_app_token": "t"})())
     assert pl.enabled() is False, "the voice switch alone is not enough: the CRM's own Podio logging must be on too"
+
+
+# ---- the recording of the specialist's line, and the two addresses ------------------------------------
+def test_the_specialists_line_is_recorded_and_twilio_is_told_where_to_report(monkeypatch):
+    from app.voice_agent import transfer as xfer
+    monkeypatch.setattr(xfer.tw, "public_url", lambda p: "https://crm.test" + p)
+    monkeypatch.setattr(xfer.tw, "sign_path", lambda p, ttl_secs=0: p + "?exp=1&sig=s")
+    monkeypatch.setattr(xfer, "RECORD_PASSOFF", True)
+    p = xfer.recording_params("jake-abc123")
+    assert p == {"Record": "true", "RecordingChannels": "mono", "RecordingStatusCallback": "https://crm.test/api/voice-agent/recording/abc123?exp=1&sig=s",
+                 "RecordingStatusCallbackMethod": "POST", "RecordingStatusCallbackEvent": "completed"}
+    def boom(p): raise RuntimeError("no public address")
+    monkeypatch.setattr(xfer.tw, "public_url", boom)
+    assert xfer.recording_params("jake-abc123") == {"Record": "true", "RecordingChannels": "mono"}, "still recorded when there is nowhere to report to"
+    monkeypatch.setattr(xfer, "RECORD_PASSOFF", False)
+    assert xfer.recording_params("jake-abc123") == {}
+
+
+def test_recording_ready_and_play_link_take_only_a_link_we_signed(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.voice_agent import routes
+    saved, started = [], []
+    async def save(cid, rec): saved.append((cid, rec))
+    monkeypatch.setattr(routes.podio_log, "save_passoff_recording", save)
+    monkeypatch.setattr(routes.podio_log, "start", lambda cid, *a: started.append(cid))
+    monkeypatch.setattr(routes.tw, "verify_signed_path", lambda path, exp, sig: sig == "good" and path.endswith("/abc123"))
+    monkeypatch.setattr(routes, "REC_DIR", tmp_path)
+    (tmp_path / "abc123.wav").write_bytes(b"RIFFdata")
+    app = FastAPI(); app.include_router(routes.router)
+    c = TestClient(app)
+    form = {"RecordingSid": "RE" + "d" * 32, "RecordingStatus": "completed", "RecordingDuration": "372", "CallSid": "CA2"}
+    assert c.post("/api/voice-agent/recording/abc123?exp=9&sig=bad", data=form).status_code == 403 and not saved
+    assert c.post("/api/voice-agent/recording/other?exp=9&sig=good", data=form).status_code == 403, "a link signed for one call does not open another"
+    assert c.post("/api/voice-agent/recording/abc123?exp=9&sig=good", data=form).status_code == 200
+    assert saved == [("abc123", {"sid": "RE" + "d" * 32, "secs": 372, "call_sid": "CA2"})] and started == ["abc123"]
+    assert c.post("/api/voice-agent/recording/abc123?exp=9&sig=good", data={**form, "RecordingStatus": "absent"}).status_code == 200 and len(saved) == 1
+    assert c.post("/api/voice-agent/recording/abc123?exp=9&sig=good", data={**form, "RecordingSid": "../../etc"}).status_code == 200 and len(saved) == 1
+    assert c.get("/api/voice-agent/rec-play/abc123?exp=9&sig=bad").status_code == 403
+    assert c.get("/api/voice-agent/rec-play/abc123").status_code == 403
+    r = c.get("/api/voice-agent/rec-play/abc123?exp=9&sig=good")
+    assert r.status_code == 200 and r.content == b"RIFFdata" and r.headers["content-type"].startswith("audio/wav")
+    assert c.get("/api/voice-agent/rec-play/..%2Fsecret?exp=9&sig=good").status_code in (403, 404)

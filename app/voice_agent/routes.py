@@ -213,6 +213,7 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
             await c.execute(
                 "INSERT INTO crm.voice_agent_calls (id, call_sid, to_number, created_by) VALUES ($1,$2,$3,$4)",
                 sess.id, sess.call_sid, to, sess.created_by)
+        await podio_log.save_context(sess.id, from_, sess.podio_item_id)      # our number and the lead, for the call's Podio items
     except Exception:
         SESSIONS.pop(sess.id, None)
         await sess._shutdown("dial_failed")
@@ -281,6 +282,39 @@ async def status_cb(request: Request) -> dict:
             await sess._shutdown(f"twilio_{form.get('CallStatus')}")
             _spawn(_finalize(sess))
     return {"ok": True}
+
+
+@router.post("/api/voice-agent/recording/{cid}")
+async def recording_cb(cid: str, request: Request, exp: str | None = None, sig: str | None = None) -> dict:
+    """Twilio: the recording of a specialist's line (summary + conversation with the seller) is ready.
+    The link was signed by us when the specialist was rung, so only Twilio's call for that call gets in."""
+    if not cid.isalnum() or not tw.verify_signed_path(f"/api/voice-agent/recording/{cid}", exp, sig):
+        raise HTTPException(403, "bad or expired signature")
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    rec_sid, status = form.get("RecordingSid") or "", (form.get("RecordingStatus") or "").lower()
+    if status != "completed" or not re.fullmatch(r"RE[0-9a-fA-F]{32}", rec_sid):
+        log.warning("pass-off recording for %s not usable: status=%s", cid, status or "?")
+        return {"ok": True}
+    try:
+        secs = int(float(form.get("RecordingDuration") or 0))
+    except ValueError:
+        secs = 0
+    await podio_log.save_passoff_recording(cid, {"sid": rec_sid, "secs": secs, "call_sid": form.get("CallSid") or ""})
+    log.info("pass-off recording for %s ready: %s (%ss)", cid, rec_sid, secs)
+    podio_log.start(cid)
+    return {"ok": True}
+
+
+@router.get("/api/voice-agent/rec-play/{cid}")
+async def rec_play(cid: str, exp: str | None = None, sig: str | None = None):
+    """Plays the recording of the voice agent's own part of a call (seller and Jake). The links written into
+    Podio land here: a long-lived link we signed, in place of a CRM sign-in, the same as for other recordings."""
+    if not cid.isalnum() or not tw.verify_signed_path(f"/api/voice-agent/rec-play/{cid}", exp, sig):
+        raise HTTPException(403, "bad or expired signature")
+    p = REC_DIR / f"{cid}.wav"
+    if not p.exists():
+        raise HTTPException(404, "recording not available")
+    return FileResponse(p, media_type="audio/wav")
 
 
 @router.websocket("/api/voice-agent/media")
@@ -409,7 +443,7 @@ async def _finalize(sess: CallSession) -> None:
         log.exception("persist failed for %s", sess.id)
     cid, our, lead = sess.id, getattr(sess, "from_number", ""), getattr(sess, "podio_item_id", "")
     podio_log.start(cid, our, lead)                         # the call in Podio (off unless switched on)
-    postcall.start(cid, rec, metrics["duration_s"], after=lambda: podio_log.log_call(cid, our, lead))   # transcribe + extract answers in the background; then the Podio note gets them
+    postcall.start(cid, rec, metrics["duration_s"], after=lambda: podio_log.log_all(cid, our, lead))   # transcribe + extract answers in the background; then the Podio note gets them
     SESSIONS.pop(sess.id, None)
     live.ended(sess.id)
 
