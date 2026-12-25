@@ -54,9 +54,19 @@ LABELS = {"decision_maker": "Owner / decision maker", "on_title": "On title", "c
           "timeline": "Timeline", "motivation": "Why selling", "bankruptcy": "Bankruptcy", "occupancy": "Who lives there", "email": "Email"}
 
 
+def _switch() -> str:
+    return os.environ.get("VOICE_AGENT_PODIO_LOG", "0").strip().lower()
+
+
 def enabled() -> bool:
+    """VOICE_AGENT_PODIO_LOG: "all" = every voice-agent call; "1" = only a call that was started with podio_log
+    set (so one person can test without everyone's test calls landing in Podio); anything else = off."""
     s = get_settings()
-    return os.environ.get("VOICE_AGENT_PODIO_LOG", "0") == "1" and bool(s.crm_podio_comm_log and s.podio_communications_app_token)
+    return _switch() in ("1", "all") and bool(s.crm_podio_comm_log and s.podio_communications_app_token)
+
+
+def _wanted(call: dict) -> bool:
+    return _switch() == "all" or bool((call.get("podio_ctx") or {}).get("on"))
 
 
 def _clock(secs: float) -> str:
@@ -191,12 +201,12 @@ async def _ensure() -> None:
         _ddl_done = True
 
 
-async def save_context(call_id: str, from_number: str, lead_id) -> None:
+async def save_context(call_id: str, from_number: str, lead_id, on: bool = False) -> None:
     """Our number and the lead, kept with the call at its start: the pass-off item is written long after the call's own code has gone."""
     try:
         await _ensure()
         async with db.pool().acquire() as c:
-            await c.execute("UPDATE crm.voice_agent_calls SET podio_ctx=$2 WHERE id=$1", call_id, {"from": from_number or "", "lead": str(lead_id or "")})
+            await c.execute("UPDATE crm.voice_agent_calls SET podio_ctx=$2 WHERE id=$1", call_id, {"from": from_number or "", "lead": str(lead_id or ""), "on": bool(on)})
     except Exception:  # noqa: BLE001 - never touches the call
         log.exception("podio: context not saved for %s", call_id)
 
@@ -270,6 +280,8 @@ async def log_call(call_id: str, from_number: str = "", lead_id=None) -> str:
         call = await _load(call_id, from_number, lead_id)
         if not call:
             return "missing"
+        if not _wanted(call):
+            return "off"
         base = _base()
         return await _write(call_id, "podio_item", call["podio_item"], build_fields(call, base), note_text(call, base), "call")
     except Exception as e:  # noqa: BLE001
@@ -286,6 +298,8 @@ async def log_passoff(call_id: str) -> str:
         call = await _load(call_id)
         if not call:
             return "missing"
+        if not _wanted(call):
+            return "off"
         if not (call.get("xfer_rec") or {}).get("sid"):
             return "none"
         base = _base()

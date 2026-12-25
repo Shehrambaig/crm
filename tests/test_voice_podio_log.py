@@ -132,11 +132,11 @@ class FakePodio:
 @pytest.fixture
 def rig(monkeypatch):
     row = {k: v for k, v in call().items() if k not in ("from_number", "lead_id")} | {"podio_item": None, "podio_item2": None, "xfer_rec": None,
-                                                                                         "podio_ctx": {"from": "+18135550100", "lead": ""}, "recording": None}
+                                                                                         "podio_ctx": {"from": "+18135550100", "lead": "", "on": True}, "recording": None}
     fdb, podio = FakeDb(row), FakePodio()
     monkeypatch.setattr(pl.db, "pool", lambda: fdb)
     monkeypatch.setattr(pl, "_ddl_done", True)
-    monkeypatch.setattr(pl, "enabled", lambda: True)
+    monkeypatch.setattr(pl, "enabled", lambda: True); monkeypatch.setenv("VOICE_AGENT_PODIO_LOG", "1")
     async def comms(): return podio
     async def by_phone(conn, phone): return fdb.lead
     monkeypatch.setattr(pl.pc, "_comms", comms); monkeypatch.setattr(pl.pc, "_lead_by_phone", by_phone)
@@ -185,6 +185,15 @@ def test_the_pass_off_item_waits_for_its_recording_and_is_made_once(rig, tmp_pat
     assert len(podio.posts) == 2 and two["call-id"] == "CA2" and two["duration"] == 300 and two["call-recording-text"].endswith("RE" + "b" * 32)
     assert fdb.row["podio_item"] == 777 and fdb.row["podio_item2"] == 778
     assert asyncio.run(pl.log_all("abc123")) == ("updated", "updated") and len(podio.posts) == 2, "Twilio telling us twice makes no third item"
+
+
+def test_with_the_switch_on_only_a_call_that_asked_is_written_unless_the_switch_says_all(rig, monkeypatch):
+    fdb, podio = rig
+    fdb.row["podio_ctx"] = {"from": "+18135550100", "lead": "", "on": False}      # somebody else's test call
+    fdb.row["xfer_rec"] = {"sid": "RE" + "e" * 32, "secs": 9}
+    assert asyncio.run(pl.log_all("abc123")) == ("off", "off") and not podio.posts
+    monkeypatch.setenv("VOICE_AGENT_PODIO_LOG", "all")
+    assert asyncio.run(pl.log_all("abc123")) == ("created", "created")
 
 
 def test_nothing_is_written_while_the_switch_is_off(rig, monkeypatch):

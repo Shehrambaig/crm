@@ -151,6 +151,7 @@ class TestCallIn(BaseModel):
     transfer_to: str = ""     # ending A: the specialist's phone. Must be in VOICE_AGENT_TEST_NUMBERS in this build
     force_ending: str = ""    # test calls: "A".."E" makes the decision land on that ending
     podio_item_id: str = ""   # the seller lead in Podio this call is about, so its Communications item lands on the lead (blank = matched by phone)
+    podio_log: str = ""       # "1" = write this call to the Podio Communications app (needs VOICE_AGENT_PODIO_LOG on the server)
     quick: str = ""           # test calls: "1" = the short call (condition and payoff only, then the pass-off), to test the transfer cheaply
     mode: str = ""   # "free" = goal-led; blank/"script" = the script in order; "realtime" / "realtime-script" = speech-to-speech model
 
@@ -213,7 +214,7 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
             await c.execute(
                 "INSERT INTO crm.voice_agent_calls (id, call_sid, to_number, created_by) VALUES ($1,$2,$3,$4)",
                 sess.id, sess.call_sid, to, sess.created_by)
-        await podio_log.save_context(sess.id, from_, sess.podio_item_id)      # our number and the lead, for the call's Podio items
+        await podio_log.save_context(sess.id, from_, sess.podio_item_id, on=str(body.podio_log or "").strip() == "1")      # our number and the lead, for the call's Podio items
     except Exception:
         SESSIONS.pop(sess.id, None)
         await sess._shutdown("dial_failed")
