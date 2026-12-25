@@ -127,11 +127,12 @@ class FakePodio:
         await asyncio.sleep(0.01)                           # Podio takes time: a second run can arrive meanwhile
         if self.fail: raise RuntimeError("Podio said 500")
         self.n += 1; self.posts.append((path, json)); return {"item_id": self.n}
-    async def request(self, method, path, json=None): self.puts.append((method, path, json))
+    async def request(self, method, path, json=None, params=None): self.puts.append((method, path, json, params))
 
 
 @pytest.fixture
 def rig(monkeypatch):
+    monkeypatch.setattr(pl, "_written", {})          # what was last sent is remembered per process: each test starts clean
     row = {k: v for k, v in call().items() if k not in ("from_number", "lead_id")} | {"podio_item": None, "podio_item2": None, "xfer_rec": None,
                                                                                          "podio_ctx": {"from": "+18135550100", "lead": "", "on": True}, "recording": None}
     fdb, podio = FakeDb(row), FakePodio()
@@ -154,9 +155,13 @@ def test_one_item_per_call_then_only_its_note_is_updated(rig):
     f = podio.posts[0][1]["fields"]
     assert len(podio.posts) == 1 and f["contact"] == [2890001] and fdb.row["podio_item"] == 777
     assert f["smrtphone-number"] == "+18135550100", "our number comes from what was saved when the call started"
+    assert asyncio.run(pl.log_call("abc123")) == "unchanged" and not podio.puts, "the same words are not sent to Podio again (it was four times in two minutes, live)"
+    fdb.row["outcome"] = {**(fdb.row.get("outcome") or {}), "extracted": {"answers": {"months_behind": "5"}}}     # the careful answers arrive
     assert asyncio.run(pl.log_call("abc123")) == "updated"
-    assert len(podio.posts) == 1, "a second run never makes a second item"
+    assert len(podio.posts) == 1, "a later run never makes a second item"
     assert podio.puts[0][:2] == ("PUT", "/item/777") and list(podio.puts[0][2]["fields"]) == ["call-notes"]
+    assert podio.puts[0][3] == {"hook": "false", "silent": "true"}, "our own rewrite fires no Podio flow and notifies nobody"
+    assert asyncio.run(pl.log_call("abc123")) == "unchanged" and len(podio.puts) == 1
 
 
 def test_two_runs_at_the_same_moment_make_one_item(rig):
@@ -185,7 +190,8 @@ def test_the_pass_off_item_waits_for_its_recording_and_is_made_once(rig, tmp_pat
     two = podio.posts[1][1]["fields"]
     assert len(podio.posts) == 2 and two["call-id"] == "CA2" and two["duration"] == 300 and ("RE" + "b" * 32 + '">') in two["call-recording-text"]
     assert fdb.row["podio_item"] == 777 and fdb.row["podio_item2"] == 778
-    assert asyncio.run(pl.log_all("abc123")) == ("updated", "updated") and len(podio.posts) == 2, "Twilio telling us twice makes no third item"
+    n = len(podio.puts)
+    assert asyncio.run(pl.log_all("abc123")) == ("unchanged", "unchanged") and len(podio.posts) == 2 and len(podio.puts) == n, "Twilio telling us twice makes no third item and no rewrite"
 
 
 def test_with_the_switch_on_only_a_call_that_asked_is_written_unless_the_switch_says_all(rig, monkeypatch):
@@ -283,7 +289,9 @@ def test_the_note_goes_to_podio_as_a_table_with_the_problem_checks_folded_into_o
     assert h.endswith('<p><a href="https://crm.test/api/voice-agent/passoffs/page?id=abc123">Open the notes, steps and recording in the CRM (sign-in needed)</a></p>')
     # Podio draws a bare <table> with no lines at all (seen live): every table carries the bordered markup of the "(Auto)" tables
     assert h.count("<table") == h.count('<table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;border:1px solid #d0d5dd">') >= 2
-    assert h.count("<td") == h.count('<td style="padding:8px 14px;border:1px solid #d0d5dd">') and "background:#f2f4f7" in h
+    assert h.count("<td") == h.count('<td style="padding:8px 14px;border:1px solid #d0d5dd;') and "background:#f2f4f7" in h
+    assert h.count("white-space:nowrap") == h.count("<tr>") - h.count("<thead>"), "the label cell of every row never wraps"
+    assert "</table><table" not in h and h.count("</table><p>&nbsp;</p><table") >= 1, "two tables never touch"
     # a problem the seller said yes to is named, with what they said
     c["outcome"]["extracted"]["answers"]["bp_roof"] = "leaks over the kitchen"
     assert ["Problems named", "roof (leaks over the kitchen)"] in _cells(pl.build_fields(c)["call-notes"])

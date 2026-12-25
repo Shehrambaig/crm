@@ -176,7 +176,7 @@ def passoff_parts(call: dict, base_url: str = "") -> list[dict]:
         except Exception:  # noqa: BLE001 - the note is still worth writing without the words
             said = ""
         took = f", {_clock(b['at'] - a['at'])} long" if b and b.get("at") and a.get("at") else ""
-        parts.append(_row(f"Summary {who} heard{took} (start of the recording)", f'"{said}"' if said else "Spoken, words not kept",
+        parts.append(_row(f"Summary {who} heard" + (f" ({_clock(b['at'] - a['at'])})" if took else ""), f'"{said}"' if said else "Spoken, words not kept",
                           f"The recording starts with the summary {who} heard{took}" + (f': "{said}"' if said else ".")))
         if joined:
             parts.append(_row("After the summary", "The seller joins and they talk", "After the summary the seller joins."))
@@ -209,14 +209,16 @@ def link_html(url: str, text: str) -> str:
 _B = "border:1px solid #d0d5dd"
 _TABLE = f'<table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;{_B}">'
 _TH = f'<th style="padding:8px 14px;text-align:left;{_B};background:#f2f4f7">'
-_TD = f'<td style="padding:8px 14px;{_B}">'
+_TD = f'<td style="padding:8px 14px;{_B};vertical-align:top">'
+_TD_LABEL = f'<td style="padding:8px 14px;{_B};white-space:nowrap;vertical-align:top">'   # a label never wraps into a tall narrow column
+_GAP = "<p>&nbsp;</p>"                                                                   # Podio draws two tables touching without it
 
 
 def _table(head: list[str], rows: list[list[str]]) -> str:
     """A bordered table with a shaded header row: the markup of the "(Auto)" tables on a seller lead, which is
     what Podio draws properly. A bare <table> is drawn with no lines at all (seen live). Cells are HTML already."""
     return (_TABLE + "<thead><tr>" + "".join(_TH + h + "</th>" for h in head) + "</tr></thead><tbody>"
-            + "".join("<tr>" + "".join(_TD + c + "</td>" for c in r) + "</tr>" for r in rows) + "</tbody></table>")
+            + "".join("<tr>" + "".join((_TD if i else _TD_LABEL) + c + "</td>" for i, c in enumerate(r)) + "</tr>" for r in rows) + "</tbody></table>")
 
 
 def as_html(parts: list[dict]) -> str:
@@ -242,7 +244,8 @@ def as_html(parts: list[dict]) -> str:
         elif k == "link":
             flush(); out.append(f"<p>{link_html(p['url'], p['text'])}</p>")
     flush()
-    return "".join(out)[:16000]
+    # a blank line between two tables; nothing is ever cut mid-table (a cut would leave Podio an unclosed table)
+    return "".join(x if not (i and x.startswith("<table") and out[i - 1].endswith("</table>")) else _GAP + x for i, x in enumerate(out))
 
 
 def recording_part(call: dict) -> dict | None:
@@ -358,11 +361,19 @@ async def _load(call_id: str, from_number: str = "", lead_id=None):
     return call
 
 
-async def _write(call_id: str, col: str, item, create_fields: dict, note: str, what: str) -> str:
-    """Create the item once (claim the column first), or update the note of the one already there."""
+_written: dict = {}     # (call id, column) -> the note's text as last sent, so an unchanged note is not sent again
+
+
+async def _write(call_id: str, col: str, item, create_fields: dict, note: str, what: str, text: str = "") -> str:
+    """Create the item once (claim the column first), or update the note of the one already there. `text` is the
+    note without markup: the links in the HTML are signed afresh on every run, so only the text says whether
+    anything changed. A call's note was sent to Podio four times in two minutes with the same words (seen live)."""
     client = await pc._comms()
     if item:
-        await client.request("PUT", f"/item/{item}", json={"fields": {"call-notes": note}})
+        if text and _written.get((call_id, col)) == text:
+            return "unchanged"
+        await client.request("PUT", f"/item/{item}", params={"hook": "false", "silent": "true"}, json={"fields": {"call-notes": note}})
+        _written[(call_id, col)] = text
         log.info("podio: voice call %s %s note updated on item %s", call_id, what, item)
         return "updated"
     if item == 0:
@@ -379,6 +390,9 @@ async def _write(call_id: str, col: str, item, create_fields: dict, note: str, w
         raise
     async with db.pool().acquire() as c:
         await c.execute(f"UPDATE crm.voice_agent_calls SET {col}=$2 WHERE id=$1", call_id, new or None)
+    _written[(call_id, col)] = text
+    if len(_written) > 500:
+        _written.pop(next(iter(_written)))
     log.info("podio: voice call %s %s logged as item %s", call_id, what, new)
     return "created"
 
@@ -403,7 +417,7 @@ async def log_call(call_id: str, from_number: str = "", lead_id=None) -> str:
         if not _wanted(call):
             return "off"
         base = _base()
-        return await _write(call_id, "podio_item", call["podio_item"], build_fields(call, base), as_html(note_parts(call, base)), "call")
+        return await _write(call_id, "podio_item", call["podio_item"], build_fields(call, base), as_html(note_parts(call, base)), "call", as_text(note_parts(call, base)))
     except Exception as e:  # noqa: BLE001
         log.warning("podio: voice call %s NOT logged: %s", call_id, str(e)[:300])
         return "failed"
@@ -423,7 +437,7 @@ async def log_passoff(call_id: str) -> str:
         if not (call.get("xfer_rec") or {}).get("sid"):
             return "none"
         base = _base()
-        return await _write(call_id, "podio_item2", call["podio_item2"], build_passoff_fields(call, base), as_html(passoff_parts(call, base)), "pass-off")
+        return await _write(call_id, "podio_item2", call["podio_item2"], build_passoff_fields(call, base), as_html(passoff_parts(call, base)), "pass-off", as_text(passoff_parts(call, base)))
     except Exception as e:  # noqa: BLE001
         log.warning("podio: voice call %s pass-off NOT logged: %s", call_id, str(e)[:300])
         return "failed"
