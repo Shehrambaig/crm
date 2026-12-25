@@ -266,11 +266,11 @@ def test_the_note_goes_to_podio_as_a_table_with_the_problem_checks_folded_into_o
     c = call()
     c["outcome"]["extracted"] = {"answers": {"bp_roof": "no", "bp_mold": "no", "bp_fire": "No.", "last_inside": "n/a", "big_problems": "none"}}
     h = pl.build_fields(c, "https://crm.test")["call-notes"]
-    assert h.startswith("<p><b>AI voice agent (Jake) - Passed to Ali, the seller joined at 0:33 into the transfer</b></p><table>")
+    assert h.startswith("<p><b>AI voice agent (Jake) - Passed to Ali, the seller joined at 0:33 into the transfer</b></p><table><tr><th></th><th>Details</th></tr>")
     assert "<tr><td><b>Deal check</b></td><td>PASS - owed + repairs + costs = 60% of sell price</td></tr>" in h
     assert "<tr><td><b>Condition (1-10)</b></td><td>7</td></tr>" in h and "<tr><td><b>Big problems</b></td><td>none</td></tr>" in h
     assert "Bp " not in h and "bp_" not in h and "Last time inside" not in h, "eleven 'no' rows and an n/a row are noise"
-    assert "<p><b>Transfer steps</b></p><table><tr><td>0:10</td><td>Ringing the specialist</td></tr><tr><td>0:33</td><td>The seller joined the specialist</td></tr></table>" in h
+    assert "<table><tr><th>Time</th><th>Transfer step</th></tr><tr><td>0:10</td><td>Ringing the specialist</td></tr><tr><td>0:33</td><td>The seller joined the specialist</td></tr></table>" in h
     assert "<tr><td><b>Note from Ali Hamza</b></td><td>Wants to close before the sale date.</td></tr>" in h
     assert h.endswith('<p><a href="https://crm.test/api/voice-agent/passoffs/page?id=abc123">Open the notes, steps and recording in the CRM (sign-in needed)</a></p>')
     # a problem the seller said yes to is named, with what they said

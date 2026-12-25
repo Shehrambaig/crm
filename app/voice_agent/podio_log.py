@@ -207,7 +207,7 @@ def as_html(parts: list[dict]) -> str:
 
     def flush():
         if rows:
-            out.append("<table>" + "".join(rows) + "</table>")
+            out.append("<table><tr><th></th><th>Details</th></tr>" + "".join(rows) + "</table>")
             rows.clear()
 
     for p in parts:
@@ -217,7 +217,7 @@ def as_html(parts: list[dict]) -> str:
         elif k == "row":
             rows.append(f"<tr><td><b>{e(p['label'])}</b></td><td>{e(p['value'])}</td></tr>")
         elif k == "steps":
-            flush(); out.append("<p><b>Transfer steps</b></p><table>" + "".join(
+            flush(); out.append("<table><tr><th>Time</th><th>Transfer step</th></tr>" + "".join(
                 f"<tr><td>{e(c)}</td><td>{e(t)}{' <b>FAILED</b>' if bad else ''}</td></tr>" for c, t, bad in p["rows"]) + "</table>")
         elif k == "link":
             flush(); out.append(f"<p>{link_html(p['url'], p['text'])}</p>")
