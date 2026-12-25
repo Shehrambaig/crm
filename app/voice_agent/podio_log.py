@@ -28,8 +28,10 @@ after it, so a second run only updates the note.
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import os
+import re
 
 from app import db
 from app import podio_comms as pc
@@ -51,7 +53,10 @@ OUTCOME_TEXT = {"voicemail": "Reached voicemail, no message left", "no_answer": 
 NOT_ANSWERED = {"voicemail", "no_answer", "busy", "failed", "canceled", "dial_failed", "no-answer"}
 LABELS = {"decision_maker": "Owner / decision maker", "on_title": "On title", "condition_1_10": "Condition (1-10)", "big_problems": "Big problems",
           "total_owed": "Owes in total", "months_behind": "Months behind", "sale_date": "Sale date", "asking_price": "Asking price",
-          "timeline": "Timeline", "motivation": "Why selling", "bankruptcy": "Bankruptcy", "occupancy": "Who lives there", "email": "Email"}
+          "timeline": "Timeline", "motivation": "Why selling", "bankruptcy": "Bankruptcy", "occupancy": "Who lives there", "email": "Email",
+          "payoff_includes": "Payoff includes", "property_details": "Property", "other_liens": "Other liens", "mortgage_status": "Mortgage",
+          "updates": "Updates (last 5 years)", "last_inside": "Last time inside", "importance_now": "How urgent"}
+_NO = re.compile(r"^\s*(no|none|nope|n/?a|false|not applicable)\b", re.I)
 
 
 def _switch() -> str:
@@ -95,29 +100,137 @@ def headline(call: dict) -> str:
     return OUTCOME_TEXT.get(kind) or ("Call completed" + (f" ({kind.replace('_', ' ')})" if kind and kind not in ("completed", "other") else ""))
 
 
-def note_text(call: dict, base_url: str = "") -> str:
-    """The call-notes field: what happened, what the seller said, the transfer steps, and where the rest is."""
+def _row(label: str, value, plain: str | None = None) -> dict:
+    return {"kind": "row", "label": label, "value": str(value), "plain": plain if plain is not None else f"{label}: {value}"}
+
+
+def _decision_row(note) -> dict:
+    """"Deal check: PASS - ..." -> a row labelled Deal check; the plain line stays as it was written."""
+    label, _, rest = str(note).partition(": ")
+    return _row(label, rest, str(note)) if rest and len(label) < 30 else _row("Decision", note, str(note))
+
+
+def _answer_rows(answers: dict) -> list[dict]:
+    """One row per answer. The eleven yes/no problem checks (bp_roof, bp_mold, ...) are folded into one row that names
+    only the problems the seller said yes to; "n/a" answers are left out."""
+    rows, found = [], []
+    for k, v in answers.items():
+        if v in (None, "", [], {}):
+            continue
+        if k.startswith("bp_"):
+            if not _NO.match(str(v)):
+                found.append(f"{k[3:].replace('_', ' ')} ({v})")
+            continue
+        if re.fullmatch(r"\s*n/?a\s*", str(v), re.I):
+            continue
+        rows.append(_row(_nice(k), v))
+    if found:
+        rows.append(_row("Problems named", ", ".join(found)))
+    return rows
+
+
+def note_parts(call: dict, base_url: str = "") -> list[dict]:
+    """Item 1's note as parts: what happened, what the seller said, the transfer steps, and where the rest is."""
     po = call.get("passoff") or {}
     out = call.get("outcome") or {}
     card = po.get("card") or {}
-    lines = [f"AI voice agent ({card.get('agent') or 'Jake'}) - {headline(call)}"]
+    parts = [{"kind": "head", "plain": f"AI voice agent ({card.get('agent') or 'Jake'}) - {headline(call)}"}]
     note = (card.get("decision") or {}).get("note")
     if note:
-        lines.append(str(note))
+        parts.append(_decision_row(note))
     # the careful after-call answers win over what was heard live; the card fills what they lack
-    answers = {**(card.get("answers") or {}), **(out.get("answers") or {}), **((out.get("extracted") or {}).get("answers") or {})}
-    for k, v in answers.items():
-        if v not in (None, "", [], {}):
-            lines.append(f"{_nice(k)}: {v}")
+    parts += _answer_rows({**(card.get("answers") or {}), **(out.get("answers") or {}), **((out.get("extracted") or {}).get("answers") or {})})
     steps = po.get("steps") or []
     if steps:
         t0 = po.get("at") or steps[0].get("at") or 0
-        lines.append("Transfer steps: " + " / ".join(f"{s.get('text') or s.get('kind')} ({_clock((s.get('at') or t0) - t0)})" + (" - FAILED" if s.get("bad") else "") for s in steps))
+        rows = [(_clock((s.get("at") or t0) - t0), str(s.get("text") or s.get("kind")), bool(s.get("bad"))) for s in steps]
+        parts.append({"kind": "steps", "rows": rows,
+                      "plain": "Transfer steps: " + " / ".join(f"{t} ({c})" + (" - FAILED" if bad else "") for c, t, bad in rows)})
     for n in po.get("notes") or []:
-        lines.append(f"Note from {n.get('by') or 'the specialist'}: {n.get('text')}")
+        parts.append(_row(f"Note from {n.get('by') or 'the specialist'}", n.get("text")))
     if base_url and po:
-        lines.append(f"Notes, steps and recording (CRM sign-in needed): {base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}")
-    return "\n".join(lines)[:8000]
+        url = f"{base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}"
+        parts.append({"kind": "link", "url": url, "text": "Open the notes, steps and recording in the CRM (sign-in needed)",
+                      "plain": f"Notes, steps and recording (CRM sign-in needed): {url}"})
+    return parts
+
+
+def passoff_parts(call: dict, base_url: str = "") -> list[dict]:
+    """Item 2's note as parts: who it was passed to, what they were told, and what they wrote."""
+    po = call.get("passoff") or {}
+    card = po.get("card") or {}
+    who, agent, steps = po.get("hbs") or "the specialist", card.get("agent") or "Jake", po.get("steps") or []
+    joined = po.get("state") == "joined" or any(s.get("kind") == "transfer_joined" for s in steps)
+    bad = next((s for s in reversed(steps) if s.get("bad")), None)
+    parts = [{"kind": "head", "plain": f"Pass-off from {agent} (AI voice agent) to {who}"
+              + ("" if joined else ": the seller did not join" + (f" ({bad.get('text')})" if bad and bad.get("text") else ""))}]
+    a = next((s for s in steps if s.get("kind") == "transfer_brief_started"), None)
+    b = next((s for s in steps if s.get("kind") == "transfer_brief_done"), None)
+    if a:
+        try:
+            from .passoff import brief_text
+            said = brief_text(card, po.get("hbs") or "")
+        except Exception:  # noqa: BLE001 - the note is still worth writing without the words
+            said = ""
+        took = f", {_clock(b['at'] - a['at'])} long" if b and b.get("at") and a.get("at") else ""
+        parts.append(_row(f"Summary {who} heard{took} (start of the recording)", f'"{said}"' if said else "Spoken, words not kept",
+                          f"The recording starts with the summary {who} heard{took}" + (f': "{said}"' if said else ".")))
+        if joined:
+            parts.append(_row("After the summary", "The seller joins and they talk", "After the summary the seller joins."))
+    note = (card.get("decision") or {}).get("note")
+    if note:
+        parts.append(_decision_row(note))
+    for n in po.get("notes") or []:
+        parts.append(_row(f"Note from {n.get('by') or who}", n.get("text")))
+    if base_url:
+        url = f"{base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}"
+        parts.append({"kind": "link", "url": url, "text": "Open the notes and transfer steps in the CRM (sign-in needed)",
+                      "plain": f"Notes and transfer steps (CRM sign-in needed): {url}"})
+    return parts
+
+
+def as_text(parts: list[dict]) -> str:
+    return "\n".join(p["plain"] for p in parts if p.get("plain"))[:8000]
+
+
+def link_html(url: str, text: str) -> str:
+    """A named link for a Podio text field. Those fields hold HTML: a bare address with an "&" in it was stored
+    with the "&" escaped twice, so the link opened as "...&amp;sig=..." and the CRM refused it (seen live). Inside
+    an href the address goes in as it is and Podio stores it correctly."""
+    return f'<a href="{url.replace(chr(34), "%22")}">{html.escape(text)}</a>'
+
+
+def as_html(parts: list[dict]) -> str:
+    """The same note as a table (label | value), which is how it is written to Podio."""
+    e = html.escape
+    out, rows = [], []
+
+    def flush():
+        if rows:
+            out.append("<table>" + "".join(rows) + "</table>")
+            rows.clear()
+
+    for p in parts:
+        k = p.get("kind")
+        if k == "head":
+            flush(); out.append(f"<p><b>{e(p['plain'])}</b></p>")
+        elif k == "row":
+            rows.append(f"<tr><td><b>{e(p['label'])}</b></td><td>{e(p['value'])}</td></tr>")
+        elif k == "steps":
+            flush(); out.append("<p><b>Transfer steps</b></p><table>" + "".join(
+                f"<tr><td>{e(c)}</td><td>{e(t)}{' <b>FAILED</b>' if bad else ''}</td></tr>" for c, t, bad in p["rows"]) + "</table>")
+        elif k == "link":
+            flush(); out.append(f"<p>{link_html(p['url'], p['text'])}</p>")
+    flush()
+    return "".join(out)[:12000]
+
+
+def note_text(call: dict, base_url: str = "") -> str:
+    return as_text(note_parts(call, base_url))
+
+
+def passoff_note(call: dict, base_url: str = "") -> str:
+    return as_text(passoff_parts(call, base_url))
 
 
 def own_recording_link(call_id: str) -> str:
@@ -144,40 +257,10 @@ def build_fields(call: dict, base_url: str = "") -> dict:
     secs = int(float((call.get("metrics") or {}).get("duration_s") or 0))
     answered = kind not in NOT_ANSWERED and secs > 0
     fields = {**_common(call), "call-id": call.get("call_sid") or call.get("id") or "", "duration": secs if answered else 0,
-              "outbound-status": pc.OUT_ANSWERED if answered else pc.OUT_BUSY_NOANSWER, "call-notes": note_text(call, base_url)}
+              "outbound-status": pc.OUT_ANSWERED if answered else pc.OUT_BUSY_NOANSWER, "call-notes": as_html(note_parts(call, base_url))}
     if call.get("recording_link"):
-        fields["call-recording-text"] = call["recording_link"]
+        fields["call-recording-text"] = link_html(call["recording_link"], "Play the recording: Jake and the seller")
     return fields
-
-
-def passoff_note(call: dict, base_url: str = "") -> str:
-    """Item 2's note: who it was passed to, what they were told, and what they wrote."""
-    po = call.get("passoff") or {}
-    card = po.get("card") or {}
-    who, agent, steps = po.get("hbs") or "the specialist", card.get("agent") or "Jake", po.get("steps") or []
-    joined = po.get("state") == "joined" or any(s.get("kind") == "transfer_joined" for s in steps)
-    bad = next((s for s in reversed(steps) if s.get("bad")), None)
-    lines = [f"Pass-off from {agent} (AI voice agent) to {who}" + ("" if joined else ": the seller did not join" + (f" ({bad.get('text')})" if bad and bad.get("text") else ""))]
-    a = next((s for s in steps if s.get("kind") == "transfer_brief_started"), None)
-    b = next((s for s in steps if s.get("kind") == "transfer_brief_done"), None)
-    if a:
-        try:
-            from .passoff import brief_text
-            said = brief_text(card, po.get("hbs") or "")
-        except Exception:  # noqa: BLE001 - the note is still worth writing without the words
-            said = ""
-        took = f", {_clock(b['at'] - a['at'])} long" if b and b.get("at") and a.get("at") else ""
-        lines.append(f"The recording starts with the summary {who} heard{took}" + (f': "{said}"' if said else "."))
-        if joined:
-            lines.append("After the summary the seller joins.")
-    note = (card.get("decision") or {}).get("note")
-    if note:
-        lines.append(str(note))
-    for n in po.get("notes") or []:
-        lines.append(f"Note from {n.get('by') or who}: {n.get('text')}")
-    if base_url:
-        lines.append(f"Notes and transfer steps (CRM sign-in needed): {base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}")
-    return "\n".join(x for x in lines if x)[:8000]
 
 
 def build_passoff_fields(call: dict, base_url: str = "") -> dict:
@@ -187,9 +270,10 @@ def build_passoff_fields(call: dict, base_url: str = "") -> dict:
     kinds = [s.get("kind") for s in (call.get("passoff") or {}).get("steps") or []]
     person = "transfer_voicemail" not in kinds
     fields = {**_common(call), "call-id": rec.get("call_sid") or f"{call.get('call_sid') or call.get('id')}-passoff", "duration": int(rec.get("secs") or 0) if person else 0,
-              "outbound-status": pc.OUT_ANSWERED if person else pc.OUT_BUSY_NOANSWER, "call-notes": passoff_note(call, base_url)}
+              "outbound-status": pc.OUT_ANSWERED if person else pc.OUT_BUSY_NOANSWER, "call-notes": as_html(passoff_parts(call, base_url))}
     if rec.get("sid"):
-        fields["call-recording-text"] = pc.recording_link(rec["sid"])
+        who = (call.get("passoff") or {}).get("hbs") or "the specialist"
+        fields["call-recording-text"] = link_html(pc.recording_link(rec["sid"]), f"Play the recording: the summary, then {who} and the seller")
     return fields
 
 
@@ -283,7 +367,7 @@ async def log_call(call_id: str, from_number: str = "", lead_id=None) -> str:
         if not _wanted(call):
             return "off"
         base = _base()
-        return await _write(call_id, "podio_item", call["podio_item"], build_fields(call, base), note_text(call, base), "call")
+        return await _write(call_id, "podio_item", call["podio_item"], build_fields(call, base), as_html(note_parts(call, base)), "call")
     except Exception as e:  # noqa: BLE001
         log.warning("podio: voice call %s NOT logged: %s", call_id, str(e)[:300])
         return "failed"
@@ -303,7 +387,7 @@ async def log_passoff(call_id: str) -> str:
         if not (call.get("xfer_rec") or {}).get("sid"):
             return "none"
         base = _base()
-        return await _write(call_id, "podio_item2", call["podio_item2"], build_passoff_fields(call, base), passoff_note(call, base), "pass-off")
+        return await _write(call_id, "podio_item2", call["podio_item2"], build_passoff_fields(call, base), as_html(passoff_parts(call, base)), "pass-off")
     except Exception as e:  # noqa: BLE001
         log.warning("podio: voice call %s pass-off NOT logged: %s", call_id, str(e)[:300])
         return "failed"

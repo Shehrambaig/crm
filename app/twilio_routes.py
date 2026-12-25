@@ -523,10 +523,13 @@ async def hooks_manual_recording(request: Request, agent: str) -> Response:
 
 
 @router.get("/api/twilio/hooks/rec-play/{recording_sid}")
-async def hooks_rec_play(recording_sid: str, exp: str | None = None, sig: str | None = None) -> Response:
+async def hooks_rec_play(recording_sid: str, request: Request, exp: str | None = None, sig: str | None = None) -> Response:
     """Public playback proxy for Twilio recordings — the links written into Podio
     land here (raw Twilio recording URLs require account auth). Long-lived CRM
     signature instead of the session cookie."""
+    # Podio stores a bare link with its "&" escaped, so a click arrives as "...&amp;sig=...": read the
+    # signature under that name too, or every recording link already in Podio answers 403 (seen live).
+    sig = sig or request.query_params.get("amp;sig")
     if not re.fullmatch(r"RE[0-9a-fA-F]{32}", recording_sid) or not tw.verify_signed_path(
         f"/api/twilio/hooks/rec-play/{recording_sid}", exp, sig
     ):

@@ -25,7 +25,7 @@ def test_a_passed_call_reads_like_an_answered_outgoing_call_with_the_whole_story
     assert f["type"] == pl.pc.TYPE_OUTGOING_CALL and f["outbound-status"] == pl.pc.OUT_ANSWERED and f["duration"] == 95
     assert f["call-id"] == "CA1" and f["smrtphone-number"] == "+18135550100" and f["contact"] == [2890001]
     assert f["contact-number"] == [{"type": "mobile", "value": "+17275550159"}]
-    note = f["call-notes"].split("\n")
+    note = pl.note_text(call(), "https://crm.test").split("\n")
     assert note[0] == "AI voice agent (Jake) - Passed to Ali, the seller joined at 0:33 into the transfer"
     assert note[1] == "Deal check: PASS - owed + repairs + costs = 60% of sell price"
     assert "Owner / decision maker: owner" in note and "Owes in total: 148000" in note and "Condition (1-10): 7" in note
@@ -49,7 +49,7 @@ def test_the_careful_after_call_answers_replace_what_was_heard_live():
 def test_a_call_nobody_answered_is_not_shown_as_answered(outcome, first_line):
     f = pl.build_fields(call(outcome=outcome, passoff=None, metrics={"duration_s": 8.5}))
     assert f["outbound-status"] == pl.pc.OUT_BUSY_NOANSWER and f["duration"] == 0
-    assert f["call-notes"] == first_line
+    assert f["call-notes"] == f"<p><b>{first_line}</b></p>" and pl.note_text(call(outcome=outcome, passoff=None)) == first_line
 
 
 def test_a_pass_off_that_did_not_connect_says_why_and_marks_the_failed_step():
@@ -69,7 +69,8 @@ def test_a_made_up_lead_or_no_lead_leaves_the_contact_out_instead_of_breaking_th
 
 def test_item_one_carries_the_play_link_of_jakes_own_recording_when_there_is_one():
     assert "call-recording-text" not in pl.build_fields(call())
-    assert pl.build_fields(call(recording_link="https://crm.test/play"))["call-recording-text"] == "https://crm.test/play"
+    assert pl.build_fields(call(recording_link="https://crm.test/play?exp=1&sig=s"))["call-recording-text"] == \
+        '<a href="https://crm.test/play?exp=1&sig=s">Play the recording: Jake and the seller</a>'
 
 
 def test_the_pass_off_item_is_the_specialists_call_with_their_recording_and_what_they_were_told(monkeypatch):
@@ -79,9 +80,9 @@ def test_the_pass_off_item_is_the_specialists_call_with_their_recording_and_what
                                   {"at": 1033.0, "kind": "transfer_brief_done", "text": "Summary finished", "bad": False}]
     f = pl.build_passoff_fields(c, "https://crm.test")
     assert f["call-id"] == "CA2" and f["duration"] == 372 and f["outbound-status"] == pl.pc.OUT_ANSWERED and f["type"] == pl.pc.TYPE_OUTGOING_CALL
-    assert f["call-recording-text"] == "https://crm.test/rec/RE" + "a" * 32
+    assert f["call-recording-text"] == '<a href="https://crm.test/rec/RE' + "a" * 32 + '">Play the recording: the summary, then Ali and the seller</a>'
     assert f["contact"] == [2890001] and f["smrtphone-number"] == "+18135550100"
-    note = f["call-notes"].split("\n")
+    note = pl.passoff_note(c, "https://crm.test").split("\n")
     assert note[0] == "Pass-off from Jake (AI voice agent) to Ali"
     assert note[1].startswith('The recording starts with the summary Ali heard, 0:17 long: "Ali, it\'s Jake with a quick summary on Hassan.')
     assert note[2] == "After the summary the seller joins."
@@ -96,7 +97,7 @@ def test_the_pass_off_item_is_the_specialists_call_with_their_recording_and_what
                              {"at": 1020.0, "kind": "transfer_voicemail", "text": "A voicemail answered, so the seller was kept with Jake", "bad": True}]
     vm = pl.build_passoff_fields(c)
     assert vm["outbound-status"] == pl.pc.OUT_BUSY_NOANSWER and vm["duration"] == 0
-    assert vm["call-notes"].split("\n")[0] == "Pass-off from Jake (AI voice agent) to Ali: the seller did not join (A voicemail answered, so the seller was kept with Jake)"
+    assert pl.passoff_note(c).split("\n")[0] == "Pass-off from Jake (AI voice agent) to Ali: the seller did not join (A voicemail answered, so the seller was kept with Jake)"
 
 
 
@@ -178,11 +179,11 @@ def test_the_pass_off_item_waits_for_its_recording_and_is_made_once(rig, tmp_pat
     wav = tmp_path / "abc123.wav"; wav.write_bytes(b"RIFF")
     fdb.row["recording"] = str(wav)
     assert asyncio.run(pl.log_all("abc123")) == ("created", "none"), "no pass-off recording yet: only the call's own item"
-    assert podio.posts[0][1]["fields"]["call-recording-text"] == "https://crm.test/api/voice-agent/rec-play/abc123?exp=1&sig=s"
+    assert 'href="https://crm.test/api/voice-agent/rec-play/abc123?exp=1&sig=s"' in podio.posts[0][1]["fields"]["call-recording-text"]
     asyncio.run(pl.save_passoff_recording("abc123", {"sid": "RE" + "b" * 32, "secs": 300, "call_sid": "CA2"}))
     assert asyncio.run(pl.log_all("abc123")) == ("updated", "created")
     two = podio.posts[1][1]["fields"]
-    assert len(podio.posts) == 2 and two["call-id"] == "CA2" and two["duration"] == 300 and two["call-recording-text"].endswith("RE" + "b" * 32)
+    assert len(podio.posts) == 2 and two["call-id"] == "CA2" and two["duration"] == 300 and ("RE" + "b" * 32 + '">') in two["call-recording-text"]
     assert fdb.row["podio_item"] == 777 and fdb.row["podio_item2"] == 778
     assert asyncio.run(pl.log_all("abc123")) == ("updated", "updated") and len(podio.posts) == 2, "Twilio telling us twice makes no third item"
 
@@ -259,3 +260,51 @@ def test_the_two_addresses_are_open_to_callers_without_a_sign_in():
     src = Path(__file__).resolve().parents[1].joinpath("app/main.py").read_text()
     block = src[src.index("_OPEN_PREFIX = ("):src.index('@app.middleware("http")')]
     assert '"/api/voice-agent/recording/",' in block and '"/api/voice-agent/rec-play/",' in block
+
+
+def test_the_note_goes_to_podio_as_a_table_with_the_problem_checks_folded_into_one_row():
+    c = call()
+    c["outcome"]["extracted"] = {"answers": {"bp_roof": "no", "bp_mold": "no", "bp_fire": "No.", "last_inside": "n/a", "big_problems": "none"}}
+    h = pl.build_fields(c, "https://crm.test")["call-notes"]
+    assert h.startswith("<p><b>AI voice agent (Jake) - Passed to Ali, the seller joined at 0:33 into the transfer</b></p><table>")
+    assert "<tr><td><b>Deal check</b></td><td>PASS - owed + repairs + costs = 60% of sell price</td></tr>" in h
+    assert "<tr><td><b>Condition (1-10)</b></td><td>7</td></tr>" in h and "<tr><td><b>Big problems</b></td><td>none</td></tr>" in h
+    assert "Bp " not in h and "bp_" not in h and "Last time inside" not in h, "eleven 'no' rows and an n/a row are noise"
+    assert "<p><b>Transfer steps</b></p><table><tr><td>0:10</td><td>Ringing the specialist</td></tr><tr><td>0:33</td><td>The seller joined the specialist</td></tr></table>" in h
+    assert "<tr><td><b>Note from Ali Hamza</b></td><td>Wants to close before the sale date.</td></tr>" in h
+    assert h.endswith('<p><a href="https://crm.test/api/voice-agent/passoffs/page?id=abc123">Open the notes, steps and recording in the CRM (sign-in needed)</a></p>')
+    # a problem the seller said yes to is named, with what they said
+    c["outcome"]["extracted"]["answers"]["bp_roof"] = "leaks over the kitchen"
+    assert "<tr><td><b>Problems named</b></td><td>roof (leaks over the kitchen)</td></tr>" in pl.build_fields(c)["call-notes"]
+
+
+def test_what_the_seller_said_cannot_break_the_table():
+    c = call(); c["outcome"]["answers"] = {"motivation": 'lost my job <b>& "more"</b></td></tr>'}
+    h = pl.build_fields(c)["call-notes"]
+    assert "<tr><td><b>Why selling</b></td><td>lost my job &lt;b&gt;&amp; &quot;more&quot;&lt;/b&gt;&lt;/td&gt;&lt;/tr&gt;</td></tr>" in h
+
+
+def test_a_recording_link_is_a_named_link_with_its_address_untouched():
+    """Seen live: a bare address in the field was stored as "...&amp;amp;sig=" and opened as "&amp;sig=", which the CRM refused."""
+    assert pl.link_html("https://crm.test/p?exp=1&sig=ab", "Play <it>") == '<a href="https://crm.test/p?exp=1&sig=ab">Play &lt;it&gt;</a>'
+
+
+def test_both_play_addresses_read_the_signature_from_a_link_podio_stored_with_its_ampersand_escaped(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.voice_agent import routes
+    from app import twilio_routes
+    seen = []
+    monkeypatch.setattr(routes.tw, "verify_signed_path", lambda path, exp, sig: seen.append((exp, sig)) or sig == "good")
+    monkeypatch.setattr(routes, "REC_DIR", tmp_path); (tmp_path / "abc123.wav").write_bytes(b"RIFF")
+    req = lambda q: SimpleNamespace(query_params=q)  # noqa: E731
+    assert str(asyncio.run(routes.rec_play("abc123", req({"exp": "9", "amp;sig": "good"}), exp="9", sig=None)).path) == str(tmp_path / "abc123.wav")
+    assert seen[-1] == ("9", "good")
+    with pytest.raises(HTTPException):
+        asyncio.run(routes.rec_play("abc123", req({"exp": "9", "amp;sig": "bad"}), exp="9", sig=None))
+    with pytest.raises(HTTPException):
+        asyncio.run(routes.rec_play("abc123", req({"exp": "9"}), exp="9", sig=None))
+    seen.clear()
+    with pytest.raises(HTTPException):          # the ordinary-call address: reads it too, and still refuses a wrong one
+        asyncio.run(twilio_routes.hooks_rec_play("RE" + "a" * 32, req({"exp": "9", "amp;sig": "bad"}), exp="9", sig=None))
+    assert seen == [("9", "bad")], "the escaped name reached the signature check"

@@ -307,9 +307,10 @@ async def recording_cb(cid: str, request: Request, exp: str | None = None, sig: 
 
 
 @router.get("/api/voice-agent/rec-play/{cid}")
-async def rec_play(cid: str, exp: str | None = None, sig: str | None = None):
+async def rec_play(cid: str, request: Request, exp: str | None = None, sig: str | None = None):
     """Plays the recording of the voice agent's own part of a call (seller and Jake). The links written into
     Podio land here: a long-lived link we signed, in place of a CRM sign-in, the same as for other recordings."""
+    sig = sig or request.query_params.get("amp;sig")   # a link Podio stored with its "&" escaped arrives as "&amp;sig="
     if not cid.isalnum() or not tw.verify_signed_path(f"/api/voice-agent/rec-play/{cid}", exp, sig):
         raise HTTPException(403, "bad or expired signature")
     p = REC_DIR / f"{cid}.wav"
