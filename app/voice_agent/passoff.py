@@ -352,4 +352,9 @@ async def add_note(call_id: str, body: NoteIn, crm_session: str | None = Cookie(
         rec["notes"].remove(note)
         log.warning("pass-off %s: note not saved (%s)", call_id, str(e)[:160])
         raise HTTPException(503, "The note could not be saved. Try again.")
+    try:                                  # the call's item in Podio gets the note too (off unless switched on)
+        from . import podio_log
+        podio_log.start(call_id)
+    except Exception:  # noqa: BLE001 - the note is saved; Podio is extra
+        log.exception("pass-off %s: Podio note refresh could not start", call_id)
     return {"ok": True, "note": note, "notes": rec["notes"]}

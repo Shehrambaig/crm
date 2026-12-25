@@ -30,7 +30,7 @@ from app import twilio_telephony as tw
 from app.config import get_settings
 from app.phone_admin import require_admin
 
-from . import jake as jk, live, postcall, transfer as xfer
+from . import jake as jk, live, podio_log, postcall, transfer as xfer
 from .realtime import RealtimeCallSession, is_realtime
 from .session import MAX_CALL_SECS, CallSession, Lead
 
@@ -150,6 +150,7 @@ class TestCallIn(BaseModel):
     slot_b: str = ""
     transfer_to: str = ""     # ending A: the specialist's phone. Must be in VOICE_AGENT_TEST_NUMBERS in this build
     force_ending: str = ""    # test calls: "A".."E" makes the decision land on that ending
+    podio_item_id: str = ""   # the seller lead in Podio this call is about, so its Communications item lands on the lead (blank = matched by phone)
     quick: str = ""           # test calls: "1" = the short call (condition and payoff only, then the pass-off), to test the transfer cheaply
     mode: str = ""   # "free" = goal-led; blank/"script" = the script in order; "realtime" / "realtime-script" = speech-to-speech model
 
@@ -182,6 +183,7 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
     vars_ = await apply_saved(vars_)
     sess = (RealtimeCallSession if is_realtime(vars_) else CallSession)(Lead(to=to, vars=vars_))
     sess.created_by = user.get("email")
+    sess.from_number, sess.podio_item_id = from_, (body.podio_item_id or "").strip()      # for the call's Podio Communications item
     SESSIONS[sess.id] = sess
     sess.prepare()  # cache warm + pre-rendered lines while it rings
 
@@ -405,7 +407,9 @@ async def _finalize(sess: CallSession) -> None:
                 sess.id, sess.outcome or {}, sess.events, metrics, rec)
     except Exception:  # noqa: BLE001
         log.exception("persist failed for %s", sess.id)
-    postcall.start(sess.id, rec, metrics["duration_s"])   # transcribe + extract answers, in the background
+    cid, our, lead = sess.id, getattr(sess, "from_number", ""), getattr(sess, "podio_item_id", "")
+    podio_log.start(cid, our, lead)                         # the call in Podio (off unless switched on)
+    postcall.start(cid, rec, metrics["duration_s"], after=lambda: podio_log.log_call(cid, our, lead))   # transcribe + extract answers in the background; then the Podio note gets them
     SESSIONS.pop(sess.id, None)
     live.ended(sess.id)
 

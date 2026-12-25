@@ -93,7 +93,7 @@ async def extract(transcript: str) -> dict | None:
     return out
 
 
-async def run(call_id: str, wav_path: str) -> None:
+async def run(call_id: str, wav_path: str, after=None) -> None:
     try:
         tr = await transcribe(wav_path)
         if not tr:
@@ -103,13 +103,15 @@ async def run(call_id: str, wav_path: str) -> None:
             await c.execute("UPDATE crm.voice_agent_calls SET outcome = coalesce(outcome, '{}'::jsonb) || $2 WHERE id=$1",
                             call_id, {"transcript": tr, "extracted": ex})
         log.info("after-call extraction saved for %s (%d answers)", call_id, len((ex or {}).get("answers", {})))
+        if after:
+            await after()
     except Exception:  # noqa: BLE001 - never affects a call
         log.exception("after-call extraction failed for %s", call_id)
 
 
-def start(call_id: str, wav_path: str | None, duration_s: float) -> None:
+def start(call_id: str, wav_path: str | None, duration_s: float, after=None) -> None:
     if not (ON and wav_path and duration_s >= MIN_SECS):
         return
-    t = asyncio.create_task(run(call_id, wav_path))
+    t = asyncio.create_task(run(call_id, wav_path, after))
     _tasks.add(t)
     t.add_done_callback(_tasks.discard)
