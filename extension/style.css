@@ -87,3 +87,6 @@ body.popup.out .tabs, body.popup.out #view, body.popup.out .banner, body.popup.o
 .chips button[aria-pressed=true] { background:var(--go); border-color:var(--go); color:#fff; }
 .pair { display:flex; gap:8px; } .after .pair button { flex:1; }
 .list li { flex-wrap:wrap; } .wide { flex-basis:100%; } .notebox textarea { margin:6px 0; }
+.list li.day { padding:5px 14px; background:var(--bg); color:var(--mute); font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; position:sticky; top:0; z-index:1; }
+.seg button { white-space:nowrap; font-size:12px; }
+.problem { align-items:flex-start; gap:10px; } .problem span:first-child { min-width:0; overflow-wrap:anywhere; }

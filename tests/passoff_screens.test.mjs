@@ -521,3 +521,165 @@ test("phone line: signing out of the CRM and back in turns the line light green 
   assert.equal(p.t.state.registered, true, "the line never dropped, so the light must come back without a new 'registered' event");
   assert.equal(p.calls.filter((c) => c === "register").length, 1, "and it does not register a second time");
 });
+
+// ------------------------------------------------------------------ Recent, Inbox, team problems, in-call buttons
+const daysAgo = (n, h = 12) => { const d = new Date(); d.setDate(d.getDate() - n); d.setHours(h, 0, 0, 0); return d.toISOString(); };
+
+test("popup: Recent groups calls, missed calls and voicemails under Today, Yesterday and the date", { skip }, async () => {
+  const rows = [{ type: "call", direction: "outbound", other_number: "+17275550101", sid: "CA1", at: new Date().toISOString() },
+    { type: "call", direction: "inbound", other_number: "+17275550102", sid: "CA2", at: new Date().toISOString() },
+    { type: "call", direction: "inbound", other_number: "+17275550103", sid: "CA3", at: daysAgo(1) },
+    { type: "call", direction: "inbound", other_number: "+17275550104", sid: "CA4", at: daysAgo(40) }];
+  const p = await extPage("extension/popup.html", POPUP, { search: "#recent", onMessage: popupMsg(phoneState()),
+    routes: { "GET /api/calls/history?limit=40": { body: { rows } },
+      "/api/inbox/missed": { body: { missed: [{ id: 1, from_phone: "+17275550105", reason: "no_answer", created_at: daysAgo(1) }] } },
+      "/api/inbox/voicemails?unread_only=false": { body: { voicemails: [{ id: 2, from_phone: "+17275550106", created_at: new Date().toISOString() }] } } } });
+  await tick(30);
+  const list = () => [...p.w.document.querySelectorAll("#view .list > li")].map((li) => (li.classList.contains("day") ? "# " + li.textContent : "row"));
+  const got = list();
+  assert.deepEqual(got.slice(0, 5), ["# Today", "row", "row", "# Yesterday", "row"], JSON.stringify(got));
+  assert.equal(got.length, 7); assert.ok(/^# [A-Z][a-z]{2} \d+/.test(got[5]), "an older day shows its date: " + got[5]);
+  const seg = (t) => [...p.w.document.querySelectorAll(".seg button")].find((b) => b.textContent.startsWith(t));
+  seg("Missed").click(); await tick(30);
+  assert.deepEqual(list(), ["# Yesterday", "row"]);
+  seg("Voicemail").click(); await tick(30);
+  assert.deepEqual(list(), ["# Today", "row"]);
+  assert.ok(read("extension/style.css").includes(".list li.day"), "the day heading has a style");
+  p.close();
+});
+
+test("popup: the Inbox filters by All, Unread, Needs reply and Leads, with counts, and works with the search box", { skip }, async () => {
+  const at = new Date().toISOString();
+  const threads = [{ phone: "+17275550111", last_body: "ok thanks", last_dir: "out", last_at: at, unread: 0, lead: { title: "Maple Street · x", podio_item_id: 5 } },
+    { phone: "+17275550112", last_body: "call me", last_dir: "in", last_at: at, unread: 2, lead: null },
+    { phone: "+17275550113", last_body: "what is the offer", last_dir: "in", last_at: at, unread: 0, lead: { title: "Oak Avenue · y", podio_item_id: 6 } }];
+  const p = await extPage("extension/popup.html", POPUP, { search: "#inbox", onMessage: popupMsg(phoneState()), routes: { "/api/inbox/threads?limit=80": { body: { threads } } } });
+  await tick(30);
+  const seg = (t) => [...p.w.document.querySelectorAll(".seg button")].find((b) => b.textContent.startsWith(t));
+  const names = () => [...p.w.document.querySelectorAll("#view .list > li .grow .t:first-child")].map((e) => e.textContent);
+  assert.deepEqual([...p.w.document.querySelectorAll(".seg button")].map((b) => b.textContent), ["All", "Unread (1)", "Needs reply (2)", "Leads (2)"]);
+  assert.equal(names().length, 3); assert.equal(seg("All").getAttribute("aria-pressed"), "true");
+  seg("Unread").click(); await tick(5);
+  assert.deepEqual(names(), ["(727) 555-0112"]); assert.equal(seg("Unread").getAttribute("aria-pressed"), "true");
+  seg("Needs reply").click(); await tick(5);
+  assert.deepEqual(names(), ["(727) 555-0112", "Oak Avenue"]);
+  seg("Leads").click(); await tick(5);
+  assert.deepEqual(names(), ["Maple Street", "Oak Avenue"]);
+  const box = p.w.document.querySelector("#view input[type=search]");
+  box.value = "oak"; box.dispatchEvent(new p.w.Event("input")); await tick(5);
+  assert.deepEqual(names(), ["Oak Avenue"], "the search narrows inside the chosen filter");
+  box.value = ""; box.dispatchEvent(new p.w.Event("input"));
+  // a filter with nothing in it says so in plain words
+  const none = await extPage("extension/popup.html", POPUP, { search: "#inbox", onMessage: popupMsg(phoneState()), routes: { "/api/inbox/threads?limit=80": { body: { threads: [threads[0]] } } } });
+  await tick(30);
+  [...none.w.document.querySelectorAll(".seg button")].find((b) => b.textContent.startsWith("Unread")).click(); await tick(5);
+  assert.ok(none.text().includes("Nothing unread"));
+  p.close(); none.close();
+});
+
+test("popup: an admin sees the team's problems in Settings and a count on the tab; everyone else sees nothing", { skip }, async () => {
+  const now = Date.now() / 1000;
+  const problems = [{ at: now - 60, who: "hassan@example.com", where: "phone line", message: "31005: connection error", page: "offscreen.html", version: "0.2.9", stack: "at a", extra: "" },
+    { at: now - 120, who: "hassan@example.com", where: "phone line", message: "31005: connection error", page: "offscreen.html", version: "0.2.9", stack: "", extra: "" },
+    { at: now - 3 * 86400, who: "ali@example.com", where: "uncaught error", message: "<b>x</b> is not a function", page: "popup.html", version: "0.2.1", stack: "", extra: "" }];
+  const routes = { "/api/voice-agent/ext/problems": { body: { problems } }, "/api/voice-agent/ext/status": { body: { available: [], identity: "me" } } };
+  const p = await extPage("extension/popup.html", POPUP, { onMessage: popupMsg(phoneState()), routes });
+  await tick(40);
+  assert.equal(p.$("nSettings").hidden, false, "new team problems light the Settings tab");
+  assert.equal(p.$("nSettings").textContent, "3");
+  [...p.w.document.querySelectorAll(".tabs button")].find((b) => b.dataset.tab === "settings").click(); await tick(60);
+  const box = p.$("teamProblems");
+  assert.equal(box.hidden, false);
+  for (const piece of ["Team problems", "2 in the last 24 hours, 3 since the CRM last restarted", "hassan · v0.2.9 · phone line: 31005: connection error  ×2", "ali · v0.2.1 · uncaught error: <b>x</b> is not a function"])
+    assert.ok(box.textContent.includes(piece), piece + " / " + box.textContent);
+  assert.equal(box.querySelectorAll(".problem").length, 2, "the same problem from the same person is one row");
+  assert.equal(box.querySelector("b x, .problem b b"), null, "a message is shown as text, never run as HTML");
+  assert.equal(p.$("nSettings").hidden, true, "looking at the list clears the count");
+  // not an admin: the CRM refuses, and nothing about the team is drawn
+  const q = await extPage("extension/popup.html", POPUP, { search: "#settings", onMessage: popupMsg(phoneState()),
+    routes: { "/api/voice-agent/ext/problems": { status: 403, body: { detail: "admins only" } }, "/api/voice-agent/ext/status": { body: { available: [], identity: "me" } } } });
+  await tick(60);
+  assert.equal(q.$("teamProblems").hidden, true); assert.ok(!q.text().includes("Team problems")); assert.equal(q.$("nSettings").hidden, true);
+  p.close(); q.close();
+});
+
+const LIVE = (extra = {}) => ({ status: "active", kind: "outbound", number: "+17275550159", name: "Hassan", card: null, cardId: "", sid: "CA77", since: Date.now() - 5000, muted: false, held: false, members: [], lead: { id: 42 }, ...extra });
+async function callWin(call, { routes = {}, replies = {} } = {}) {
+  const p = await extPage("extension/call.html", ["extension/lib.js", "extension/call.js"], { routes,
+    onMessage: (m) => boot(m) || (m.dst === "phone" && m.type === "getState" ? { call } : m.type in replies ? replies[m.type] : { ok: true }) });
+  const btn = (t, root = p.w.document) => [...root.querySelectorAll("button")].find((b) => b.textContent === t);
+  const last = (type) => p.sent.filter((m) => m.type === type).pop();
+  return { ...p, btn, last };
+}
+
+test("call window: Mute, Hold, Keypad, DNC and Hang up each send the right command, and a refused one says why", { skip }, async () => {
+  const p = await callWin(LIVE(), { replies: { hold: { ok: false, error: "Hold is not available on this call." } } });
+  assert.deepEqual([...p.$("controls").children].map((b) => b.textContent), ["Mute", "Hold", "Keypad", "Transfer", "Add call", "DNC"]);
+  p.btn("Mute").click(); await tick(5);
+  assert.equal(JSON.stringify(p.last("mute")), JSON.stringify({ dst: "phone", type: "mute", on: true }));
+  await p.push({ call: LIVE({ muted: true }) });
+  assert.ok(p.btn("Unmute"), "a muted call offers Unmute"); assert.equal(p.btn("Unmute").getAttribute("aria-pressed"), "true");
+  p.btn("Unmute").click(); await tick(5);
+  assert.equal(p.last("mute").on, false);
+  p.btn("Hold").click(); await tick(10);
+  assert.equal(p.last("hold").on, true);
+  assert.ok(p.$("notice").textContent.includes("Hold is not available on this call."), "a refused hold says why"); assert.equal(p.$("notice").hidden, false);
+  await p.push({ call: LIVE({ held: true }) });
+  assert.equal(p.$("kind").textContent, "On hold"); p.btn("Resume").click(); await tick(5);
+  assert.equal(p.last("hold").on, false);
+  await p.push({ call: LIVE() });
+  p.btn("Keypad").click(); await tick(5);
+  assert.equal(p.$("panel").hidden, false);
+  for (const k of ["1", "#", "0"]) p.btn(k, p.$("panel")).click();
+  await tick(5);
+  assert.deepEqual(p.sent.filter((m) => m.type === "digits").map((m) => m.digits), ["1", "#", "0"]);
+  assert.ok(p.$("panel").textContent.includes("1#0"), "the keys pressed are shown");
+  p.btn("DNC").click(); await tick(10);
+  assert.equal(JSON.stringify(p.last("dnc")), JSON.stringify({ dst: "phone", type: "dnc", phone: "+17275550159", reason: "Asked on a call" }));
+  assert.ok(p.$("notice").textContent.includes("Added to the do-not-call list."));
+  p.btn("Hang up").click(); await tick(5);
+  assert.ok(p.last("hangup"));
+  p.close();
+});
+
+test("call window: Transfer and Add call list the reachable team, send the pick, and take a typed number", { skip }, async () => {
+  const targets = { departments: [{ department: "Acquisitions", available: 2 }, { department: "Dispo", available: 0 }],
+    members: [{ email: "s@example.com", name: "Saleh", online: true, available: true }, { email: "g@example.com", name: "Gone", online: false, has_number: false },
+      { email: "p@example.com", name: "Phone Only", online: false, has_number: true }] };
+  const p = await callWin(LIVE(), { routes: { "/api/calls/handoff/targets": { body: targets } } });
+  const rows = () => [...p.$("panel").querySelectorAll("li")].map((li) => li.textContent);
+  p.btn("Transfer").click(); await tick(30);
+  assert.deepEqual(rows(), ["Salehavailable", "Phone Onlyoffline, rings their phone"], "a cold transfer lists people, not teams, and skips the unreachable");
+  [...p.$("panel").querySelectorAll("li")][0].click(); await tick(10);
+  assert.equal(JSON.stringify(p.last("transfer")), JSON.stringify({ dst: "phone", type: "transfer", email: "s@example.com", name: "Saleh" }));
+  assert.ok(p.$("notice").textContent.includes("Transferred to Saleh.")); assert.equal(p.$("panel").hidden, true);
+  p.btn("Add call").click(); await tick(30);
+  assert.deepEqual(rows().slice(0, 2), ["Acquisitions team2 available", "Salehavailable"], "adding a call can ring a whole team that has someone free");
+  [...p.$("panel").querySelectorAll("li")][0].click(); await tick(10);
+  assert.equal(JSON.stringify(p.last("add")), JSON.stringify({ dst: "phone", type: "add", department: "Acquisitions" }));
+  p.btn("Transfer").click(); await tick(30);
+  const num = p.$("panel").querySelector("input");
+  num.value = "123"; p.btn("Transfer", p.$("panel")).click(); await tick(5);
+  assert.ok(p.$("notice").textContent.includes("Type a 10-digit phone number."));
+  num.value = "(727) 555-0188"; p.btn("Transfer", p.$("panel")).click(); await tick(10);
+  assert.equal(p.last("transfer").number, "(727) 555-0188");
+  p.close();
+});
+
+test("call window: a ringing call offers only Answer and Decline; controls are off until the call connects; a joined guest brings Leave call", { skip }, async () => {
+  const p = await callWin(LIVE({ status: "ringing", kind: "inbound" }));
+  assert.equal(p.$("controls").children.length, 0);
+  p.btn("Answer").click(); p.btn("Decline").click(); await tick(5);
+  assert.ok(p.last("answer") && p.last("decline"));
+  await p.push({ call: LIVE({ status: "dialing" }) });
+  assert.deepEqual([...p.$("controls").children].filter((b) => b.disabled).map((b) => b.textContent), ["Hold", "Keypad", "Transfer", "Add call"], "nothing to hold or transfer before the other side answers");
+  assert.equal(p.btn("Leave call"), undefined);
+  await p.push({ call: LIVE({ members: [{ name: "Saleh", phase: "joined" }] }) });
+  p.btn("Leave call").click(); await tick(10);
+  assert.ok(p.last("leave"));
+  // on a pass-off, Transfer points to Add call instead of dropping the seller
+  await p.push({ call: LIVE({ kind: "passoff" }) });
+  p.btn("Transfer").click(); await tick(20);
+  assert.ok(p.$("panel").textContent.includes("On a pass-off, use Add call, then Leave call.")); assert.equal(p.$("panel").querySelector("li"), null);
+  p.close();
+});

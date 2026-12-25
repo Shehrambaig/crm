@@ -34,6 +34,26 @@ function ago(iso) {
   if (s < 7 * 86400) return Math.floor(s / 86400) + "d";
   return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+// "Today", "Yesterday", or the date: the heading over a day's rows in a list.
+function dayLabel(iso) {
+  const t = new Date(iso);
+  if (!t.getTime()) return "Earlier";
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const n = Math.round((day(new Date()) - day(t)) / 86400000);
+  if (n <= 0) return "Today";
+  if (n === 1) return "Yesterday";
+  return t.toLocaleDateString(undefined, n < 7 ? { weekday: "long", month: "short", day: "numeric" } : { month: "short", day: "numeric", year: t.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+}
+// List rows with a heading row wherever the day changes. `at` gives a row's time, `row` draws it.
+function byDay(items, at, row) {
+  const out = []; let last = null;
+  for (const x of items) {
+    const label = dayLabel(at(x));
+    if (label !== last) { out.push(h("li.day", { role: "separator", text: label })); last = label; }
+    out.push(row(x));
+  }
+  return out;
+}
 // What each answer the voice agent collected is called on the screen (call window and note page).
 const LABEL = { decision_maker: "Owner / decision maker", last_inside: "Last inside", importance_now: "How urgent", mortgage_status: "Mortgage",
   on_title: "On title", occupancy: "Occupied / vacant", condition_1_10: "Condition (1-10)", condition_why: "Why that number",

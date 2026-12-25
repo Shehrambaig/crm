@@ -54,7 +54,10 @@ function chrome_state(s) {
   const u = s.unread || {};
   const set = (id, v) => { $(id).hidden = !v; if (v) $(id).textContent = v > 99 ? "99+" : v; };
   set("nInbox", u.sms || 0); set("nRecent", (u.voicemail || 0) + (u.missed || 0));
-  $("nSettings").hidden = s.signedIn && s.registered && s.micOk && s.online && s.serverOk;
+  const fine = s.signedIn && s.registered && s.micOk && s.online && s.serverOk;
+  $("nSettings").hidden = fine && !teamNew;
+  $("nSettings").textContent = fine && teamNew ? (teamNew > 99 ? "99+" : teamNew) : "!";
+  $("nSettings").title = fine && teamNew ? teamNew + " new problem report" + (teamNew === 1 ? "" : "s") + " from the team" : "";
   const sig = JSON.stringify([s.signedIn, s.registered, s.micOk, s.online, s.serverOk, s.available, s.error, s.lineError, s.name]);
   if (tab === "settings" && sig !== lightsSig) show("settings");      // only when a light actually changed, so the page doesn't jump
   lightsSig = sig;
@@ -145,7 +148,7 @@ async function loadCalls(body) {
   if (!r.ok) return body.replaceChildren(r.status === 401 ? signedOut() : empty(r.error));
   const rows = (r.rows || []).filter((x) => !x.type || x.type === "call" || x.type === "missed");
   if (!rows.length) return body.replaceChildren(empty("No calls yet."));
-  body.replaceChildren(h("ul.list", {}, rows.map((x) => {
+  body.replaceChildren(h("ul.list", {}, byDay(rows, (x) => x.at, (x) => {
     const inbound = String(x.direction || "").startsWith("in"), missed = x.type === "missed" || ["no-answer", "missed", "abandoned", "busy", "failed"].includes(x.outcome);
     const name = (x.lead && (x.lead.title || "").split("·")[0].trim()) || fmtPhone(x.other_number) || "Unknown";
     const leadId = x.lead && x.lead.podio_item_id;
@@ -177,7 +180,7 @@ async function loadMissed(body) {
   const rows = r.missed || [];
   if (!rows.length) return body.replaceChildren(empty("No missed calls. You're all caught up."));
   const WHY = { no_answer: "No answer", abandoned: "Caller hung up", after_hours: "After hours", nobody_available: "Nobody available", no_targets: "No one to ring", fallback: "System was restarting" };
-  body.replaceChildren(h("ul.list", {}, rows.map((x) => {
+  body.replaceChildren(h("ul.list", {}, byDay(rows, (x) => x.created_at, (x) => {
     const name = (x.lead && (x.lead.title || "").split("·")[0].trim()) || fmtPhone(x.from_phone);
     const li = h("li" + (x.handled_at ? "" : ".unread"), {}, h("div.grow", {}, h("div.t", { text: name }),
       h("div.t.small.mute", { text: [WHY[x.reason] || x.reason, x.voicemail ? "left a voicemail" : "", ago(x.created_at)].filter(Boolean).join(" · ") })),
@@ -191,7 +194,7 @@ async function loadVoicemail(body) {
   if (!r.ok) return body.replaceChildren(r.status === 401 ? signedOut() : empty(r.error));
   const rows = r.voicemails || [];
   if (!rows.length) return body.replaceChildren(empty("No voicemails."));
-  body.replaceChildren(h("ul.list", {}, rows.map((x) => {
+  body.replaceChildren(h("ul.list", {}, byDay(rows, (x) => x.created_at, (x) => {
     const player = h("div");
     const play = h("button.mini", { text: "Play", onclick: async () => {
       play.disabled = true; play.textContent = "Loading…";
@@ -209,23 +212,31 @@ async function loadVoicemail(body) {
 }
 
 // ---- Inbox: text conversations ----------------------------------------------------------------
+let inboxKind = "all";
 async function renderInbox() {
   if (openThread) return renderThread(openThread);
   const filter = h("input", { type: "search", placeholder: "Search conversations", "aria-label": "Search conversations" });
   const body = h("div", {}, empty("Loading…"));
-  view.append(h("div", { style: "padding:10px 14px 6px" }, filter), body);
+  const seg = h("div.seg");
+  view.append(h("div", { style: "padding:10px 14px 0" }, filter), seg, body);
   const r = await crm("/api/inbox/threads?limit=80");
   if (!r.ok) return body.replaceChildren(r.status === 401 ? signedOut() : empty(r.error));
   const threads = r.threads || [];
+  // All; Unread = not opened yet; Needs reply = the last message is theirs; Leads = the number is on a lead
+  const KINDS = { all: ["All", () => true], unread: ["Unread", (t) => !!t.unread], reply: ["Needs reply", (t) => t.last_dir !== "out"], leads: ["Leads", (t) => !!t.lead] };
   const draw = () => {
+    if (!KINDS[inboxKind]) inboxKind = "all";
+    seg.replaceChildren(...Object.entries(KINDS).map(([k, [label, keep]]) => { const n = k === "all" ? 0 : threads.filter(keep).length;
+      return h("button", { text: label + (n ? ` (${n})` : ""), "aria-pressed": String(inboxKind === k), onclick: () => { inboxKind = k; draw(); } }); }));
     const term = filter.value.trim().toLowerCase();
-    const rows = threads.filter((t) => !term || [t.phone, t.last_body, t.lead && t.lead.title].some((v) => String(v || "").toLowerCase().includes(term)) || digits10(t.phone).includes(term.replace(/\D/g, "") || "x"));
+    const rows = threads.filter(KINDS[inboxKind][1]).filter((t) => !term || [t.phone, t.last_body, t.lead && t.lead.title].some((v) => String(v || "").toLowerCase().includes(term)) || digits10(t.phone).includes(term.replace(/\D/g, "") || "x"));
     body.replaceChildren(rows.length ? h("ul.list", {}, rows.map((t) => {
       const name = (t.lead && (t.lead.title || "").split("·")[0].trim()) || fmtPhone(t.phone);
       return h("li.click" + (t.unread ? ".unread" : ""), { tabindex: 0, onclick: () => text(t.phone, t.lead ? name : "", t.lead && t.lead.podio_item_id), onkeydown: (e) => { if (e.key === "Enter") e.currentTarget.click(); } },
         h("div.grow", {}, h("div.t", { text: name }), h("div.t.small.mute", { text: (t.last_dir === "out" ? "You: " : "") + (t.last_body || "(no text)") })),
         h("div.small.mute", { text: ago(t.last_at) }), t.unread ? h("span.count", { text: t.unread }) : null);
-    })) : empty(threads.length ? "No conversations match." : "No conversations yet. Use Message on the Dialer tab to start one."));
+    })) : empty(!threads.length ? "No conversations yet. Use Message on the Dialer tab to start one."
+      : term ? "No conversations match." : { unread: "Nothing unread. You're all caught up.", reply: "Nobody is waiting on a reply.", leads: "No conversation is linked to a lead." }[inboxKind] || "No conversations match."));
   };
   filter.addEventListener("input", draw);
   draw();
@@ -300,6 +311,7 @@ async function renderSettings() {
     h("select", { id: "d_" + key, onchange: (e) => worker("set", { key, value: e.target.value }) },
       h("option", { value: "", text: "Chrome's default" }), (list || []).map((d) => h("option", { value: d.id, text: d.label, selected: dev.chosen && dev.chosen[key] === d.id }))));
   const teamBox = h("div.small.mute", { text: "…" });
+  const teamProblems = h("div", { id: "teamProblems", hidden: true });
   const problems = ((await chrome.storage.local.get({ problems: [] }).catch(() => ({}))).problems || []).slice(0, 5);
   view.replaceChildren(h("div.pad", {},
     h("h1", {}, "CRM Phone ", h("span.mute.small", { text: "v" + chrome.runtime.getManifest().version })),
@@ -327,14 +339,56 @@ async function renderSettings() {
           problems.map((x) => h("div.row.small", {}, h("span", { text: x.where + ": " + x.message }), h("span.mute", { text: ago(x.at) }))),
           h("button", { text: "Clear the list", onclick: async () => { await chrome.storage.local.set({ problems: [] }); show("settings"); } }))
       : h("div.mute.small", { text: "None. If something goes wrong it is reported to the CRM team automatically." }),
+    teamProblems,
     h("h2", { text: "Display" }),
     h("div.row", {}, h("label", { for: "dark" }, h("b", { text: "Dark theme" })), sw("dark", !!b.dark, (e) => { worker("set", { key: "dark", value: e.target.checked }); document.documentElement.classList.toggle("dark", e.target.checked); }, "Dark theme")),
     h("h2", { text: "Team online" }), teamBox,
     h("div.pair", { style: "margin-top:16px" }, h("button", { text: "Open the CRM", onclick: () => chrome.tabs.create({ url: BASE }) }),
       s.signedIn ? h("button", { text: "Sign out", onclick: async () => { await crm("/api/auth/logout", {}); phone("refresh"); window.close(); } }) : null)));
+  drawTeamProblems(teamProblems);
   const st = await crm("/api/voice-agent/ext/status");
   const others = st.ok ? st.available.filter((a) => a.identity !== st.identity).map((a) => a.name) : null;
   teamBox.textContent = others ? (others.length ? others.join(", ") : "Nobody else right now.") : st.status === 401 ? "Sign in to see the team." : "Can't reach the CRM.";
+}
+
+// The whole team's problem reports, for admins only (everyone else gets a 403 and sees nothing).
+// Newest first, the same problem from the same person folded into one row with a count.
+let teamNew = 0;              // team problems newer than the last time an admin looked: lights the Settings tab
+async function teamProblemList() {
+  const r = await crm("/api/voice-agent/ext/problems");
+  return r.ok ? (r.problems || []) : null;
+}
+async function drawTeamProblems(box) {
+  const list = await teamProblemList();
+  if (!list) return;
+  const day = list.filter((x) => Date.now() / 1000 - x.at < 86400);
+  const groups = new Map();
+  for (const x of list) {
+    const key = [x.who, x.where, x.message].join("|");
+    const g = groups.get(key) || groups.set(key, { ...x, n: 0 }).get(key);
+    g.n += 1;
+  }
+  const rows = [...groups.values()].slice(0, 12);
+  box.hidden = false;
+  box.replaceChildren(h("h2", { text: "Team problems" }),
+    h("div.mute.small", { text: list.length ? `${day.length} in the last 24 hours, ${list.length} since the CRM last restarted. Newest first.` : "None reported since the CRM last restarted." }),
+    ...rows.map((x) => h("div.row.small.problem", { title: x.stack || "" },
+      h("span", {}, h("b", { text: (x.who || "someone").split("@")[0] }), ` · v${x.version || "?"} · ${x.where}: ${x.message}` + (x.n > 1 ? `  ×${x.n}` : "")),
+      h("span.mute", { text: ago(new Date(x.at * 1000).toISOString()) }))),
+    list.length ? h("button", { text: "Copy all for the developer", onclick: async (e) => {
+      const text = list.map((x) => [new Date(x.at * 1000).toISOString(), x.who, "v" + x.version, x.page, x.where, x.message, x.extra, (x.stack || "").replace(/\n/g, " < ")].join(" | ")).join("\n");
+      try { await navigator.clipboard.writeText(text); e.target.textContent = "Copied"; } catch (err) { e.target.textContent = "Could not copy"; }
+    } }) : "");
+  teamNew = 0;
+  if (list.length) chrome.storage.local.set({ problemsSeen: list[0].at }).catch(() => {});
+  if (S) chrome_state(S);
+}
+async function checkTeamProblems() {
+  const list = await teamProblemList();
+  if (!list || !list.length) return;
+  const seen = ((await chrome.storage.local.get({ problemsSeen: 0 }).catch(() => ({}))).problemsSeen) || 0;
+  teamNew = list.filter((x) => x.at > seen).length;
+  if (S) chrome_state(S);
 }
 
 (async () => {
@@ -343,4 +397,5 @@ async function renderSettings() {
   chrome_state(await phone("getState"));
   if (q.get("to")) openThread = { phone: q.get("to"), name: "", leadId: null };
   show(location.hash.slice(1) || "dialer");
+  if (tab !== "settings") checkTeamProblems();
 })();
