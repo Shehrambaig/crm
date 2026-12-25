@@ -148,6 +148,9 @@ def note_parts(call: dict, base_url: str = "") -> list[dict]:
                       "plain": "Transfer steps: " + " / ".join(f"{t} ({c})" + (" - FAILED" if bad else "") for c, t, bad in rows)})
     for n in po.get("notes") or []:
         parts.append(_row(f"Note from {n.get('by') or 'the specialist'}", n.get("text")))
+    rec = recording_part(call)
+    if rec:
+        parts.append(rec)
     if base_url and po:
         url = f"{base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}"
         parts.append({"kind": "link", "url": url, "text": "Open the notes, steps and recording in the CRM (sign-in needed)",
@@ -182,6 +185,9 @@ def passoff_parts(call: dict, base_url: str = "") -> list[dict]:
         parts.append(_decision_row(note))
     for n in po.get("notes") or []:
         parts.append(_row(f"Note from {n.get('by') or who}", n.get("text")))
+    rec = recording_part(call)
+    if rec:
+        parts.append(rec)
     if base_url:
         url = f"{base_url.rstrip('/')}/api/voice-agent/passoffs/page?id={call.get('id')}"
         parts.append({"kind": "link", "url": url, "text": "Open the notes and transfer steps in the CRM (sign-in needed)",
@@ -200,14 +206,27 @@ def link_html(url: str, text: str) -> str:
     return f'<a href="{url.replace(chr(34), "%22")}">{html.escape(text)}</a>'
 
 
+_B = "border:1px solid #d0d5dd"
+_TABLE = f'<table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;{_B}">'
+_TH = f'<th style="padding:8px 14px;text-align:left;{_B};background:#f2f4f7">'
+_TD = f'<td style="padding:8px 14px;{_B}">'
+
+
+def _table(head: list[str], rows: list[list[str]]) -> str:
+    """A bordered table with a shaded header row: the markup of the "(Auto)" tables on a seller lead, which is
+    what Podio draws properly. A bare <table> is drawn with no lines at all (seen live). Cells are HTML already."""
+    return (_TABLE + "<thead><tr>" + "".join(_TH + h + "</th>" for h in head) + "</tr></thead><tbody>"
+            + "".join("<tr>" + "".join(_TD + c + "</td>" for c in r) + "</tr>" for r in rows) + "</tbody></table>")
+
+
 def as_html(parts: list[dict]) -> str:
-    """The same note as a table (label | value), which is how it is written to Podio."""
+    """The same note as tables (label | details), which is how it is written to Podio."""
     e = html.escape
     out, rows = [], []
 
     def flush():
         if rows:
-            out.append("<table><tr><th></th><th>Details</th></tr>" + "".join(rows) + "</table>")
+            out.append(_table(["", "Details"], list(rows)))
             rows.clear()
 
     for p in parts:
@@ -215,14 +234,31 @@ def as_html(parts: list[dict]) -> str:
         if k == "head":
             flush(); out.append(f"<p><b>{e(p['plain'])}</b></p>")
         elif k == "row":
-            rows.append(f"<tr><td><b>{e(p['label'])}</b></td><td>{e(p['value'])}</td></tr>")
+            rows.append([f"<b>{e(p['label'])}</b>", e(p["value"])])
         elif k == "steps":
-            flush(); out.append("<table><tr><th>Time</th><th>Transfer step</th></tr>" + "".join(
-                f"<tr><td>{e(c)}</td><td>{e(t)}{' <b>FAILED</b>' if bad else ''}</td></tr>" for c, t, bad in p["rows"]) + "</table>")
+            flush(); out.append(_table(["Time", "Transfer step"], [[e(c), e(t) + (" <b>FAILED</b>" if bad else "")] for c, t, bad in p["rows"]]))
+        elif k == "links":
+            flush(); out.append(_table(["Recording", ""], [[f"<b>{e(label)}</b>", link_html(url, "Play")] for label, url in p["rows"]]))
         elif k == "link":
             flush(); out.append(f"<p>{link_html(p['url'], p['text'])}</p>")
     flush()
-    return "".join(out)[:12000]
+    return "".join(out)[:16000]
+
+
+def recording_part(call: dict) -> dict | None:
+    """Both recordings of the call, on both items: whichever item someone opens, they can play the whole call."""
+    po = call.get("passoff") or {}
+    who = po.get("hbs") or "the specialist"
+    agent = (po.get("card") or {}).get("agent") or "Jake"
+    rows = []
+    if call.get("recording_link"):
+        rows.append((f"1. {agent} and the seller", call["recording_link"]))
+    sid = (call.get("xfer_rec") or {}).get("sid")
+    if sid:
+        rows.append((f"2. {agent}'s summary to {who}, then {who} and the seller", pc.recording_link(sid)))
+    if not rows:
+        return None
+    return {"kind": "links", "rows": rows, "plain": "Recordings: " + " / ".join(label for label, _ in rows)}
 
 
 def note_text(call: dict, base_url: str = "") -> str:

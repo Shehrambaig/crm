@@ -262,26 +262,52 @@ def test_the_two_addresses_are_open_to_callers_without_a_sign_in():
     assert '"/api/voice-agent/recording/",' in block and '"/api/voice-agent/rec-play/",' in block
 
 
+def _cells(h):
+    """The note's tables as rows of plain cell text, so a test reads like the screen."""
+    import html, re
+    return [[html.unescape(re.sub(r"<[^>]+>", "", c)) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r)] for r in re.findall(r"<tr>(.*?)</tr>", h)]
+
+
 def test_the_note_goes_to_podio_as_a_table_with_the_problem_checks_folded_into_one_row():
     c = call()
     c["outcome"]["extracted"] = {"answers": {"bp_roof": "no", "bp_mold": "no", "bp_fire": "No.", "last_inside": "n/a", "big_problems": "none"}}
     h = pl.build_fields(c, "https://crm.test")["call-notes"]
-    assert h.startswith("<p><b>AI voice agent (Jake) - Passed to Ali, the seller joined at 0:33 into the transfer</b></p><table><tr><th></th><th>Details</th></tr>")
-    assert "<tr><td><b>Deal check</b></td><td>PASS - owed + repairs + costs = 60% of sell price</td></tr>" in h
-    assert "<tr><td><b>Condition (1-10)</b></td><td>7</td></tr>" in h and "<tr><td><b>Big problems</b></td><td>none</td></tr>" in h
+    assert h.startswith("<p><b>AI voice agent (Jake) - Passed to Ali, the seller joined at 0:33 into the transfer</b></p><table border=\"1\"")
+    rows = _cells(h)
+    assert rows[0] == ["", "Details"] and ["Deal check", "PASS - owed + repairs + costs = 60% of sell price"] in rows
+    assert ["Condition (1-10)", "7"] in rows and ["Big problems", "none"] in rows
     assert "Bp " not in h and "bp_" not in h and "Last time inside" not in h, "eleven 'no' rows and an n/a row are noise"
-    assert "<table><tr><th>Time</th><th>Transfer step</th></tr><tr><td>0:10</td><td>Ringing the specialist</td></tr><tr><td>0:33</td><td>The seller joined the specialist</td></tr></table>" in h
-    assert "<tr><td><b>Note from Ali Hamza</b></td><td>Wants to close before the sale date.</td></tr>" in h
+    i = rows.index(["Time", "Transfer step"])
+    assert rows[i + 1:i + 3] == [["0:10", "Ringing the specialist"], ["0:33", "The seller joined the specialist"]]
+    assert ["Note from Ali Hamza", "Wants to close before the sale date."] in rows
     assert h.endswith('<p><a href="https://crm.test/api/voice-agent/passoffs/page?id=abc123">Open the notes, steps and recording in the CRM (sign-in needed)</a></p>')
+    # Podio draws a bare <table> with no lines at all (seen live): every table carries the bordered markup of the "(Auto)" tables
+    assert h.count("<table") == h.count('<table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;border:1px solid #d0d5dd">') >= 2
+    assert h.count("<td") == h.count('<td style="padding:8px 14px;border:1px solid #d0d5dd">') and "background:#f2f4f7" in h
     # a problem the seller said yes to is named, with what they said
     c["outcome"]["extracted"]["answers"]["bp_roof"] = "leaks over the kitchen"
-    assert "<tr><td><b>Problems named</b></td><td>roof (leaks over the kitchen)</td></tr>" in pl.build_fields(c)["call-notes"]
+    assert ["Problems named", "roof (leaks over the kitchen)"] in _cells(pl.build_fields(c)["call-notes"])
+
+
+def test_both_items_carry_both_recordings(monkeypatch):
+    """Asked for live: someone on the pass-off item looked for Jake's part of the call and it was only on the other item."""
+    monkeypatch.setattr(pl.pc, "recording_link", lambda sid: "https://crm.test/rec/" + sid + "?exp=1&sig=s")
+    c = call(recording_link="https://crm.test/own?exp=1&sig=o", xfer_rec={"sid": "RE" + "a" * 32, "secs": 60, "call_sid": "CA2"})
+    for h in (pl.build_fields(c, "https://crm.test")["call-notes"], pl.build_passoff_fields(c, "https://crm.test")["call-notes"]):
+        rows = _cells(h)
+        i = rows.index(["Recording", ""])
+        assert rows[i + 1:i + 3] == [["1. Jake and the seller", "Play"], ["2. Jake's summary to Ali, then Ali and the seller", "Play"]]
+        assert '<a href="https://crm.test/own?exp=1&sig=o">Play</a>' in h and '<a href="https://crm.test/rec/RE' + "a" * 32 + '?exp=1&sig=s">Play</a>' in h
+    # before the pass-off recording has arrived, item 1 lists the one there is; with none, no table at all
+    c["xfer_rec"] = None
+    assert _cells(pl.build_fields(c)["call-notes"])[-1] == ["1. Jake and the seller", "Play"]
+    assert "Recording" not in pl.build_fields(call())["call-notes"]
 
 
 def test_what_the_seller_said_cannot_break_the_table():
     c = call(); c["outcome"]["answers"] = {"motivation": 'lost my job <b>& "more"</b></td></tr>'}
     h = pl.build_fields(c)["call-notes"]
-    assert "<tr><td><b>Why selling</b></td><td>lost my job &lt;b&gt;&amp; &quot;more&quot;&lt;/b&gt;&lt;/td&gt;&lt;/tr&gt;</td></tr>" in h
+    assert "<b>Why selling</b></td>" in h and ">lost my job &lt;b&gt;&amp; &quot;more&quot;&lt;/b&gt;&lt;/td&gt;&lt;/tr&gt;</td></tr>" in h
 
 
 def test_a_recording_link_is_a_named_link_with_its_address_untouched():
