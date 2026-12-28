@@ -40,11 +40,12 @@ MIN_COMMIT_BYTES = 3200  # 0.4 s of 8 kHz mu-law; Scribe's floor is 0.3 s
 class ScribeStream:
     """One per call. on_partial(text, turn_probability) and on_commit(text) are sync callbacks."""
 
-    def __init__(self, on_partial, on_commit, *, previous_text: str = "", on_closed=None,
+    def __init__(self, on_partial, on_commit, *, previous_text: str = "", on_closed=None, on_no_commit=None,
                  extra_keyterms: list[str] | None = None, language: str = "en"):
         self.language = language if language in ("en", "es") else "en"
         self.on_partial = on_partial
         self.on_commit = on_commit
+        self.on_no_commit = on_no_commit   # (reason): a commit we sent will get no committed_transcript back
         self.on_closed = on_closed          # called once if the socket dies on its own
         self.previous_text = previous_text[-50:]  # docs: best under 50 chars; the tail is what matters
         self.keyterms = KEYTERMS + [k for k in (extra_keyterms or []) if k and k.strip()][:20]
@@ -95,6 +96,8 @@ class ScribeStream:
                     # commit_throttled / insufficient_audio_activity are harmless; the rest precede a close
                     (log.info if mt in ("commit_throttled", "insufficient_audio_activity") else log.error)(
                         "scribe %s: %s", mt, msg)
+                    if mt in ("commit_throttled", "insufficient_audio_activity") and self.on_no_commit:
+                        self.on_no_commit(mt)
                 elif mt == "warning":
                     log.warning("scribe warning: %s", msg)
         except websockets.ConnectionClosed:

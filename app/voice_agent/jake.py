@@ -65,8 +65,8 @@ STEPS = [
     ("condition_1_10", "3. Condition scale (all six numbers, 10 down to 1)", "Okay, makes sense. Now I want to get a feel for the shape it's in.",
      r"which one sounds closest|a 10 is brand new|if you had to pick one", ["condition_1_10"], None),
     ("condition_why", "3. \"What makes it a [N]?\"", "A [N]… okay. What makes it a [N]?", r"what makes it a", [], None),
-    ("big_problems", "3. Big Problems (the whole list)", "Gotcha. And is there anything bigger going on with it? I'll run through a quick list…",
-     r"anything bigger going on|and the rest", list(BIG_ITEMS), None),
+    ("big_problems", "3. Big Problems (the whole list)", "Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through the whole list, and then tell me if any of them apply to yours…",
+     r"big problems a house can have|anything bigger going on|and the rest", list(BIG_ITEMS), None),
     ("updates", "3. Updates", "Okay, good to know. And anything updated in the last five years?", r"anything updated in the last five years", ["updates"], None),
     ("motivation", "4. Why Now", "So [First Name]… what's got you looking at selling it now?", r"what'?s got you looking at selling",
      ["motivation"], lambda c: not _AUCTION(c)),
@@ -95,6 +95,19 @@ _SAID = {s[0]: re.compile(s[3], re.I) for s in STEPS}
 # reply three times and both sides waited 5 to 9 seconds, because the seller had nothing to answer.
 RETRACT_RX = re.compile(r"(may|might|must) have (gotten|got|heard) that wrong|i misheard|heard (you|that) wrong", re.I)
 LEAD_IN_RX = re.compile(r"basics straight real quick|couple quick numbers|appreciate you walking me through", re.I)
+
+
+# Open questions with no field of their own: a bare "yeah" does not answer them.
+OPEN_ASK_RX = re.compile(r"what makes it an? [^?]{1,20}\?|what'?s included in that\?|what'?s got you looking at selling[^?]*\?", re.I)
+
+
+def asks_open(text: str) -> bool:
+    """True when Jake's line ENDS on one of the open questions."""
+    said = re.sub(r"\[[^\]]*\]", "", text or "").strip()
+    m = None
+    for m in OPEN_ASK_RX.finditer(said):
+        pass
+    return bool(m) and not said[m.end():].strip(" .…")
 
 
 def lead_in_hanging(text: str) -> bool:
@@ -222,6 +235,10 @@ class JakeChecklist(Checklist):
         if hit:
             self.last_step = hit[-1]
         return hit
+
+    def fields_asked_in(self, text: str) -> set[str]:
+        """The fields that the questions in this line of Jake's ask for."""
+        return {f for k in ORDER if _SAID[k].search(text or "") for f in _STEP[k][4]}
 
     def record(self, answers: dict) -> list[str]:
         changed = []

@@ -121,8 +121,8 @@ And a 1 is a full teardown. It's unlivable.
 (If they say "a 6 or 7":) If you had to pick one?
 (Curious) A [6]… okay. What makes it a [6]?
 Let them talk. This is where we want them engaged.
-### Big Problems (Neutral. Even pace through the list, never alarmed)
-Gotcha. And is there anything bigger going on with it? I'll run through a quick list… Any roof or water leaks?… Fire damage?… Mold?… Foundation problems?… Soft or sagging floors?… Plumbing or sewer problems?… Electrical problems?… Termites or pests?… A lot to clean out?… Code violations?… Or any work done without permits?
+### Big Problems (Neutral. Unhurried: a clear beat after every item so each one lands, never alarmed)
+Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through the whole list, and then tell me if any of them apply to yours… Any roof or water leaks?… Fire damage?… Mold?… Foundation problems?… Soft or sagging floors?… Plumbing or sewer problems?… Electrical problems?… Termites or pests?… A lot to clean out?… Code violations?… Or any work done without permits?
 (If yes:) (Concerned) Hmm… when you say [foundation issue], what's going on with it, just so I know?
 (If they cut in on one item:) Got it, no [mold]… And the rest: [the items not said yet]?
 ▸ Do not move to the numbers until every item on the list has an answer.

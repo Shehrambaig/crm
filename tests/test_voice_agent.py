@@ -1246,6 +1246,7 @@ def test_smart_turn_shortens_a_finished_turn_and_holds_an_unfinished_one(monkeyp
         now = time.monotonic()
         sess.vad_last = sess._st_key = now - 0.65
         sess._st_p = 0.95                                     # the voice says "finished"
+        sess._turn_voice_ms = 600                             # ...about a voice heard this turn
         sess.partial, sess.p_turn = "It's about three bedrooms.", 0.1   # Scribe alone would wait 1.2 s
         sess.last_speech = now - 0.65
         await sess._step()
@@ -1256,6 +1257,7 @@ def test_smart_turn_shortens_a_finished_turn_and_holds_an_unfinished_one(monkeyp
         now = time.monotonic()
         sess.vad_last = sess._st_key = now - 0.5
         sess._st_p = 0.05                                     # the voice says "more coming"
+        sess._turn_voice_ms = 600
         sess.partial, sess.p_turn = "It's like around two hundred.", 0.95   # Scribe alone would end at 0.2 s
         sess.last_speech = now - 0.5
         await sess._step()
@@ -2827,3 +2829,239 @@ def test_a_misheard_answer_does_not_leave_notes_behind():
     assert c.retract() == []                                            # asked for: not touched
     p = open("app/voice_agent/prompts/jake_system.md").read()
     assert "SOUNDS like one of the answers you offered" in p and "Sorry, I may have gotten that wrong." in p
+
+
+# ---- call 43 (Oscar): a faint sound taken as "Yeah.", and "Hey, how d-" written down as "Three, five." ----
+def _jake_sess(monkeypatch):
+    monkeypatch.setattr(S, "Brain", FakeBrain)
+    monkeypatch.setattr(S.judge, "enabled", lambda: False)
+    monkeypatch.setattr(S, "BG_TRACKER", False)
+    sess = S.CallSession(S.Lead(to="+1", vars=dict(JAKE_LEAD)))
+    sess.phase = "talk"
+    sess._commit_turn = lambda: asyncio.sleep(0)
+    replies = []
+
+    async def fake_reply(spec, note_extra):
+        replies.append(sess._last_seller_text)
+    sess._reply = fake_reply
+    return sess, replies
+
+
+def test_a_sound_far_below_the_sellers_voice_is_not_their_yeah(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess._seller_levels.extend([-22.0, -20.0, -24.0])
+        sess.last_sam_text = "Got it. And is the property occupied or vacant right now?"
+        sess._turn_level = -50.0
+        await sess._end_turn("Yeah.")
+        await asyncio.sleep(0)
+        assert "faint_dropped" in [e["kind"] for e in sess.events] and replies == []
+        sess._turn_level, sess._turn_voice_ms = -27.0, 320   # a quiet but real "yeah" is theirs
+        await sess._end_turn("Yeah.")
+        await asyncio.sleep(0)
+        assert replies == ["Yeah."]
+        sess._turn_level = -50.0                        # real words are never dropped, quiet or not
+        await sess._end_turn("It's vacant right now.")
+        await asyncio.sleep(0)
+        assert replies[-1] == "It's vacant right now."
+    asyncio.run(run())
+
+
+def test_no_level_check_before_the_seller_has_been_heard(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess._turn_level, sess._turn_voice_ms = -50.0, 320
+        await sess._end_turn("Yeah.")
+        await asyncio.sleep(0)
+        assert replies == ["Yeah."]
+    asyncio.run(run())
+
+
+def test_a_yeah_with_no_voice_behind_it_is_dropped_and_gets_no_stale_finished_score(monkeypatch):
+    """Gemini, review 7: the voice detector heard nobody, yet the "finished" score left over from "Seven."
+    ended the "Yeah." turn at once."""
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess.svad = object()
+        sess._turn_level, sess._turn_voice_ms = -48.0, 0
+        sess.last_sam_text = "Got it. And is the property occupied or vacant right now?"
+        await sess._end_turn("Yeah.")
+        await asyncio.sleep(0)
+        ev = [e for e in sess.events if e["kind"] == "faint_dropped"]
+        assert replies == [] and ev and ev[0]["voiced_ms"] == 0
+
+        sess, ended = make_session(monkeypatch)
+        sess.svad, sess.smart_turn = object(), object()
+        now = time.monotonic()
+        sess.vad_last = sess._st_key = now - 6.0       # the last voice was the previous answer
+        sess._st_p = 0.97
+        sess.last_sam_text = "A seven… okay. What makes it a seven?"
+        sess.partial, sess.p_turn = "Yeah.", 0.1
+        sess.last_speech = now - 0.65
+        await sess._step()
+        assert ended == []                              # the bare-yeah hold stands
+    asyncio.run(run())
+
+
+def test_the_held_level_ignores_a_click_and_learns_from_real_turns(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        quiet, loud = bytes([0xFF]) * 160, bytes([0x9A]) * 160
+        for f in [quiet] * 6 + [loud] + [quiet] * 6:
+            sess._vad(f)
+        assert sess._turn_level < -60
+        for f in [loud] * 6:
+            sess._vad(f)
+        assert sess._turn_level > -40
+        await sess._end_turn("No, I'm the owner.")
+        assert len(sess._seller_levels) == 1 and sess._turn_level == -120.0
+    asyncio.run(run())
+
+
+def test_a_bare_yeah_does_not_answer_what_makes_it_a_seven(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess.last_sam_text = "A seven… okay. What makes it a seven?"
+        await sess._end_turn("Yeah.")
+        await asyncio.sleep(0)
+        assert replies == [] and "ack_not_answer" in [e["kind"] for e in sess.events] and sess._open_wait_at
+        # they stay quiet: he asks again, once
+        sess._open_wait_at = time.monotonic() - S.OPEN_WAIT - 0.1
+        sess.last_speech = time.monotonic() - S.OPEN_WAIT - 0.1
+        sess.idle_since = time.monotonic() - 1
+        await sess._step()
+        await asyncio.sleep(0)
+        assert "open_question_again" in [e["kind"] for e in sess.events]
+        assert "not an answer" in sess.brain.messages[-1]["content"]
+        # a second bare "yeah" goes through: he never waits forever
+        sess.last_sam_text = "What is it that makes it a seven?"
+        await sess._end_turn("Yeah.")
+        await asyncio.sleep(0)
+        assert replies[-1] == "Yeah."
+    asyncio.run(run())
+
+
+def test_a_real_answer_or_a_yes_no_question_is_untouched(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess.last_sam_text = "A seven… okay. What makes it a seven?"
+        await sess._end_turn("Yeah, it's just dated.")
+        await asyncio.sleep(0)
+        sess.last_sam_text = "Hey Linda, is now still a good time?"
+        await sess._end_turn("Yeah.")
+        await asyncio.sleep(0)
+        assert replies == ["Yeah, it's just dated.", "Yeah."]
+    asyncio.run(run())
+    from app.voice_agent import jake
+    assert jake.asks_open("[curious] A five… okay. What makes it a five?")
+    assert jake.asks_open("Okay, about $200,000… And what's included in that?")
+    assert not jake.asks_open("What makes it a seven? Gotcha. And is there anything bigger going on with it?")
+    assert not jake.asks_open("And is the property occupied or vacant right now?")
+
+
+def test_words_said_over_jake_cannot_replace_an_answer_already_given(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess.checklist.record({"condition_1_10": "7"})
+
+        async def fake_track(client, model, last_sam, seller, known, fields=None):
+            return fake_track.out
+        monkeypatch.setattr(S, "track_answers", fake_track)
+        full = "Gotcha. And is there anything bigger going on with it? I'll run through a quick list… Any roof or water leaks?… Fire damage?"
+        # call 43: "Three, five." over the start of the big-problems list
+        fake_track.out = {"condition_1_10": "5"}
+        await sess._track("Gotcha.", "Three, five.", True, "Gotcha. " + full)
+        assert sess.checklist.slots["condition_1_10"] == "7"
+        assert [e for e in sess.events if e["kind"] == "answer_kept"][0]["ignored"] == {"condition_1_10": "5"}
+        # the answer to the question he was cut off from is still taken
+        fake_track.out = {"bp_fire": "no", "bp_roof": "no"}
+        await sess._track("Gotcha.", "Oh, no, no. No fire damages. No water leaks either.", True, "Gotcha. " + full)
+        assert sess.checklist.slots["bp_fire"] == "no" and sess.checklist.slots["bp_roof"] == "no"
+        # a blip over him cannot fill a blank nobody asked about; a full sentence can
+        fake_track.out = {"months_behind": "3"}
+        await sess._track("Gotcha.", "Three.", True, "Gotcha. " + full)
+        assert "months_behind" not in sess.checklist.slots
+        await sess._track("Gotcha.", "By the way I'm three months behind on it.", True, "Gotcha. " + full)
+        assert sess.checklist.slots["months_behind"] == "3"
+        # a clean turn still corrects an earlier answer
+        fake_track.out = {"condition_1_10": "5"}
+        await sess._track("Okay.", "Actually, call it a five.", False, "Okay.")
+        assert sess.checklist.slots["condition_1_10"] == "5"
+    asyncio.run(run())
+
+
+def test_a_transcript_that_flips_completely_marks_the_turn_unreliable(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess._on_partial("Hey, how did-", 0.2)
+        sess._on_partial("Hey, how did you", 0.2)
+        assert not sess._turn_unstable
+        sess._on_partial("Three, five.", 0.9)
+        assert sess._turn_unstable
+        await sess._end_turn("Three, five.")
+        assert sess._turn_overlap and not sess._turn_unstable
+    asyncio.run(run())
+
+
+def test_a_bare_word_the_transcriber_takes_back_is_not_answered(monkeypatch):
+    """Replay of call 43: "Yeah." was a first guess; the final words for that audio were none."""
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess.brain.messages.append({"role": "user", "content": "Yeah."})
+        sess._sent_partial, sess._sent_turn = "Yeah.", "Yeah."
+        sess.reply_task = asyncio.create_task(asyncio.sleep(5))
+        sess._reply_has_audio = False
+        sess._expect_commits, sess._expect_until = 1, time.monotonic() + 1
+        sess._on_commit("")
+        await asyncio.sleep(0)
+        ev = [e for e in sess.events if e["kind"] == "echo_empty"]
+        assert ev and ev[0]["retracted"] and sess.reply_task.cancelled()
+        assert not [m for m in sess.brain.messages if m.get("content") == "Yeah."]
+        # real words are never taken back this way, and nothing is undone once he is audible
+        sess.brain.messages.append({"role": "user", "content": "It's vacant."})
+        sess._sent_partial, sess._sent_turn = "It's vacant.", "It's vacant."
+        sess.reply_task = asyncio.create_task(asyncio.sleep(5))
+        sess._expect_commits, sess._expect_until = 1, time.monotonic() + 1
+        sess._on_commit("")
+        await asyncio.sleep(0)
+        assert not sess.reply_task.cancelled() and sess.brain.messages[-1]["content"] == "It's vacant."
+        sess.reply_task.cancel()
+    asyncio.run(run())
+
+
+def test_a_refused_commit_stops_the_wait_for_its_echo(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess._expect_commits, sess._expect_until = 1, time.monotonic() + 1.5
+        sess._on_partial("I owe about", 0.1)
+        assert sess.partial == ""                       # deaf while the echo is awaited
+        sess._on_no_commit("commit_throttled")
+        sess._on_partial("I owe about", 0.1)
+        assert sess.partial == "I owe about" and "no_commit" in [e["kind"] for e in sess.events]
+    asyncio.run(run())
+
+
+def test_a_dropped_sound_does_not_postpone_the_are_you_there_check(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess.svad = object()
+        quiet_since = time.monotonic() - 8.0
+        sess.last_speech = quiet_since
+        sess._on_partial("Yeah.", 0.4)                  # written down with no voice behind it
+        assert sess.last_speech > quiet_since
+        sess._turn_level, sess._turn_voice_ms = -50.0, 0
+        await sess._end_turn("Yeah.")
+        assert sess.last_speech == quiet_since and "faint_dropped" in [e["kind"] for e in sess.events]
+    asyncio.run(run())
+
+
+def test_pauses_inside_a_list_are_left_longer(monkeypatch):
+    assert S.LIST_RX.search("Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through the whole list")
+    from app.voice_agent.jake import JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    assert "big_problems" in c.mark_said("Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through "
+                                         "the whole list, and then tell me if any of them apply to yours… Any roof or water leaks?")
+    assert S.LIST_RX.search("Got it, no mold… And the rest: foundation problems?")
+    assert S.LIST_RX.search("Okay, good to know. And anything updated in the last five years? Roof, AC")
+    assert not S.LIST_RX.search("Okay. And about how many months behind is it?")
+    assert S.LIST_PAUSE_MS > S.SILENCE_CAP_MS

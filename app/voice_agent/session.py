@@ -89,12 +89,27 @@ FILLER_ONLY = {"uh", "um", "er", "erm", "hmm", "mm", "ah", "eh"}
 RANT_CHECK_SECS = float(os.environ.get("VOICE_AGENT_RANT_CHECK_SECS", "30"))  # plain off-topic talk may be cut in on from here
 RANT_FIRST_SECS = float(os.environ.get("VOICE_AGENT_RANT_FIRST_SECS", "18"))  # first look: Oscar wants 15-20 s on the 1-10 question and on condition talk
 TYPING_AFTER = float(os.environ.get("VOICE_AGENT_TYPING_AFTER", "1.7"))  # soft keyboard sound when a reply is this slow (0 = off)
+# A sound far below the seller's own speaking level, written down as a bare "yeah"/"okay", is not their answer
+# (call 43: a -50 dB sound against speech at -20 was taken as "Yeah." and Jake moved on to the next question).
+FAINT_DB = float(os.environ.get("VOICE_AGENT_FAINT_DB", "18"))       # this far under their usual level; 0 = off
+# Words said over Jake's line are the transcriber's weakest (call 43: "Hey, how d-" came back as "Three, five."
+# and replaced the 7 the seller had given). They may fill a blank, never replace an answer already given.
+OVERLAP_GUARD = os.environ.get("VOICE_AGENT_OVERLAP_GUARD", "1") != "0"
+# "Yeah." after "What makes it a seven?" explains nothing, whoever said it: keep listening, then ask once more.
+OPEN_ACK = {"yeah", "yep", "yes", "yup", "ya", "okay", "ok", "mhm", "mm", "mmhmm", "mm-hmm", "uh-huh", "uhhuh",
+            "right", "sure", "hm", "hmm", "uh", "um", "huh", "alright"}
+ECHO_RETRACT = os.environ.get("VOICE_AGENT_ECHO_RETRACT", "1") != "0"
+OPEN_WAIT = float(os.environ.get("VOICE_AGENT_OPEN_WAIT", "3.5"))    # seconds of quiet before he asks again; 0 = off
 SHORT_STREAK = 4               # this many bare yeah/no answers in a row -> Sam calls it out (Oscar, call 9)
 # The opener ends in a yes/no question, and the first reply of a call is the slow one on Claude's
 # side (2.8 s on call 17, on an open connection). So that reply is written while the opener
 # plays, for a plain "Yeah.", and used if the seller's answer is a plain yes. 0 = off.
 MIN_FIRST_SEND = int(os.environ.get("VOICE_AGENT_MIN_FIRST_SEND", "60"))   # characters; ElevenLabs: a shorter first piece is voiced alone, then a long pause
 SILENCE_CAP_MS = int(os.environ.get("VOICE_AGENT_SILENCE_CAP_MS", "260"))   # longest silence left inside a reply; 0 = off
+# Oscar, 2026-12-28: the damage list and the updates list ran together; the seller has to hear each item.
+# The 260 ms cap above was shortening the pause after every item. Inside a list the pauses are left longer.
+LIST_PAUSE_MS = int(os.environ.get("VOICE_AGENT_LIST_PAUSE_MS", "600"))
+LIST_RX = re.compile(r"big problems a house can have|go through the whole list|run through a quick list|and the rest\b|anything updated in the last five years|a 10 is brand new", re.I)
 # "descriptive" (default): phrase tags + a hold tag before the question. "classic": one palette tag per reply.
 TONE_STYLE = os.environ.get("VOICE_AGENT_TONE_STYLE", "descriptive")
 TAG_EVERY_SENTENCE = os.environ.get("VOICE_AGENT_TAG_EVERY_SENTENCE", "0") == "1"   # ElevenLabs 2026-12-18: a tag per sentence can add breaths
@@ -470,6 +485,15 @@ class CallSession:
         self._after_sam_at = 0.0                       # when words heard under Sam were carried into a new turn
         self._pause_onset = 0.0
         self._under_sam_voice = 0.0                    # longest voice run heard during Sam's current line
+        self._lvl_win: deque = deque(maxlen=5)         # loudness of the last 5 frames (100 ms) of the seller's line
+        self._turn_level = -120.0                      # loudest level HELD for 100 ms since the last turn ended
+        self._seller_levels: deque = deque(maxlen=8)   # that level for their recent real (2+ word) turns
+        self._turn_overlap = False                     # this turn's words began over Jake's line
+        self._turn_unstable = False                    # the transcriber changed its mind completely mid-turn
+        self._turn_voice_ms = 0                        # how long the voice detector heard a voice since the last turn ended
+        self._turn_asked = ""                          # Jake's line this turn answers (with the part he was cut off from)
+        self._open_wait_at = 0.0                       # a bare "yeah" met an open question: waiting for the real answer
+        self._open_waits = 0
         self._shadow_tasks: set = set()
         self._judged_key = ""
         self._interrupt_p: dict = {}                   # OpenAI judge: P(real interruption) per words heard under Sam
@@ -587,7 +611,7 @@ class CallSession:
 
     def _new_stt(self, previous_text: str = "") -> ScribeStream:
         v = self.lead.vars
-        return ScribeStream(self._on_partial, self._on_commit, on_closed=self._stt_closed, language=getattr(self, "stt_lang", "en"),
+        return ScribeStream(self._on_partial, self._on_commit, on_closed=self._stt_closed, on_no_commit=self._on_no_commit, language=getattr(self, "stt_lang", "en"),
                             previous_text=previous_text,
                             extra_keyterms=[v.get("seller_first_name"), v.get("street"), v.get("hbs_name")])
 
@@ -675,8 +699,18 @@ class CallSession:
         self.gated_frames += 1
         return bytes([g711.MULAW_SILENCE]) * len(frame)
 
+    def _seller_usual_db(self) -> float | None:
+        """How loud this seller normally speaks, once two real turns have been heard."""
+        lv = sorted(self._seller_levels)
+        return lv[len(lv) // 2] if len(lv) >= 3 else None
+
     def _vad(self, frame: bytes) -> None:
         now = time.monotonic()
+        self._lvl_win.append(g711.rms_dbfs(frame))
+        if len(self._lvl_win) == 5:
+            held = min(self._lvl_win)                  # a click is loud for one frame; a voice holds its level
+            if held > self._turn_level:
+                self._turn_level = held
         self._tail += frame
         if len(self._tail) > 64000:
             del self._tail[: len(self._tail) - 64000]
@@ -692,6 +726,7 @@ class CallSession:
                         if not self.floor_start or now - self.last_speech > FLOOR_PAUSE_RESET:
                             self.floor_start = now
                     self.last_speech = self.vad_last = now
+                    self._turn_voice_ms += 32
                     if self._sam_speaking():
                         self._under_sam_voice = max(self._under_sam_voice, now - self.speech_onset)
                 self.vad_speech = speech
@@ -731,6 +766,10 @@ class CallSession:
             # as speech "now" restarted the silence timer after the seller had already stopped.
             if not self.partial:
                 self._turn_max_words = 0          # a new stretch of speech (errs toward waiting, never cutting in)
+                if not self.seg_committed:
+                    self._speech_before = self.last_speech
+            elif not set(_words(text)) & set(_words(self.partial)) and len(_words(self.partial)) >= 2:
+                self._turn_unstable = True        # "Hey, how did-" rewritten as "Three, five.": neither can be trusted
             n_words = len(_words(text))
             grew = n_words > getattr(self, "_turn_max_words", 0)
             self._turn_max_words = max(getattr(self, "_turn_max_words", 0), n_words)
@@ -755,6 +794,23 @@ class CallSession:
             self.text_changed_at = time.monotonic()
         self.partial = ""
 
+    def _on_no_commit(self, reason: str) -> None:
+        """The transcriber refused or found nothing to finalise, so the echo we were waiting for is not coming.
+        Without this, new words were ignored for up to 1.5 s (Gemini, review 7)."""
+        if self._expect_commits > 0:
+            self._expect_commits -= 1
+            self._ev("no_commit", why=reason)
+            if reason == "insufficient_audio_activity":
+                self._fix_last_turn("")           # no speech in that audio at all: same as an empty final
+
+    def _restore_quiet(self, voiced: int | None) -> None:
+        """A sound that was dropped, with no voice behind it, must not count as the seller speaking: the
+        "are you still there?" timer goes on from where it was (repeated background noise could otherwise
+        postpone it for ever). `voiced` = ms of voice the detector heard in it; None without a detector."""
+        before = getattr(self, "_speech_before", 0.0)
+        if voiced == 0 and before and before < self.last_speech:
+            self.last_speech = before
+
     async def _commit_turn(self) -> None:
         """Commit at the end of a turn. Scribe answers with committed_transcript ~150 ms
         later, repeating text we already took: expect it and drop it."""
@@ -775,6 +831,26 @@ class CallSession:
         final wording: if that differs, correct the stored seller turn so later replies and
         the transcript have what was really said (the reply already in flight keeps its text)."""
         final, sent = final.strip(), getattr(self, "_sent_partial", "")
+        if not final and sent:
+            # Call 43, replayed: "Yeah." was only ever a first guess; asked for its final words the transcriber
+            # answered with none. A bare word it has taken back is not a turn, if nothing has been said to it yet.
+            sw0 = _words(sent)
+            bare = len(sw0) <= 3 and all(w.strip("-.…,'") in BARE_ANSWER or w in BACKCHANNEL for w in sw0)
+            can = bool(self.reply_task and not self.reply_task.done() and not self._reply_has_audio
+                       and self.phase == "talk" and not self._cutin_hold)
+            self._ev("echo_empty", was=sent, retracted=bool(bare and can and ECHO_RETRACT))
+            self._sent_partial = ""
+            if bare and can and ECHO_RETRACT:
+                self.reply_task.cancel()
+                self._drop_spec()
+                old = getattr(self, "_turn_track", None)
+                if old and not old.done():
+                    old.cancel()
+                if self.brain.messages and self.brain.messages[-1].get("role") == "user" \
+                        and self.brain.messages[-1].get("content") == self._sent_turn:
+                    self.brain.messages.pop()
+                self._restore_quiet(0 if self.svad and self.vad_last <= getattr(self, "_speech_before", 0.0) else None)
+            return
         if not final or not sent or _norm(final) == _norm(sent):
             return
         # Call 10: the turn ended on "Hmm. Mm, $153,000." and the commit echo came back as "Hmm. Hmm":
@@ -832,7 +908,7 @@ class CallSession:
                 old = getattr(self, "_turn_track", None)
                 if old and not old.done():
                     old.cancel()                  # it read the cut-off words: it must not land after the fix
-                t = self._turn_track = asyncio.create_task(self._track(self.last_sam_text, fixed))
+                t = self._turn_track = asyncio.create_task(self._track(self.last_sam_text, fixed, self._turn_overlap, self._turn_asked))
                 self._track_tasks.add(t)
                 t.add_done_callback(self._track_tasks.discard)
             self._drop_spec()
@@ -906,6 +982,9 @@ class CallSession:
         self._turn_max_words = 0
         self._mono_armed_at = 0.0
         self._mono_next_check = 0.0
+        self._turn_level = -120.0
+        self._turn_unstable = False
+        self._turn_voice_ms = 0
 
     # ----------------------------------------------------------------- the tick
     async def _tick(self) -> None:
@@ -1029,6 +1108,18 @@ class CallSession:
                 self._wait_anchor = 0.0              # Jake starts this one himself: no seller turn to count from
                 self.reply_task = asyncio.create_task(self._reply(None, ""))
                 return
+            if (self._open_wait_at and now - self._open_wait_at >= OPEN_WAIT and silence >= OPEN_WAIT
+                    and not self._voice_now(now) and not (self.reply_task and not self.reply_task.done())):
+                self._open_wait_at = 0.0
+                self.idle_since = 0.0
+                self._ev("open_question_again")
+                self.brain.add_user("[SYSTEM: after your open question the seller only made a listening sound (\"yeah\", \"okay\") "
+                                    "and has said nothing since. That is not an answer and you do not have one yet. Ask the "
+                                    "same question again in a few fresh words, and nothing else. For this one reply this "
+                                    "comes before the POINTER.]")
+                self._wait_anchor = 0.0
+                self.reply_task = asyncio.create_task(self._reply(None, ""))
+                return
             if (self._ack_only and self.idle_since and now - self.idle_since >= ACK_FOLLOWUP
                     and silence >= ACK_FOLLOWUP and not self._voice_now(now)):
                 # Call 7: Sam answered "…on the property, so" with "Mm-hm." and both sides waited 7 s.
@@ -1079,7 +1170,9 @@ class CallSession:
         stalled = bool(self.text_changed_at) and now - self.text_changed_at >= STALL_END
         ws = _words(text)
         filler_only = bool(ws) and all(w.strip("-.…,") in FILLER_ONLY for w in ws)
-        st = self._smart_turn(now)
+        # The "finished" score belongs to the last pause the voice detector heard. Words with no voice behind
+        # them (call 43's "Yeah.") got the score left over from "Seven." and ended the turn on the spot.
+        st = self._smart_turn(now) if (not self.svad or self._turn_voice_ms > 0) else None
         if st is not None and not trailing and not filler_only:
             if st >= ST_DONE:
                 need = min(need, ST_FAST)   # the voice says "finished": don't sit through the full wait
@@ -1410,13 +1503,40 @@ class CallSession:
         # even a false time-out). Anchor: the last sound, but never earlier than this decision minus the
         # normal decision time. A restarted reply reuses it; it is cleared when Sam is heard.
         anchor = max(self.vad_last if self.svad else 0.0, self._turn_decided_at - WAIT_SOUND_SHIFT)
+        level, usual, unstable = self._turn_level, self._seller_usual_db(), self._turn_unstable
+        voiced = self._turn_voice_ms if self.svad else None
         await self._commit_turn()
         self._reset_turn()
         nw = _words(text)
         if nw and not cutin and all(NOISE_RX.match(w) for w in nw):
             self._ev("noise_dropped", text=text)     # a hiss or a breath written down as a word
             self._drop_spec()
+            self._restore_quiet(voiced)
             return
+        bare_all = bool(nw) and len(nw) <= 3 and all(w.strip("-.…,'") in BARE_ANSWER or w in BACKCHANNEL for w in nw)
+        faint = usual is not None and -119 < level < usual - FAINT_DB
+        if FAINT_DB > 0 and not cutin and bare_all and (faint or (voiced == 0 and -119 < level)):
+            # someone else in the room, a TV, a breath: far quieter than this seller has spoken all call, or
+            # words written down while the voice detector heard nobody at all
+            self._ev("faint_dropped", text=text, level=round(level), usual=usual and round(usual), voiced_ms=voiced)
+            self._drop_spec()
+            self._restore_quiet(voiced)
+            return
+        if level > -119 and len([w for w in nw if w not in BACKCHANNEL and w not in FILLER_ONLY]) >= 2:
+            self._seller_levels.append(level)
+        if (self.jake and OPEN_WAIT > 0 and not cutin and nw and len(nw) <= 3 and self._open_waits < 1
+                and all(w.strip("-.…,'") in OPEN_ACK for w in nw) and jk.asks_open(self.last_sam_text)):
+            self._open_waits += 1
+            self._open_wait_at = time.monotonic()
+            self._ev("ack_not_answer", text=text, asked=self.last_sam_text[-60:])
+            self._drop_spec()
+            return
+        self._open_wait_at = 0.0
+        if not jk.asks_open(self.last_sam_text):
+            self._open_waits = 0
+        cut = getattr(self, "_cut_line", None)
+        self._turn_overlap = bool(cut) or bool(self._paused_at or self._ducked_at) or unstable
+        self._turn_asked = (self.last_sam_text or "") + " " + (cut["rest"] if cut else "")
         self._wait_anchor = anchor                   # only a turn that gets a reply starts the clock
         self.floor_start = 0.0
         self.nudges = 0
@@ -1503,7 +1623,7 @@ class CallSession:
                     log.info("echo bridge render failed: %s", e)
             asyncio.get_running_loop().call_later(0.05, lambda: asyncio.create_task(render_echo()))   # after the reply has taken the warm voice socket
         if BG_TRACKER and not cutin and text.strip():
-            t = self._turn_track = asyncio.create_task(self._track(self.last_sam_text, text))
+            t = self._turn_track = asyncio.create_task(self._track(self.last_sam_text, text, self._turn_overlap, self._turn_asked))
             self._track_tasks.add(t)
             t.add_done_callback(self._track_tasks.discard)
         self.brain.add_user(user)
@@ -1585,7 +1705,7 @@ class CallSession:
             self.brain.add_assistant(RECOVER_TEXT)
             self.last_sam_text = RECOVER_TEXT
 
-    async def _track(self, last_sam: str, seller: str) -> None:
+    async def _track(self, last_sam: str, seller: str, overlap: bool = False, asked_text: str = "") -> None:
         """Background: note what the seller just said. Never delays Sam's reply; the checklist
         he sees is updated for the next turn."""
         t0 = time.monotonic()
@@ -1593,6 +1713,14 @@ class CallSession:
                                   fields=jk.FIELDS if self.jake else None)
         if not got or self.ended.is_set():
             return
+        if overlap and OVERLAP_GUARD and self.jake:
+            asked = self.checklist.fields_asked_in(asked_text or last_sam)
+            blip = len(_words(seller)) <= 3           # too few words to carry a fact nobody asked for
+            kept = {k: v for k, v in got.items() if k not in asked and self.checklist.slots.get(k) != v
+                    and (self.checklist.slots.get(k) or blip)}
+            if kept:
+                self._ev("answer_kept", kept={k: self.checklist.slots.get(k) for k in kept}, ignored=kept, heard=seller[:80])
+                got = {k: v for k, v in got.items() if k not in kept}
         changed = self.checklist.record(got)
         if changed:
             self._ev("answers", saved={k: self.checklist.slots[k] for k in changed}, tracker_ms=round((time.monotonic() - t0) * 1000))
@@ -1633,7 +1761,10 @@ class CallSession:
             n = 0
             total = 0
             cap = SilenceCap(SILENCE_CAP_MS) if SILENCE_CAP_MS > 0 else None
+            listy = False
             async for raw in tts.audio():
+                if cap and not listy and LIST_PAUSE_MS > SILENCE_CAP_MS and LIST_RX.search(self.reply_text):
+                    listy, cap.keep = True, LIST_PAUSE_MS // 20      # the text runs ahead of the voice: set before the list is heard
                 ul = conv.convert(raw)
                 if ul and cap:
                     ul = cap.feed(ul)
