@@ -75,8 +75,9 @@ def _wc(text: str) -> int:
 class ReplyTone:
     """One reply's tone plan: `open` in front of the reply, `hold` in front of its question."""
 
-    def __init__(self, open_: str | None, hold: str | None) -> None:
+    def __init__(self, open_: str | None, hold: str | None, strip_inline: bool = False) -> None:
         self.open, self.hold = open_, hold
+        self.strip_inline = strip_inline   # Jake: one tone per reply, planned here; a tag he writes mid-reply is never sent
         self.since = 0            # words voiced since the last tag
         self.at_start = True      # the next text begins a sentence
 
@@ -87,6 +88,15 @@ class ReplyTone:
             if not p:
                 continue
             t, rest = split_lead_tag(p)
+            if self.strip_inline:
+                # Call 46: "[neutral] …a couple quick numbers. [concerned] Do you know what date the sale is set for?"
+                # The second tag went to the voice as written, though "concerned" is switched off in JAKE_TONES.
+                keep = KEEP_INLINE | (JAKE_INLINE if not (first and i == 0) else set())
+                p = _TAG_ANY_RX.sub(lambda m: m.group(0) if m.group(0)[1:-1].strip().lower() in keep else "", p)
+                p = re.sub(r"\s{2,}", " ", p).strip()
+                t, rest = None, p
+                if not p:
+                    continue
             starts = self.at_start or i > 0
             if first and i == 0 and self.open:
                 p, self.since = f"[{self.open}] {p}", 0
@@ -104,21 +114,29 @@ class ReplyTone:
 # --- Jake (script v13): nine tones, one per reply, written by the script. Each becomes the descriptive
 # phrase the voice engine acts on, with a "still ..." phrase held in front of the reply's question.
 # Casual and neutral are the plain voice. Jake is never cheerful, so there is no "happy" family.
+# 2026-12-29 (call 46; OpenAI and Gemini, review 8, agree): a tag is heard against the untagged lines around
+# it, so tagging routine lines makes THEM stand out. Voiced: a heavy moment (empathetic, serious), pushback
+# (direct), and warm, which eases out over the next reply. Calm, curious, casual and neutral are the plain
+# voice; so is concerned at the start of a reply (mid-reply it is kept, see JAKE_INLINE).
 # After a soft or serious reply the next one is eased (one step), whatever its own tone, unless it is
 # [direct]: pushback is answered straight.
 JAKE_TONES = {
     "casual": (None, None),
     "neutral": (None, None),
-    "warm": ("warm and friendly", None),
+    "warm": ("warm and friendly", None),   # the reply after it opens "[warm]" (JAKE_WARM_EASE): call 46, warm then plain was heard as a drop
     "curious": (None, None),            # call 29: "a little slower" on a short question came out halting
     "direct": ("matter-of-fact", None),
-    "calm": ("calm", "still calm"),
+    "calm": (None, None),               # call 46: the whole ending is "Calm", so ten routine lines in a row carried a tag and stood out
     "concerned": (None, None),          # call 29: slow and soft on a plain question ("what date is the sale?") sounded creepy
     "empathetic": ("speaking gently", "still gentle"),   # only for a reply to bad news the seller just shared
     "serious": ("seriously", "still calm"),
 }
 JAKE_HEAVY = {"empathetic", "serious"}   # no pace or loudness words anywhere: they change how a short line is spoken
 JAKE_EASE = ("speaking gently", None)
+JAKE_WARM_EASE = ("warm", None)          # picked by ear 2026-12-29 (tone-shift-test: opener-2, ending-2)
+# Picked by ear 2026-12-29 (tone-shift-test: sale-date-1): "…They don't need to be exact. [concerned] Do you know what
+# date the sale is set for?" The one tone Jake may place mid-reply; every other mid-reply tag is dropped.
+JAKE_INLINE = {"concerned"}
 
 
 class ToneLadder:
@@ -137,7 +155,7 @@ class ToneLadder:
                 step = self.steps.pop(0)
                 own = JAKE_TONES.get(t or "neutral", (None, None))
                 return (step[0], own[1])            # ease the opening; keep this tone's own hold, if any
-            self.steps = []
+            self.steps = [JAKE_WARM_EASE] if t == "warm" else []
             return JAKE_TONES.get(t or "neutral", (None, None))   # an unknown tag is never voiced
         fam = "sad" if t in SAD else "grave" if t in GRAVE else "happy" if t in HAPPY else None
         if fam:

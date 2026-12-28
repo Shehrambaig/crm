@@ -2521,6 +2521,36 @@ def test_jake_tones_map_to_voice_phrases_and_ease_back():
     assert t.plan("warm") == ("warm and friendly", None)
 
 
+def test_jake_tone_shifts_flagged_on_call_46():
+    """Picked by ear on 2026-12-29 (voice-audition-elevenlabs/tone-shift-test: opener-2, ending-2, sale-date-1)."""
+    from app.voice_agent.tone import ReplyTone, ToneLadder
+    t = ToneLadder(jake=True)
+    # warm, then the next reply: eased with a lighter "warm", not dropped straight to the plain voice
+    assert t.plan("warm") == ("warm and friendly", None)
+    assert t.plan("neutral") == ("warm", None)
+    assert t.plan("curious") == (None, None)
+    # the ending: "[warm and friendly] I really appreciate…", "[warm] From what you've told me…", then plain.
+    # The script marks every ending line Calm; calm carries no tag of its own.
+    assert t.plan("warm") == ("warm and friendly", None)
+    assert t.plan("calm") == ("warm", None) and t.plan("calm") == (None, None) and t.plan("calm") == (None, None)
+    # the sale-date question keeps the one mid-reply tone that was picked by ear…
+    rt = ReplyTone(*t.plan("neutral"), strip_inline=True)
+    out = rt.voice("Got it. So a couple quick numbers. They don't need to be exact. [concerned] Do you know what date the sale is set for?", True)
+    assert out == "Got it. So a couple quick numbers. They don't need to be exact. [concerned] Do you know what date the sale is set for?"
+    assert rt.voice("[concerned] Do you know what date the sale is set for?", False).startswith("[concerned] Do you know")   # in a later chunk too
+    # …and every other tone written mid-reply is dropped
+    rt = ReplyTone(*t.plan("neutral"), strip_inline=True)
+    assert rt.voice("Okay. [curious] Are you the owner? ", True) == "Okay. Are you the owner? "
+    assert rt.voice("[calm] And who is on title, [serious] just you?", False) == "And who is on title, just you?"
+    # heavy tones keep their opening tag and their hold
+    rt = ReplyTone(*t.plan("empathetic"), strip_inline=True)
+    out = rt.voice("I'm sorry to hear that. [warm] And when did that start?", True)
+    assert out == "[speaking gently] I'm sorry to hear that. [still gentle] And when did that start?"
+    assert t.plan("warm") == ("speaking gently", None)                   # eased after the heavy reply, as before
+    # Sam (not Jake) keeps a tag he wrote himself
+    assert "[still gentle]" in ReplyTone(None, None).voice("Okay. [still gentle] And when?", True)
+
+
 def test_jake_actions_transfer_and_ending():
     from app.voice_agent.llm import SayGate, take_actions
     g = SayGate()
@@ -3065,3 +3095,176 @@ def test_pauses_inside_a_list_are_left_longer(monkeypatch):
     assert S.LIST_RX.search("Okay, good to know. And anything updated in the last five years? Roof, AC")
     assert not S.LIST_RX.search("Okay. And about how many months behind is it?")
     assert S.LIST_PAUSE_MS > S.SILENCE_CAP_MS
+
+
+def test_words_finished_before_jakes_question_was_audible_do_not_answer_it(monkeypatch):
+    class Line:                                    # the playback side: his line has finished playing
+        speaking = False
+        last_voice_frame_at = 0.0
+
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess.svad, sess.playout = object(), Line()
+        notes = []
+
+        async def fake_reply(spec, note_extra):
+            replies.append(sess._last_seller_text)
+            notes.append(note_extra)
+        sess._reply = fake_reply
+        now = time.monotonic()
+        # call 46: "You got it." (about the email) ended 0.5 s before the next question could be heard
+        sess._turn_decided_at = now - 6.0          # "Yeah." was accepted, and his next line answered it
+        sess.reply_started, sess.vad_last = now - 4.5, now - 5.0
+        sess.playout.last_voice_frame_at = now - 0.8
+        sess.last_sam_text = "[calm] Is there anything that would stop you from being able to take that call? "
+        sess._turn_voice_ms = 400
+        await sess._end_turn("You got it.")
+        await asyncio.sleep(0)
+        ev = [e for e in sess.events if e["kind"] == "said_before_question"]
+        assert ev and ev[0]["text"] == "You got it." and replies == []
+        assert "seller" not in [e["kind"] for e in sess.events]
+        # the real answer then gets a reply, and that reply is told what was said before the question
+        sess.vad_last, sess._turn_voice_ms = time.monotonic() - 0.3, 900
+        await sess._end_turn("No, I don't think so. I didn't have any plans.")
+        await asyncio.sleep(0)
+        assert replies == ["No, I don't think so. I didn't have any plans."]
+        assert '"You got it."' in notes[0] and "not an answer" in notes[0] and not sess._next_note
+        # an answer that starts while he is still asking is theirs (people answer before a question ends)
+        now = time.monotonic()
+        sess._turn_decided_at, sess.reply_started, sess.vad_last = now - 6.0, now - 3.0, now - 2.6
+        sess.playout.last_voice_frame_at = now - 0.8
+        await sess._end_turn("Yeah, that works.")
+        await asyncio.sleep(0)
+        assert replies[-1] == "Yeah, that works." and len([e for e in sess.events if e["kind"] == "said_before_question"]) == 1
+        # a line with no question, a one-word line, an older line, or the rule switched off: nothing is held back
+        for sam, started, frame_end, on in (("Okay. Got it.", 4.5, 0.8, True), ("Okay?", 4.5, 4.0, True),
+                                            ("And who is on title?", 9.0, 0.8, True), ("And who is on title?", 4.5, 0.8, False)):
+            now = time.monotonic()
+            monkeypatch.setattr(S, "EARLY_WORDS_ON", on)
+            sess._turn_decided_at, sess.reply_started, sess.vad_last = now - 6.0, now - started, now - 5.0
+            sess.playout.last_voice_frame_at, sess.last_sam_text = now - frame_end, sam
+            await sess._end_turn("And the roof too.")
+            await asyncio.sleep(0)
+            assert len([e for e in sess.events if e["kind"] == "said_before_question"]) == 1, sam
+    asyncio.run(run())
+
+
+def test_no_hang_up_over_a_seller_who_is_still_talking(monkeypatch):
+    async def run():
+        monkeypatch.setattr(S, "GOODBYE_QUIET", 0.05)
+        sess, replies = _jake_sess(monkeypatch)
+        sess.svad = object()
+        sess.phase = "ending"
+        sess.vad_last = time.monotonic() - 1.0
+        # nobody spoke over the closing line: hang up at once, with no wait at all
+        sess._under_sam_voice = 0.0
+        t0 = time.monotonic()
+        assert await sess._goodbye_talked_over() is False and sess.phase == "ending" and time.monotonic() - t0 < 0.02
+        # a short real word under it counts as much as a sentence
+        sess._under_sam_voice, sess.partial = 0.3, "Wait."
+        assert await sess._goodbye_talked_over() is True and sess.phase == "talk"
+        sess.phase, sess._next_note = "ending", ""
+        sess._reset_turn()
+        # "go ahead" / "I'm listening" is not a goodbye
+        sess._under_sam_voice, sess.partial = 0.8, "Okay, but can you call tomorrow?"
+        assert await sess._goodbye_talked_over() is True
+        sess.phase, sess._next_note = "ending", ""
+        sess._reset_turn()
+        # "okay, thank you, bye" over it is a goodbye, not a reason to stay
+        sess._under_sam_voice, sess.partial = 1.1, "Okay, thank you. Bye."
+        assert await sess._goodbye_talked_over() is False and sess.phase == "ending"
+        # call 46: the seller's real answer, spoken over "You'll hear from Mike today at 4 PM. Take care."
+        sess._under_sam_voice, sess.partial = 2.6, "No, I don't think so. I didn't have any plans."
+        assert await sess._goodbye_talked_over() is True
+        ev = [e for e in sess.events if e["kind"] == "goodbye_talked_over"]
+        assert sess.phase == "talk" and ev[-1]["hung_up"] is False and "closing line" in sess._next_note
+        assert sess._turn_text() == "No, I don't think so. I didn't have any plans."   # it becomes a normal turn
+        # switched off: the old behaviour
+        monkeypatch.setattr(S, "GOODBYE_VOICE", 0.0)
+        sess.phase = "ending"
+        assert await sess._goodbye_talked_over() is False
+    asyncio.run(run())
+
+
+def test_the_goodbye_is_only_locked_once_it_is_heard(monkeypatch):
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        # the closing line has been written but not a sound of it has played: the seller's words still cancel it
+        sess._closing_pending, sess._ending_outcome = True, {"outcome": "pass_off"}
+        assert sess.phase == "talk"
+        await sess._barge_in("No, I don't think so.")
+        assert not sess._closing_pending and sess._ending_outcome is None and sess.phase == "talk"
+        assert "goodbye_cancelled" in [e["kind"] for e in sess.events]
+        # once its first sound plays it is locked, and a line held for the seller is let go
+        sess._closing_pending, sess._paused_at = True, 1.0
+        sess._lock_ending()
+        assert sess.phase == "ending" and not sess._closing_pending and not sess._paused_at
+    asyncio.run(run())
+
+
+def test_words_parked_before_a_question_get_the_question_asked_again_after_a_short_quiet(monkeypatch):
+    async def run():
+        monkeypatch.setattr(S, "OPEN_WAIT", 0.0)
+        sess, replies = _jake_sess(monkeypatch)
+        added = []
+        sess.brain.add_user = added.append
+        started = []
+
+        async def fake_reply(spec, note_extra):
+            started.append(note_extra)
+        sess._reply = fake_reply
+        sess._open_wait_at = time.monotonic() - 1.0
+        sess._ask_again_note = "[SYSTEM: the seller has not answered your last question: ask again]"
+        sess.last_speech = time.monotonic() - 5.0
+        await sess._step()
+        await asyncio.sleep(0)
+        assert added and "has not answered your last question" in added[0] and started == [""] and not sess._ask_again_note
+    asyncio.run(run())
+
+
+def test_a_yeah_said_over_the_end_of_a_yes_no_question_is_the_answer(monkeypatch):
+    class Line:
+        speaking = False
+        last_voice_frame_at = 0.0
+
+    async def run():
+        sess, replies = _jake_sess(monkeypatch)
+        sess.svad, sess.playout = object(), Line()
+        now = time.monotonic()
+        sess.playout.last_voice_frame_at = now
+        sess.reply_text = "[casual] Okay. I'm showing 3 beds, 2 baths, about fourteen hundred square feet. Does that sound right? "
+        # "Yeah." over "…sound right?": a real voice, in the closing stretch of the question
+        sess.partial, sess._under_sam_voice, sess.vad_last = "Yeah.", 0.3, now - 0.5
+        assert sess._answered_in_the_question() is True
+        # the same word said back at "3 beds" is a listening sound, not the answer
+        sess.vad_last = now - 4.0
+        assert sess._answered_in_the_question() is False
+        # no voice was heard under him (his own echo, or the transcriber guessing): never kept
+        sess.vad_last, sess._under_sam_voice = now - 0.5, 0.0
+        assert sess._answered_in_the_question() is False
+        sess._under_sam_voice = 0.3
+        # "mm-hmm" and "okay" are not a yes; an open question has no yes/no answer; a statement has none at all
+        sess.partial = "Mm-hmm."
+        assert sess._answered_in_the_question() is False
+        sess.partial, sess.reply_text = "Yeah.", "[curious] A seven… okay. What makes it a seven? "
+        assert sess._answered_in_the_question() is False
+        sess.reply_text = "[neutral] Got it. Let me get that down."
+        assert sess._answered_in_the_question() is False
+        # switched off: the old behaviour
+        sess.reply_text = "Does that sound right?"
+        assert sess._answered_in_the_question() is True
+        monkeypatch.setattr(S, "EARLY_YES_ON", False)
+        assert sess._answered_in_the_question() is False
+        monkeypatch.setattr(S, "EARLY_YES_ON", True)
+        # once kept, the filters for words under his voice do not throw it away, even after another "Yeah."
+        sess._early_answer, sess._was_busy = True, True
+        sess._last_seller_words, sess._interrupt_p[S._norm("Yeah.")] = ["yeah"], 0.02
+        sess.partial, sess.last_speech = "Yeah.", time.monotonic() - 0.1
+        await sess._step()
+        kinds = [e["kind"] for e in sess.events]
+        assert "repeat_dropped" not in kinds and "under_sam_dropped" not in kinds and sess._turn_text() == "Yeah."
+        # without the mark, the same word is dropped as before
+        sess._was_busy = True
+        await sess._step()
+        assert "repeat_dropped" in [e["kind"] for e in sess.events]
+    asyncio.run(run())

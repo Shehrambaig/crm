@@ -187,6 +187,26 @@ VAD_ON, VAD_OFF = 0.50, 0.35   # Silero speech probability: enter / leave "speak
 # 400 ms of pre-roll, so no onset is clipped). "always" gates all the time; "off" disables.
 STT_GATE = os.environ.get("VOICE_AGENT_STT_GATE", "sam").strip().lower()
 SAM_TAIL = 0.50                # Sam's last word is still arriving at the far end this long after we sent it
+# Call 46: "You got it." (about the email just spelled back) ended half a second BEFORE Jake's next question was
+# audible, and was then taken as the answer to it. Words whose last sound came no later than this far into
+# Jake's line cannot be a reaction to it: 0 turns the rule off.
+# (OpenAI, review 8: an answer can legitimately start 0.35 s into a question, so the margin stays small.)
+EARLY_WORDS_ON = os.environ.get("VOICE_AGENT_EARLY_WORDS", "1") != "0"
+EARLY_WORDS = 0.15
+EARLY_WORDS_MIN_LINE = 1.5     # only for a line at least this long (a one-word "Okay." is not a question to answer)
+# Call 46: the closing line was spoken over 2.6 s of the seller's real answer and the call was cut mid-sentence.
+# This much seller voice under the closing line (or a seller still speaking) holds the hang-up: 0 turns it off.
+GOODBYE_VOICE = float(os.environ.get("VOICE_AGENT_GOODBYE_VOICE", "0.6"))
+# A quick "yeah" said over the last words of a yes/no question ("…does that sound right?" "Yeah.") was thrown away
+# with the mm-hmms said over Sam, and both sides then waited for the 10 s check-in (OpenAI and Gemini, review 8).
+# It is kept when a voice was really heard, and only in the closing stretch of that question: 0 turns it off.
+EARLY_YES_ON = os.environ.get("VOICE_AGENT_EARLY_YES", "1") != "0"
+EARLY_YES_WORDS = {"yeah", "yes", "yep", "yup", "yessir", "no", "nope", "nah", "correct", "right", "sure"}
+GOODBYE_WAIT_MAX = 8.0         # never stay on the line longer than this waiting for them to finish
+GOODBYE_QUIET = 1.0            # they have finished once quiet for this long
+GOODBYE_WORDS = set("bye goodbye byebye you too take care thanks thank have a good great nice one day night evening "
+                    "weekend talk soon later see ya alright okay ok sounds will do perfect awesome appreciate it so "
+                    "much god bless yall as well".split())
 GATE_HANG = 0.60               # keep passing audio this long after the voice stops
 GATE_PREROLL_FRAMES = 20       # 400 ms
 # Interruption = pause, then decide (LiveKit's method). 0.4 s of voice while Sam talks pauses him at
@@ -485,6 +505,10 @@ class CallSession:
         self._after_sam_at = 0.0                       # when words heard under Sam were carried into a new turn
         self._pause_onset = 0.0
         self._under_sam_voice = 0.0                    # longest voice run heard during Sam's current line
+        self._next_note = ""                           # a SYSTEM note for the reply to the seller's next turn
+        self._closing_pending = False                  # this reply ends the call, but its first sound has not played yet
+        self._early_answer = False                     # a yes/no said while Sam was finishing a yes/no question: theirs
+        self._ask_again_note = ""                      # what to tell the model when the short "ask again" wait runs out
         self._lvl_win: deque = deque(maxlen=5)         # loudness of the last 5 frames (100 ms) of the seller's line
         self._turn_level = -120.0                      # loudest level HELD for 100 ms since the last turn ended
         self._seller_levels: deque = deque(maxlen=8)   # that level for their recent real (2+ word) turns
@@ -934,7 +958,7 @@ class CallSession:
                 chosen, chunk = split_lead_tag(chunk)
                 if not hasattr(self, "_tone"):
                     self._tone = ToneLadder(jake=getattr(self, "jake", False))
-                self._rt = ReplyTone(*self._tone.plan(chosen))
+                self._rt = ReplyTone(*self._tone.plan(chosen), strip_inline=bool(getattr(self, "jake", False)))
                 if self._rt.open != chosen:
                     self._ev("tone_eased", chosen=chosen, voiced=self._rt.open, hold=self._rt.hold)
             rt = getattr(self, "_rt", None)
@@ -1049,6 +1073,9 @@ class CallSession:
                 self._reset_turn()
                 return
             ws0 = _words(text)
+            early, self._early_answer = self._early_answer, False
+            if early:
+                ws0 = []                             # their answer to his question: none of the under-his-voice filters apply
             if ws0 and len(ws0) <= 2 and all(len(w) == 1 for w in ws0):
                 # a stray letter heard under Sam's own voice ("S"): noise, not a turn.
                 self._ev("echo_dropped", text=text)
@@ -1113,7 +1140,9 @@ class CallSession:
                 self._open_wait_at = 0.0
                 self.idle_since = 0.0
                 self._ev("open_question_again")
-                self.brain.add_user("[SYSTEM: after your open question the seller only made a listening sound (\"yeah\", \"okay\") "
+                again, self._ask_again_note = self._ask_again_note, ""
+                self.brain.add_user(again or
+                                    "[SYSTEM: after your open question the seller only made a listening sound (\"yeah\", \"okay\") "
                                     "and has said nothing since. That is not an answer and you do not have one yet. Ask the "
                                     "same question again in a few fresh words, and nothing else. For this one reply this "
                                     "comes before the POINTER.]")
@@ -1423,6 +1452,10 @@ class CallSession:
             self._was_busy = False
             self._unanswered_at = time.monotonic()
         self._paused_at = self._ducked_at = 0.0
+        if self._closing_pending:                    # the goodbye was never heard: the call is not ending
+            self._closing_pending = False
+            self._ending_outcome = None
+            self._ev("goodbye_cancelled", text=text)
         self.barge_hold_until = time.monotonic() + 0.4  # the cancelled reply is "busy" for a tick: no double fire
         self._drop_spec()
         if self.reply_task and not self.reply_task.done():
@@ -1496,7 +1529,23 @@ class CallSession:
             self.pre_draft = None
 
     # --------------------------------------------------------------- the reply
+    def _said_before_the_line(self, prev_decided: float, now: float) -> bool:
+        """Every sound the seller made in this turn was over before Sam's last line could be heard, so the words
+        are the tail of their previous answer, not a reply to the question that line asked."""
+        p = self.playout
+        if not (EARLY_WORDS_ON and self.svad and self.vad_last and p):
+            return False
+        started = self.reply_started
+        if not started or started <= prev_decided:          # not the line that answered the previous turn
+            return False
+        if p.speaking or self._voice_now(now):
+            return False
+        return (self.vad_last <= started + EARLY_WORDS and p.last_voice_frame_at - started >= EARLY_WORDS_MIN_LINE
+                and "?" in (self.last_sam_text or ""))
+
     async def _end_turn(self, text: str, *, cutin: bool = False, floor: float = 0.0) -> None:
+        prev_decided = getattr(self, "_turn_decided_at", 0.0)
+        early = not cutin and bool(text.strip()) and self._said_before_the_line(prev_decided, time.monotonic())
         self._turn_decided_at = time.monotonic()
         # Review 2026-12-19: counting the slow-reply steps straight from the last sound made them already
         # due when a turn was held 2+ s or Sam followed up after a pause ("Okaaay…" before on-time replies,
@@ -1522,6 +1571,21 @@ class CallSession:
             self._drop_spec()
             self._restore_quiet(voiced)
             return
+        if early:
+            # Call 46: "You got it." (about the email just spelled back) ended half a second before "Is there anything
+            # that would stop you…?" was audible, and was taken as the answer to it. No reply: wait for the real
+            # answer, and tell that reply what was said.
+            self._ev("said_before_question", text=text, before_s=round(self.reply_started - self.vad_last, 2))
+            self._next_note += (f"\n[SYSTEM: just before your last line the seller also said \"{text.strip()}\". It belongs "
+                                "to their previous answer. It is not an answer to your last question.]")
+            self._sent_partial = ""                  # its final wording is not a correction to any accepted turn
+            self._turn_decided_at = prev_decided
+            self._open_wait_at = time.monotonic()
+            self._ask_again_note = ("[SYSTEM: the seller has not answered your last question: what they said just before it "
+                                    "was about the earlier one, and they have been quiet since. Ask the same question again "
+                                    "in a few fresh words, and nothing else. For this one reply this comes before the POINTER.]")
+            self._drop_spec()
+            return
         if level > -119 and len([w for w in nw if w not in BACKCHANNEL and w not in FILLER_ONLY]) >= 2:
             self._seller_levels.append(level)
         if (self.jake and OPEN_WAIT > 0 and not cutin and nw and len(nw) <= 3 and self._open_waits < 1
@@ -1531,7 +1595,7 @@ class CallSession:
             self._ev("ack_not_answer", text=text, asked=self.last_sam_text[-60:])
             self._drop_spec()
             return
-        self._open_wait_at = 0.0
+        self._open_wait_at, self._ask_again_note = 0.0, ""
         if not jk.asks_open(self.last_sam_text):
             self._open_waits = 0
         cut = getattr(self, "_cut_line", None)
@@ -1546,7 +1610,7 @@ class CallSession:
         self._lead_in = False
         self.checklist.turn_done()
         user = text
-        note_extra = ""
+        note_extra, self._next_note = self._next_note, ""
         bare = _words(text)
         if not cutin and bare and len(bare) <= 3 and all(w.strip("-.…,'") in BARE_ANSWER for w in bare):
             self._short_streak += 1
@@ -1685,6 +1749,8 @@ class CallSession:
         if self.phase == "ending" and not self.ended.is_set():
             # the goodbye itself failed: hang up as decided, don't stay on the line unable to hear
             o = getattr(self, "_ending_outcome", None) or {"outcome": "other", "reason": "ended"}
+            if o.get("outcome") != "voicemail" and await self._goodbye_talked_over():
+                return                             # the seller is mid-sentence: listen, don't cut them off
             if o.get("outcome") != "voicemail":
                 o = self._vet_end_call(o)          # the same check as a goodbye that was heard
             self.outcome = self.outcome or o
@@ -1749,6 +1815,8 @@ class CallSession:
         self.reply_text = ""
         self.reply_marks = []
         self._reply_has_audio = False
+        self._closing_pending = False
+        self._early_answer = False
         self._voice_text_sent = False
         res = spec["res"] if spec else TurnResult()
         tts = None                      # taken below, once the slow-reply timer is already running
@@ -1786,6 +1854,8 @@ class CallSession:
                         await self.playout.clear()   # the keyboard sound stops the moment Sam has words
                     self._typing_live = False
                     first_audio.set()
+                    if self._closing_pending:
+                        self._lock_ending()
                     self._wait_anchor = 0.0          # Sam is heard: the next wait starts fresh
                     self._reply_has_audio = True
                     self.reply_started = time.monotonic()
@@ -2024,7 +2094,13 @@ class CallSession:
                 res.tools = [t for t in res.tools if t[1] != "voicemail_detected"]
             ending = any(n in ("end_call", "voicemail_detected") for _, n, _ in res.tools)
             if ending:
-                self.phase = "ending"  # the goodbye can't be interrupted or lose its hang-up
+                # The goodbye can't be interrupted or lose its hang-up, ONCE IT IS BEING HEARD. Call 46 (Gemini,
+                # review 8): the lock went on when the text was written, before any sound; the seller was already
+                # answering, the first sound was held 0.8 s for her, and then played over her anyway because the
+                # step that cancels a reply before its first sound had stopped running.
+                self._closing_pending = True
+                if first_audio.is_set() or not self.reply_text.strip():
+                    self._lock_ending()
                 self._ending_outcome = next(
                     (dict(i) if n == "end_call" else {**i, "outcome": "voicemail"} for _, n, i in res.tools
                      if n in ("end_call", "voicemail_detected")), None)
@@ -2035,7 +2111,12 @@ class CallSession:
                 await asyncio.sleep(0.03)
             # "mm-hmm"s said over Sam are not a turn of their own.
             if (_is_backchannel(self._turn_text()) or _is_courtesy(self._turn_text())) and not self.vad_speech:
-                self._reset_turn()
+                if self._answered_in_the_question():
+                    self._early_answer = True
+                    self._ev("early_answer_kept", text=self._turn_text(),
+                             before_end_s=round(self.playout.last_voice_frame_at - self.vad_last, 2))
+                else:
+                    self._reset_turn()
         except BaseException:
             filler_task.cancel()
             audio_task.cancel()
@@ -2106,12 +2187,75 @@ class CallSession:
                     # several questions is not a voicemail: the flag is ignored and the call goes on.
                     self._ev("voicemail_ignored", turns=self._seller_turns, vm_kind=str(inp.get("kind", ""))[:80])
         if outcome:
+            if outcome.get("outcome") != "voicemail" and await self._goodbye_talked_over():
+                return                               # the seller was mid-sentence: the call goes on
             self.outcome = outcome
             await self._shutdown("voicemail" if outcome.get("outcome") == "voicemail" else "end_call")
             return
         if not spoke and "record_answers" in tool_names and _depth == 0:
             # Saved answers before speaking: get the spoken line now (history ends in the tool result).
             await self._reply_inner(None, "", 1)
+
+    def _answered_in_the_question(self) -> bool:
+        """A bare yes/no, in a voice the detector really heard, said during the closing stretch of the yes/no
+        question Sam has just finished asking: the seller's answer, given a beat early."""
+        p, text = self.playout, self._turn_text()
+        if not (EARLY_YES_ON and self.svad and p and self.vad_last and text and self._under_sam_voice >= 0.15):
+            return False
+        ws = [w.strip("-.…,'") for w in _words(text)]
+        if not ws or len(ws) > 3 or not all(w in EARLY_YES_WORDS for w in ws):
+            return False
+        said = TAG_RX.sub("", self.reply_text or "").strip()
+        if not _asked_yes_no(said):
+            return False
+        question = re.split(r"(?<=[.!?…])\s+", said)[-1]
+        window = min(len(question) / CHARS_PER_SEC, 3.0) * 0.6 + 0.3   # they had heard the start of the question
+        return self.vad_last >= p.last_voice_frame_at - window
+
+    def _lock_ending(self) -> None:
+        self._closing_pending = False
+        self.phase = "ending"
+        if self._paused_at or self._ducked_at:       # nothing resumes a held line once the step stops running
+            self._paused_at = self._ducked_at = 0.0
+            if self.playout:
+                self.playout.resume()
+
+    async def _goodbye_talked_over(self) -> bool:
+        """The closing line has been said and the hang-up is next. If the seller was talking over it, let
+        them finish; real words cancel the ending and become a normal turn. True = do not hang up."""
+        if not (GOODBYE_VOICE > 0 and self.svad):
+            return False
+        voiced = self._under_sam_voice >= GOODBYE_VOICE or self._voice_now(time.monotonic())
+        if not voiced and not self._turn_text().strip():
+            return False                             # nobody spoke over it: hang up at once, as before
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < GOODBYE_WAIT_MAX and not self.ended.is_set():
+            now = time.monotonic()
+            quiet = not self._voice_now(now) and now - self.vad_last >= GOODBYE_QUIET
+            settled = now - (self.text_changed_at or 0.0) >= 0.6
+            # a voice with no words yet: give the transcript a moment (a short "Wait." matters as much as a sentence)
+            if quiet and settled and (self._turn_text().strip() or now - t0 >= 0.6):
+                break
+            await asyncio.sleep(0.05)
+        if self.ended.is_set():
+            return True                              # the seller hung up first
+        text = self._turn_text().strip()
+        ws = [w.strip("-.…,'") for w in _words(text)]
+        closing = not ws or (len(ws) <= 8 and all(w in GOODBYE_WORDS or w in BACKCHANNEL for w in ws))
+        self._ev("goodbye_talked_over", text=text, voice_s=round(self._under_sam_voice, 2), hung_up=closing)
+        if closing:
+            return False                             # "okay, bye", "thank you, you too": hang up as planned
+        self.phase = "talk"
+        self._ending_outcome = None
+        self._closing_pending = False
+        self._was_busy = False                       # these words are a turn of their own, not noise under his line
+        self._next_note += ("\n[SYSTEM: you had just said your closing line, but the seller was talking over it and may not "
+                            "have heard it. Do not hang up yet. Answer what they said in this turn; then, if nothing else is "
+                            "open, say your closing line again and end the call.]")
+        now = time.monotonic()
+        self.last_speech = max(self.last_speech, now - GOODBYE_QUIET)
+        self.text_changed_at = now
+        return True
 
     # ------------------------------------------------------------- live transfer
     def _start_transfer(self, inp: dict) -> None:
