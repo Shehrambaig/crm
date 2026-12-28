@@ -121,13 +121,13 @@ And a 1 is a full teardown. It's unlivable.
 (If they say "a 6 or 7":) If you had to pick one?
 (Curious) A [6]… okay. What makes it a [6]?
 Let them talk. This is where we want them engaged.
-### Big Problems (Neutral. Unhurried: a clear beat after every item so each one lands, never alarmed)
-Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through the whole list, and then tell me if any of them apply to yours… Any roof or water leaks?… Fire damage?… Mold?… Foundation problems?… Soft or sagging floors?… Plumbing or sewer problems?… Electrical problems?… Termites or pests?… A lot to clean out?… Code violations?… Or any work done without permits?
+### Big Problems (Neutral. Unhurried: four short questions with a clear beat after each, never alarmed)
+Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through the whole list, and then tell me if any of them apply to yours… Any roof or water leaks, fire damage, or mold? Any foundation problems, or soft or sagging floors? Plumbing, sewer, or electrical problems? And termites or pests, a lot to clean out, code violations, or any work done without permits?
 (If yes:) (Concerned) Hmm… when you say [foundation issue], what's going on with it, just so I know?
 (If they cut in on one item:) Got it, no [mold]… And the rest: [the items not said yet]?
 ▸ Do not move to the numbers until every item on the list has an answer.
 ### Updates (Neutral. Flat on the answer)
-Okay, good to know. And anything updated in the last five years? Roof, AC or furnace, water heater, kitchen, baths, floors, windows?
+Okay, good to know. Now I'll name a few things that might have been updated in the last five years. Let me go through them, and then tell me which ones apply. The roof, the AC or furnace, the water heater, the kitchen, the baths, the floors, or the windows?
 Got it.
 ▸ Flat. Not impressed and not disappointed.
 ## 4. Why Now (Warm, a little concerned. Keep it short)

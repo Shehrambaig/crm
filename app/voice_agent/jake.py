@@ -67,7 +67,7 @@ STEPS = [
     ("condition_why", "3. \"What makes it a [N]?\"", "A [N]… okay. What makes it a [N]?", r"what makes it a", [], None),
     ("big_problems", "3. Big Problems (the whole list)", "Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through the whole list, and then tell me if any of them apply to yours…",
      r"big problems a house can have|anything bigger going on|and the rest", list(BIG_ITEMS), None),
-    ("updates", "3. Updates", "Okay, good to know. And anything updated in the last five years?", r"anything updated in the last five years", ["updates"], None),
+    ("updates", "3. Updates", "Okay, good to know. Now I'll name a few things that might have been updated in the last five years. Let me go through them, and then tell me which ones apply.", r"updated in the last five years", ["updates"], None),
     ("motivation", "4. Why Now", "So [First Name]… what's got you looking at selling it now?", r"what'?s got you looking at selling",
      ["motivation"], lambda c: not _AUCTION(c)),
     ("importance_now", "4. Lock It In", "Okay… and how important is it for you to get this handled now, versus down the road?",

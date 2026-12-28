@@ -3268,3 +3268,16 @@ def test_a_yeah_said_over_the_end_of_a_yes_no_question_is_the_answer(monkeypatch
         await sess._step()
         assert "repeat_dropped" in [e["kind"] for e in sess.events]
     asyncio.run(run())
+
+
+def test_the_two_lists_as_picked_by_ear_on_2026_12_29():
+    """voice-audition-elevenlabs/list-test: damage-3-four-groups, updates-2-with-set-up."""
+    from app.voice_agent import jake
+    script = open(os.path.join(os.path.dirname(jake.__file__), "prompts", "jake_script_v13.md")).read()
+    assert "Any roof or water leaks, fire damage, or mold? Any foundation problems, or soft or sagging floors?" in script
+    assert "Fire damage?… Mold?…" not in script                      # eleven one-item questions sounded robotic
+    new = ("Okay, good to know. Now I'll name a few things that might have been updated in the last five years. "
+           "Let me go through them, and then tell me which ones apply. The roof, the AC or furnace")
+    assert new in script and S.LIST_RX.search(new)
+    c = jake.JakeChecklist(dict(JAKE_LEAD))
+    assert "updates" in c.mark_said(new)

@@ -109,7 +109,7 @@ SILENCE_CAP_MS = int(os.environ.get("VOICE_AGENT_SILENCE_CAP_MS", "260"))   # lo
 # Oscar, 2026-12-28: the damage list and the updates list ran together; the seller has to hear each item.
 # The 260 ms cap above was shortening the pause after every item. Inside a list the pauses are left longer.
 LIST_PAUSE_MS = int(os.environ.get("VOICE_AGENT_LIST_PAUSE_MS", "600"))
-LIST_RX = re.compile(r"big problems a house can have|go through the whole list|run through a quick list|and the rest\b|anything updated in the last five years|a 10 is brand new", re.I)
+LIST_RX = re.compile(r"big problems a house can have|go through the whole list|run through a quick list|and the rest\b|updated in the last five years|a 10 is brand new", re.I)
 # "descriptive" (default): phrase tags + a hold tag before the question. "classic": one palette tag per reply.
 TONE_STYLE = os.environ.get("VOICE_AGENT_TONE_STYLE", "descriptive")
 TAG_EVERY_SENTENCE = os.environ.get("VOICE_AGENT_TAG_EVERY_SENTENCE", "0") == "1"   # ElevenLabs 2026-12-18: a tag per sentence can add breaths
