@@ -42,7 +42,8 @@ LEAD_FRAMES = 4  # ~80 ms queued at Twilio: small enough for instant barge-in, b
 SOFT_STOP = os.environ.get("VOICE_AGENT_SOFT_STOP", "1") != "0"
 DUCK_GAIN = float(os.environ.get("VOICE_AGENT_DUCK_GAIN", "0.5"))   # voice level while the seller may only be saying "mm-hmm"
 GAIN_STEP = 0.1          # per 20 ms frame: getting quieter or coming back takes about 100 ms
-FADE_FRAMES = 10         # a stop trails off over 200 ms, or ends at the next gap between words if that comes first
+FADE_FRAMES = 9          # a stop trails off over 180 ms, always the whole length. Call 47: ending it at the first quiet
+                         # frame made most fades 60-140 ms, heard as a cut mid-word (OpenAI and Gemini, review 9)
 REWIND_FRAMES = 30       # on carrying on, go back to the last gap between words, at most 0.6 s
 AMBIENCE_DBFS = float(os.environ.get("VOICE_AGENT_AMBIENCE_DBFS", "-46"))  # the faint floor of a normal call
 
@@ -405,7 +406,7 @@ class Playout:
         return max(-50.0, self._vpeak - 28.0) if self._vpeak > -35.0 else -50.0
 
     def pause(self) -> None:
-        """Give way: trail off over 200 ms (or stop at the next gap between words) and hold the rest of
+        """Give way: trail off over 180 ms and hold the rest of
         the line. Nothing is dropped: what was said since the last gap is kept to be said again."""
         if self.paused or self._stopping:
             return
@@ -500,7 +501,7 @@ class Playout:
                             self._rewind += v
                             self._stopping -= 1
                             fade = self._stopping / FADE_FRAMES
-                            if self._stopping == 0 or lv < self._gap():
+                            if self._stopping == 0:
                                 self._stopping = 0
                                 self.paused = True
                         else:

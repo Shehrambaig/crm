@@ -109,6 +109,9 @@ SILENCE_CAP_MS = int(os.environ.get("VOICE_AGENT_SILENCE_CAP_MS", "260"))   # lo
 # Oscar, 2026-12-28: the damage list and the updates list ran together; the seller has to hear each item.
 # The 260 ms cap above was shortening the pause after every item. Inside a list the pauses are left longer.
 LIST_PAUSE_MS = int(os.environ.get("VOICE_AGENT_LIST_PAUSE_MS", "600"))
+PICKUP_VOICE_MS = 130          # at pickup, words with less voice than this behind them are line noise
+# A phone number said in groups ("eight six three… three four nine…"): its pauses are kept like a list's.
+PHONE_SAID_RX = re.compile(r"\b(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)[ ,…]+){6,}", re.I)
 LIST_RX = re.compile(r"big problems a house can have|go through the whole list|run through a quick list|and the rest\b|updated in the last five years|a 10 is brand new", re.I)
 # "descriptive" (default): phrase tags + a hold tag before the question. "classic": one palette tag per reply.
 TONE_STYLE = os.environ.get("VOICE_AGENT_TONE_STYLE", "descriptive")
@@ -219,7 +222,8 @@ RESUME_AFTER = 0.70            # voice stopped this long ago and no words arrive
 # the voice is still going at HOLD_AFTER with no words to judge yet, and then trails off instead of going
 # silent mid-word. A back-channel or a courtesy ("you're welcome") never stops him at all.
 DUCK_ON = os.environ.get("VOICE_AGENT_DUCK", "1") != "0"
-HOLD_AFTER = float(os.environ.get("VOICE_AGENT_HOLD_AFTER", "1.0"))
+HOLD_AFTER = float(os.environ.get("VOICE_AGENT_HOLD_AFTER", "0.6"))   # was 1.0: on call 47 Jake talked over the seller for up to 2 s
+INTERRUPT_RECOVER = 1.6        # a sound cut Jake's line and nothing followed for this long: "I'm here" and the line again
 DUCK_BACK_AFTER = 0.35         # the voice stopped this long ago: back to full level
 PAUSE_MAX = 4.0                # never hold a line longer than this without words
 # End of turn: Smart Turn listens to HOW the seller stopped. On calls 1/3/4/5 it called 91% of 108
@@ -376,9 +380,15 @@ def _open_ended(text: str) -> bool:
     return True
 
 
+_HALF_ACK = {"got", "it", "i", "see"}      # listening only as "got it" / "i see"; alone they start a sentence ("I-", "It-")
+
+
 def _is_backchannel(t: str) -> bool:
     w = _words(t)
-    return 0 < len(w) <= 3 and all(x in BACKCHANNEL for x in w)
+    if not (0 < len(w) <= 3 and all(x in BACKCHANNEL for x in w)):
+        return False
+    rest = re.sub(r"\b(got it|i see)\b", " ", " ".join(w)).split()
+    return not any(x in _HALF_ACK for x in rest)
 
 
 # Said over Sam's line, these are a listener being polite or agreeing, not taking the floor. Call 40:
@@ -565,6 +575,7 @@ class CallSession:
         self._judged_key = ""
         self._interrupt_p: dict = {}                   # OpenAI judge: P(real interruption) per words heard under Sam
         self._unanswered_at = 0.0                      # a seller turn whose reply was cancelled before any sound
+        self._interrupted_at = 0.0                     # a sound cut Sam's line after he had started; nothing has followed yet
         self._ack_only = False                         # Sam's last line was only a listening noise
         self._lead_in = False                          # Jake's last line was a lead-in with no question after it
         self._flush_key = 0.0                          # vad_last of the pause already flushed
@@ -1166,6 +1177,22 @@ class CallSession:
                 self._wait_anchor = time.monotonic() - WAIT_SOUND_SHIFT   # a fresh wait, not the old turn's
                 self.reply_task = asyncio.create_task(self._reply(None, ""))
                 return
+            if (self._interrupted_at and now - self._interrupted_at >= INTERRUPT_RECOVER and now - self.vad_last >= INTERRUPT_RECOVER
+                    and not self._voice_now(now) and not (self.reply_task and not self.reply_task.done())
+                    and not (self.playout and self.playout.speaking) and not self._closing_pending):
+                # Call 47: "Hello." cut Jake's question, was dropped as a stray word, and both sides waited 7 s.
+                rest = ((getattr(self, "_cut_line", None) or {}).get("rest") or "").strip()
+                self._interrupted_at = self._open_wait_at = 0.0
+                self.idle_since = 0.0
+                self._ev("interrupt_recovered", rest=rest[:120])
+                self.brain.add_user("[SYSTEM: the seller made a short sound that stopped your line and has said nothing since. "
+                                    "They are waiting for you. Say \"I'm here.\" and then "
+                                    + (f"the rest of your line in the same words: \"{rest}\"" if rest else
+                                       "your last question again in the same words")
+                                    + ". Nothing else: no apology, no new question. For this one reply this comes before the POINTER.]")
+                self._wait_anchor = 0.0
+                self.reply_task = asyncio.create_task(self._reply(None, ""))
+                return
             if self._transfer_task and not self._transfer_task.done():
                 return                 # the specialist's phone is ringing: no "are you still there?" over it (call 39)
             if (self._lead_in and self.idle_since and now - self.idle_since >= LEAD_IN_FOLLOWUP
@@ -1380,8 +1407,14 @@ class CallSession:
     async def _step_waiting_hello(self, now: float, text: str, silence: float, busy: bool) -> None:
         stalled = bool(self.text_changed_at) and now - self.text_changed_at >= 1.2
         if text and (silence >= 0.45 or stalled):
+            heard_ms = self._turn_voice_ms
             await self._commit_turn()
             self._reset_turn()
+            if self.svad and heard_ms < PICKUP_VOICE_MS and not VOICEMAIL_RX.search(text) and not SCREENING_RX.search(text):
+                # Call 47: the line produced "Mike." 0.3 s after connecting, with no voice on it, and the opener was
+                # said to nobody. Words at pickup count only when the voice detector heard someone.
+                self._ev("pickup_noise", text=text, voice_ms=heard_ms)
+                return
             self._ev("pickup_speech", text=text)
             if VOICEMAIL_RX.search(text):
                 self.outcome = {"outcome": "voicemail", "reason": text[:120]}
@@ -1496,6 +1529,8 @@ class CallSession:
         if pre_audio:
             self._was_busy = False
             self._unanswered_at = time.monotonic()
+        else:
+            self._interrupted_at = time.monotonic()
         self._paused_at = self._ducked_at = 0.0
         if self._closing_pending:                    # the goodbye was never heard: the call is not ending
             self._closing_pending = False
@@ -1649,7 +1684,7 @@ class CallSession:
         self._wait_anchor = anchor                   # only a turn that gets a reply starts the clock
         self.floor_start = 0.0
         self.nudges = 0
-        self._unanswered_at = 0.0
+        self._unanswered_at = self._interrupted_at = 0.0
         self._last_seller_text = text
         self._ack_only = False
         self._lead_in = False
@@ -1876,7 +1911,8 @@ class CallSession:
             cap = SilenceCap(SILENCE_CAP_MS) if SILENCE_CAP_MS > 0 else None
             listy = False
             async for raw in tts.audio():
-                if cap and not listy and LIST_PAUSE_MS > SILENCE_CAP_MS and LIST_RX.search(self.reply_text):
+                if cap and not listy and LIST_PAUSE_MS > SILENCE_CAP_MS and (LIST_RX.search(self.reply_text)
+                                                                               or PHONE_SAID_RX.search(self.reply_text)):
                     listy, cap.keep = True, LIST_PAUSE_MS // 20      # the text runs ahead of the voice: set before the list is heard
                 ul = conv.convert(raw)
                 if ul and cap:

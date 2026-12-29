@@ -1051,8 +1051,10 @@ def test_voice_under_sam_pauses_him_and_no_words_resumes(monkeypatch):
     assert not sess.playout.ducked and not sess.playout.paused   # 0.2 s of sound is not enough
     at(0.45)
     assert sess.playout.ducked and not sess.playout.paused and sess.events[-1]["kind"] == "ducked"   # quieter, still talking
-    at(0.8)
-    assert not sess.playout.paused                            # under a second of voice: he talks on
+    at(0.55)
+    assert not sess.playout.paused                            # about half a second of voice: he talks on
+    at(0.65)
+    assert sess.playout.paused and sess.events[-1]["kind"] == "paused"   # call 47: he gives way after 0.6 s, not 1.0
     at(1.05)
     assert sess.playout.paused and sess.events[-1]["kind"] == "paused"   # the voice kept going and no words yet: hold
     sess.vad_speech = False                                   # the voice stops at 1.05
@@ -2630,7 +2632,7 @@ def test_jake_defaults_for_ending_b():
     from app.voice_agent.routes import _jake_defaults
     morning = dt.datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo("America/New_York")).timestamp()
     evening = dt.datetime(2026, 12, 23, 18, 0, tzinfo=ZoneInfo("America/New_York")).timestamp()
-    assert _jake_defaults({}, "+18633493709", morning) == {"slot_a": "today at 4 PM", "slot_b": "tomorrow at 10 AM", "hbs_number": "863, 349, 3709"}
+    assert _jake_defaults({}, "+18633493709", morning) == {"slot_a": "today at 4 PM", "slot_b": "tomorrow at 10 AM", "hbs_number": "eight six three… three four nine… three seven zero nine"}
     assert _jake_defaults({}, "+18633493709", evening)["slot_a"] == "tomorrow at 10 AM"
     assert _jake_defaults({"slot_a": "Friday at 3", "slot_b": "Monday at 9", "hbs_number": "x"}, "+18633493709") == {}
 
@@ -3398,3 +3400,69 @@ def test_call47_a_false_start_stays_a_false_start():
     assert S._keep_false_starts("It's a seven.", "It's a seven, maybe.") == "It's a seven, maybe."              # nothing cut off
     assert S._keep_false_starts("we owe a hun- a hundred ten", "we owe a hundred a hundred ten") == "we owe a hundred a hundred ten"  # "hundred" was said
     assert S._keep_false_starts("about fi- five", "about five five") == "about five five"
+
+
+def test_call47_stage2_stop_sound_and_recovery(monkeypatch):
+    """Call 47, second round: the fade always runs its whole length, lone "I"/"It" are not listening sounds, a
+    sound that cuts Jake's line and comes to nothing is followed by "I'm here" and the line again, the
+    callback number is said digit by digit with its pauses kept, and line noise at pickup starts nothing."""
+    from app.voice_agent import playout as P, session as S
+    from app.voice_agent.routes import _say_phone
+    import inspect
+    assert P.FADE_FRAMES == 9 and "lv < self._gap()" not in inspect.getsource(P.Playout._run if hasattr(P.Playout, "_run") else P.Playout).split("if self._stopping:")[1][:400]
+    assert S.HOLD_AFTER == 0.6
+    for t in ("I", "It", "Got", "See", "it got"):
+        assert not S._is_backchannel(t), t
+    for t in ("Got it.", "I see.", "Yeah, got it.", "Mm-hmm.", "Okay, I see."):
+        assert S._is_backchannel(t), t
+    said = _say_phone("+18633493709")
+    assert said == "eight six three… three four nine… three seven zero nine" and S.PHONE_SAID_RX.search("from " + said + "… Do you have")
+    assert not S.PHONE_SAID_RX.search("three beds, two baths, and one more thing")
+
+    async def run():
+        sess, _ = make_session(monkeypatch)
+        went = []
+
+        async def fake_reply(spec, note_extra):
+            went.append(sess.brain.messages[-1]["content"])
+
+        sess._reply = fake_reply
+        sess._cut_line = {"heard": "Alright. Now, the total payoff…", "rest": "Do you have a rough idea of what's owed all together?"}
+        sess._interrupted_at = time.monotonic() - 0.8          # too soon: they may be about to speak
+        sess.vad_last = time.monotonic() - 0.8
+        await sess._step(); await asyncio.sleep(0)
+        assert went == []
+        sess._interrupted_at = sess.vad_last = time.monotonic() - 1.8
+        await sess._step(); await asyncio.sleep(0)
+        assert len(went) == 1 and "I'm here." in went[0] and "rough idea of what's owed" in went[0]
+        assert "interrupt_recovered" in [e["kind"] for e in sess.events] and sess._interrupted_at == 0.0
+        await sess._step(); await asyncio.sleep(0)
+        assert len(went) == 1                                  # once only
+    asyncio.run(run())
+
+
+def test_call47_line_noise_at_pickup_does_not_start_the_opener(monkeypatch):
+    """Call 47: "Mike." appeared 0.3 s after connecting with no voice on the line; "Hey, Oscar?" was said to nobody."""
+    async def run(voice_ms):
+        sess, _ = make_session(monkeypatch)
+        played = []
+
+        async def play(key):
+            played.append(key)
+
+        async def commit():
+            pass
+
+        sess._play_fixed, sess._commit_turn = play, commit
+        sess.svad = object()
+        sess.phase = "waiting_hello"
+        sess.connected_at = time.monotonic() - 0.4
+        sess.partial, sess._turn_voice_ms = "Mike.", voice_ms
+        sess.last_speech = time.monotonic() - 0.6
+        await sess._step()
+        return played, sess.phase, [e["kind"] for e in sess.events]
+
+    played, phase, kinds = asyncio.run(run(0))
+    assert played == [] and phase == "waiting_hello" and "pickup_noise" in kinds
+    played, phase, kinds = asyncio.run(run(320))
+    assert played == ["opener"] and phase == "talk" and "pickup_speech" in kinds

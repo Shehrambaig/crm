@@ -230,7 +230,10 @@ async def test_call(body: TestCallIn, user: dict = Depends(require_admin)) -> di
 
 def _say_phone(e164: str) -> str:
     d = re.sub(r"\D", "", e164)[-10:]
-    return f"{d[:3]}, {d[3:6]}, {d[6:]}" if len(d) == 10 else e164
+    if len(d) != 10:
+        return e164
+    w = "zero one two three four five six seven eight nine".split()
+    return "… ".join(" ".join(w[int(c)] for c in g) for g in (d[:3], d[3:6], d[6:]))   # digits one by one, a pause between groups
 
 
 def _jake_defaults(v: dict, from_: str, now: float | None = None) -> dict:
