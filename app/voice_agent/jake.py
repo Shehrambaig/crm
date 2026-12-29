@@ -34,7 +34,9 @@ FIELDS = {
     "property_details": "Beds / baths / square feet as confirmed or given by the seller.",
     "occupancy": "Occupied or vacant; who lives there, or how long it has been vacant.",
     "last_inside": "When they were last inside (only if they do not live there).",
-    "condition_1_10": "The ONE condition number they picked on the 1-10 scale.",
+    "condition_1_10": "The ONE condition number (1-10) the seller SAID in this turn. Never work it out from a description "
+                      "of the house and never take it from the rep's line. Two numbers with no pick: 'ambiguous: 5 or 7'.",
+    "condition_why": "Why they picked that number, in their words (only when the rep asked what makes it that number).",
     **{k: f"Big-problems list item '{v}': 'no', or 'yes' plus what they said. If the seller answers the rep's whole list "
           "with one no ('no, none of that', 'nope, nothing'), write 'no' for EVERY item the rep's line named."
        for k, v in BIG_ITEMS.items()},
@@ -46,7 +48,7 @@ FIELDS = {
     "total_owed": "Total payoff, everything owed all together, in digits; or 'unknown' / 'declined'.",
     "payoff_includes": "What their total includes (just the mortgage, or past due, liens, taxes, fees too).",
     "monthly_payment": "Monthly payment, if they gave it.",
-    "months_behind": "Months behind, or the last month they paid.",
+    "months_behind": "Months behind, or the last month they paid; 'unknown' if they cannot say.",
     "bankruptcy": "never / active / dismissed / discharged / not sure.",
     "email": "Email address as they said it.",
 }
@@ -63,11 +65,12 @@ STEPS = [
     ("last_inside", "3. Last time inside (ONLY if they do not live there; if they do, skip it)", "And when's the last time you were actually inside?", r"last time you were actually inside",
      ["last_inside"], lambda c: not c._lives_there()),
     ("condition_1_10", "3. Condition scale (all six numbers, 10 down to 1)", "Okay, makes sense. Now I want to get a feel for the shape it's in.",
-     r"which one sounds closest|a 10 is brand new|if you had to pick one", ["condition_1_10"], None),
-    ("condition_why", "3. \"What makes it a [N]?\"", "A [N]… okay. What makes it a [N]?", r"what makes it a", [], None),
+     r"which one sounds closest|a 10 is brand new|if you had to pick one|which one fits best", ["condition_1_10"], None),
+    ("condition_why", "3. \"What makes it a [N]?\"", "A [N]… okay. What makes it a [N]?", r"what makes it (an?|that)\b", ["condition_why"],
+     lambda c: not c._past("condition_why")),
     ("big_problems", "3. Big Problems (the whole list)", "Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through the whole list, and then tell me if any of them apply to yours…",
-     r"big problems a house can have|anything bigger going on|and the rest", list(BIG_ITEMS), None),
-    ("updates", "3. Updates", "Okay, good to know. Now I'll name a few things that might have been updated in the last five years. Let me go through them, and then tell me which ones apply.", r"updated in the last five years", ["updates"], None),
+     r"big problems a house can have|anything bigger going on|and the rest:?\s+(?!the\b)", list(BIG_ITEMS), None),
+    ("updates", "3. Updates", "Okay, good to know. Now I'll name a few things that might have been updated in the last five years. Let me go through them, and then tell me which ones apply.", r"updated in the last five years|and the rest:?\s+the\b", ["updates"], None),
     ("motivation", "4. Why Now", "So [First Name]… what's got you looking at selling it now?", r"what'?s got you looking at selling",
      ["motivation"], lambda c: not _AUCTION(c)),
     ("importance_now", "4. Lock It In", "Okay… and how important is it for you to get this handled now, versus down the road?",
@@ -79,8 +82,8 @@ STEPS = [
      r"what date the sale is set for|sent anything about a sale date|record i'?m seeing shows", ["sale_date"],
      lambda c: _AUCTION(c) or c._behind()),
     ("total_owed", "5. Total Payoff", "Alright. Now, the total payoff… Counting everything:", r"owed all together", ["total_owed"], None),
-    ("payoff_includes", "5. \"what's included in that?\" (only if they gave a number)", "Okay, about [$X]… And what's included in that?", r"what'?s included in that", [],
-     lambda c: money(c.slots.get("total_owed"), assume_k=True) is not None),
+    ("payoff_includes", "5. \"what's included in that?\" (only if they gave a number)", "Okay, about [$X]… And what's included in that?", r"what'?s included in that", ["payoff_includes"],
+     lambda c: money(c.slots.get("total_owed"), assume_k=True) is not None and not c._past("payoff_includes")),
     ("months_behind", "5. Months Behind", "Okay. And about how many months behind is it?", r"how many months behind", ["months_behind"],
      lambda c: _AUCTION(c) or c._behind()),
     ("bankruptcy", "5. Bankruptcy", "Got it. Last one, and no judgment at all… have you ever filed bankruptcy",
@@ -89,6 +92,13 @@ STEPS = [
      r"appreciate you walking me through", [], None),
 ]
 ORDER = [s[0] for s in STEPS]
+# Lines with nothing to answer, said on the way into the next line. ONLY these are chained (call 47: every step
+# without a field was treated as one, so the long opening speech was bolted onto the answer to "what was your
+# name?", and "What makes it a [N]?" was handed over as a line with no question in it).
+LEAD_IN_STEPS = ("numbers_bridge", "thanks_bridge")
+# A follow-up to the answer before it: asked once, in its own section, never brought back later.
+PROBE_STEPS = ("condition_why", "payoff_includes")
+_UNSURE = re.compile(r"^\s*(unknown|not sure|declined|n/?a|ambiguous\b.*)\s*$", re.I)
 _STEP = {s[0]: s for s in STEPS}
 _SAID = {s[0]: re.compile(s[3], re.I) for s in STEPS}
 # Script lines that lead into the next one and have no question of their own. Call 38: Jake said one as a whole
@@ -118,6 +128,12 @@ def lead_in_hanging(text: str) -> bool:
         pass
     return bool(m) and "?" not in said[m.end():]
 ENDINGS = ("A", "B", "C", "D", "E")
+# Call 47: after "what was your name?" Jake answered and ran on through a 25-second script block; on push-back
+# four replies in a row were cut off, each ending on the next script question.
+_OFF_PATH = ("If the seller did NOT answer your last line and said something else instead (a question, an objection, push-back, "
+             "\"what?\", side talk), this reply is ONLY your answer to that: one or two short sentences from the objection buckets, "
+             "with its Redirect line if it has one, and NO script line or script question after it. The system gives you the "
+             "script line back on your next turn.")
 _DECLINED = re.compile(r"declin|refus|won'?t say|don'?t know|not sure|unknown|no idea", re.I)
 
 
@@ -225,6 +241,7 @@ class JakeChecklist(Checklist):
         self.pointer_on = True            # off once the call goes on in Spanish (the lines are no longer recognisable)
         self.turn_no = 0                  # seller turns so far
         self._saved_at: dict[str, int] = {}   # field -> the seller turn its value was last saved on
+        self.ambiguous: dict[str, str] = {}   # field -> the two values the seller gave without picking one
 
     # -- what Jake said -------------------------------------------------------------------
     def mark_said(self, text: str) -> list[str]:
@@ -244,14 +261,50 @@ class JakeChecklist(Checklist):
         changed = []
         for k, v in (answers or {}).items():
             if k in FIELDS and isinstance(v, str) and v.strip() and v.strip().lower() not in ("", "none?", "unknown?"):
+                v = self._vet(k, v.strip())
+                if v is None:
+                    continue
                 if self.slots.get(k) != v.strip():
                     self.slots[k] = v.strip()
                     changed.append(k)
                     self._saved_at[k] = self.turn_no
         if any(k in BIG_ITEMS for k in changed):          # one summary line for the deal check and the outcome
-            yes = [f"{BIG_ITEMS[k]}: {self.slots[k]}" for k in BIG_ITEMS if k in self.slots and not _is_no(self.slots[k])]
+            yes = [f"{BIG_ITEMS[k]}: {self.slots[k]}" for k in BIG_ITEMS
+                   if k in self.slots and not _is_no(self.slots[k]) and not _UNSURE.match(self.slots[k])]
             self.slots["big_problems"] = "; ".join(yes) if yes else ("none" if not self.open_items() else "none so far")
         return changed
+
+    def _vet(self, k: str, v: str) -> str | None:
+        """What the note-taker may save. Call 47: it saved condition 5 from "needs some paint" (the seller had said
+        seven), and "wants to sell now" from "tomorrow at ten"."""
+        step = next((s for s in ORDER if k in _STEP[s][4]), None)
+        if re.fullmatch(r"n/?a|not applicable", v, re.I) and step and not self.asked.get(step):
+            return None                                   # nothing is "not applicable" before it has been asked
+        if self.asked.get("thanks_bridge") and k != "email" and not (step and self.asked.get(step)):
+            return None                                   # the questions are over: nothing new for one that was never asked
+        if k == "condition_1_10":
+            nums = list(dict.fromkeys(re.findall(r"(?<![\d.])(10|[1-9])(?![\d.])", v)))
+            if len(nums) == 1 and not re.match(r"\s*ambiguous", v, re.I):
+                self.ambiguous.pop(k, None)
+                return v
+            if len(nums) >= 2:
+                self.ambiguous[k] = " or ".join(nums[:2])
+                return None
+            return v if _UNSURE.match(v) else None        # a description is not a number
+        return v
+
+    def _past(self, step: str) -> bool:
+        """Jake has already said a later script line: this step's moment has gone."""
+        i = ORDER.index(step)
+        return any(self.asked.get(k) for k in ORDER[i + 1:])
+
+    def track_fields(self) -> dict:
+        """The fields the note-taker listens for right now."""
+        if not self.asked.get("thanks_bridge"):
+            return FIELDS
+        # the ending: the email, plus a late answer to a question that was asked and is still empty (the notes run a turn behind)
+        late = {f for k in ORDER if self.asked.get(k) for f in _STEP[k][4] if not self.slots.get(f)}
+        return {k: d for k, d in FIELDS.items() if k == "email" or k in late}
 
     def turn_done(self) -> None:
         super().turn_done()
@@ -289,10 +342,20 @@ class JakeChecklist(Checklist):
         n = self.asked.get(step, 0)
         if not _STEP[step][4]:                            # a line that only has to be said
             return n >= 1 or not self.pointer_on
+        if step in PROBE_STEPS:                           # a follow-up question: one ask, answered or not
+            return self._answered(step) or n >= 1 or not self.pointer_on
         return self._answered(step) or n >= 2
 
     def missing(self) -> list[str]:
+        if self.asked.get("thanks_bridge"):
+            # Call 47: "What makes it a five?" came after "I really appreciate you walking me through all that".
+            # Once the closing bridge has been said the questions are over, whatever is still open.
+            return []
         return [k for k in ORDER if self.applies(k) and not self.done(k)]
+
+    def unanswered(self) -> list[str]:
+        """Steps that closed without an answer (asked twice, or a follow-up that got none)."""
+        return [k for k in ORDER if _STEP[k][4] and self.asked.get(k) and self.applies(k) and self.done(k) and not self._answered(k)]
 
     def blockers(self) -> list[str]:
         v = self.verdict()
@@ -350,7 +413,7 @@ class JakeChecklist(Checklist):
         if circling:
             nxt = left[0]
         nxt_txt = cue(nxt) if nxt else "the ending the DECISION names"
-        if nxt and not _STEP[nxt][4]:
+        if nxt in LEAD_IN_STEPS:
             # a line that only has to be said: it is never a reply by itself
             after = next((k for k in miss if ORDER.index(k) > ORDER.index(nxt) and k not in ("thanks_bridge",)), None)
             go_on = cue(after) if after and nxt != "thanks_bridge" else "the ending the DECISION names"
@@ -358,10 +421,16 @@ class JakeChecklist(Checklist):
         if last and last in miss:
             # the seller's answer to it may not be in the notes yet: Jake heard it, the notes did not
             lines.append(f"The last script step you said: {_STEP[last][1]}. If the seller just answered it, your next line is: "
-                         + nxt_txt + ". If they did not answer it (an objection, a question, side talk), deal with that from the "
-                         "objection buckets, then either ask it again now in the script's words or go on and come back to it later.")
+                         + nxt_txt + ". " + _OFF_PATH)
         else:
-            lines.append("Your next line is: " + nxt_txt + ".")
+            lines.append("Your next line is: " + nxt_txt + ". " + _OFF_PATH)
+        if self.ambiguous.get("condition_1_10") and not self.slots.get("condition_1_10") and not self._past("condition_1_10"):
+            lines.append("The seller gave two condition numbers (" + self.ambiguous["condition_1_10"] + ") and did not pick one. Before "
+                         "anything else, your whole reply is: \"Which one fits best?\" Do not ask why in that reply.")
+        twice = [k for k in ORDER if _STEP[k][4] and k not in PROBE_STEPS and self.asked.get(k, 0) >= 2 and not self._answered(k)]
+        if twice:
+            lines.append("Asked twice with no answer, FINISHED, never ask again unless the seller brings it up: "
+                         + ", ".join(_STEP[k][1] for k in twice))
         if circling:
             lines.append("CIRCLE BACK before the ending: these are still open. Ask them now, one per reply, in the script's words, "
                          "then say the closing bridge: " + " | ".join(cue(k) for k in left))

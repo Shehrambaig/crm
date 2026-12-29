@@ -137,7 +137,10 @@ class Checklist:
 
     def _lives_there(self) -> bool:
         occ = self.slots.get("occupancy") or ""
-        if re.search(r"\b(tenant|renter|rented|renting|vacant|empty|nobody|no one)\b", occ, re.I):
+        # Call 47: "occupied by son; seller and wife moved out" was read as the seller living there (the word "seller"),
+        # and "when were you last inside?" was switched off.
+        if re.search(r"\b(tenant|renter|rented|renting|vacant|empty|nobody|no one|moved out|moved away|no longer live|not living|"
+                     r"(don'?t|doesn'?t|do not|does not) live)\b", occ, re.I):
             return False
         return bool(re.search(r"\b(owner|i do|we do|i live|we live|myself|me and|my (wife|husband|family)|seller)\b|^\s*(me|us)\s*$",
                               occ, re.I))

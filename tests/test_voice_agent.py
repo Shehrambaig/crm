@@ -2490,7 +2490,8 @@ def test_jake_pointer_tracks_every_item_of_the_big_problems_list():
 def test_jake_decision_stops_only_when_it_is_clear():
     def ending(lead=None, said=JAKE_SAID, **answers):
         return _jake_call(lead, said, **answers)
-    assert ending().ending() is None                                     # the payoff is still missing
+    assert ending(said=JAKE_SAID[:-1]).ending() is None                  # the payoff is still missing
+    assert ending().ending() == "B"                                      # ...but once the closing bridge is said, the questions are over (call 47)
     assert ending(said=JAKE_SAID[:-1], total_owed="120000").ending() is None      # the last bridge line was not said yet
     assert ending(total_owed="120000").ending() == "B"                   # 120k + repairs + costs on a 200k house: pass-off
     assert ending(total_owed="290000").ending() == "C"                   # owes far more than the house: dead deal
@@ -3281,3 +3282,119 @@ def test_the_two_lists_as_picked_by_ear_on_2026_12_29():
     assert new in script and S.LIST_RX.search(new)
     c = jake.JakeChecklist(dict(JAKE_LEAD))
     assert "updates" in c.mark_said(new)
+
+
+# ---- Call 47 (2026-12-29, a deliberately difficult seller), replayed on the pointer and the turn rules ----
+def _call47():
+    from app.voice_agent import jake
+    c = jake.JakeChecklist(dict(JAKE_LEAD))
+    def say(text): return c.mark_said(text)
+    def hear(**kw):
+        c.record(kw); c.turn_done()
+    return jake, c, say, hear
+
+
+def test_call47_a_seller_who_moved_out_is_still_asked_when_he_was_last_inside():
+    jake, c, say, hear = _call47()
+    say("Got it. And is the property occupied or vacant right now?")
+    hear(occupancy="occupied by son; seller and wife moved out")
+    assert c._lives_there() is False and c.applies("last_inside") and "last_inside" in c.missing()
+    c.slots["occupancy"] = "me and my wife live there"
+    assert c._lives_there() is True and not c.applies("last_inside")
+    c.slots["occupancy"] = "my son lives there, I don't live there"
+    assert c._lives_there() is False
+
+
+def test_call47_only_true_lead_ins_are_chained():
+    jake, c, say, hear = _call47()
+    note = c.note()                                  # first step: the status frame (it ends on its own question)
+    assert "Status Frame" in note and "no question in it" not in note
+    for line, ans in (("see if we're even a fit. Would that help?", {}), ("Are you the owner, or helping?", {"decision_maker": "owner"}),
+                      ("who's on title?", {"on_title": "me and my wife"}), ("Does that sound right?", {"property_details": "3/2"}),
+                      ("occupied or vacant right now?", {"occupancy": "we live there"}),
+                      ("A 10 is brand new… Which one sounds closest?", {"condition_1_10": "7"})):
+        say(line); hear(**ans)
+    note = c.note()
+    assert "What makes it a [N]?" in note and "no question in it" not in note          # it IS a question
+    assert "NO script line or script question after it" in note                         # an objection is answered by itself
+    say("A seven… okay. What makes it a seven?")
+    hear(condition_why="just needs paint")
+    assert c.done("condition_why") and c.slots["condition_why"] == "just needs paint"
+    # the two real lead-ins still chain
+    for k in ("big_problems", "updates"):
+        c.asked[k] = 1
+    for k in jake.BIG_ITEMS:
+        c.slots[k] = "no"
+    c.slots["updates"] = "none"
+    c.last_step = "updates"
+    assert "5. Bridge" in c.note() and "no question in it" in c.note()
+
+
+def test_call47_what_makes_it_a_five_never_comes_back_after_its_moment():
+    jake, c, say, hear = _call47()
+    for k in ("status_frame", "decision_maker", "on_title", "property_details", "occupancy"):
+        c.asked[k] = 1
+    c.slots.update(decision_maker="owner", on_title="both", property_details="3/2", occupancy="we live there")
+    say("A 10 is brand new… Which one sounds closest?")
+    hear()                                                    # "about a five, about a seven": nothing saved
+    assert say("A five or a seven… If you had to pick one? And what makes it that number?") == ["condition_1_10", "condition_why"]
+    hear()
+    assert c.done("condition_why")                            # a follow-up is asked once
+    say("Gotcha. Now I'm going to name a few of the big problems a house can have.")
+    assert not c.applies("condition_why") and "condition_why" not in c.missing()
+    # "And the rest: the AC…" is the updates list, "And the rest: mold…" the big problems
+    assert say("Got it. And the rest: the AC or furnace, the kitchen, the baths?") == ["updates"]
+    assert say("Got it. And the rest: mold, foundation problems?") == ["big_problems"]
+    # once the closing bridge is said, the questions are over whatever is open
+    assert c.missing()
+    say("Okay. I really appreciate you walking me through all that, Pat.")
+    assert c.missing() == [] and "Every script step is done" in c.note()
+    c.record({"importance_now": "now", "email": "pat@example.com"})       # "tomorrow at ten" is not "wants to sell now"
+    assert "importance_now" not in c.slots and c.slots["email"] == "pat@example.com"
+    assert "importance_now" not in c.track_fields() and "email" in c.track_fields()
+    c.record({"condition_1_10": "7"})                        # a late answer to a question that WAS asked is still taken
+    assert c.slots["condition_1_10"] == "7"
+
+
+def test_call47_the_note_taker_cannot_invent_a_condition_number():
+    jake, c, say, hear = _call47()
+    say("A 10 is brand new… Which one sounds closest?")
+    assert c.record({"condition_1_10": "needs some paint"}) == []          # a description is not a number
+    assert c.record({"condition_1_10": "ambiguous: 5 or 7"}) == [] and c.ambiguous["condition_1_10"] == "5 or 7"
+    assert "Which one fits best?" in c.note() and "condition_1_10" not in c.slots
+    assert c.record({"condition_1_10": "5 or 7"}) == []
+    assert c.record({"condition_1_10": "7"}) == ["condition_1_10"] and not c.ambiguous
+    assert "Which one fits best?" not in c.note()
+    assert c.record({"condition_1_10": "about a 6"}) == ["condition_1_10"]
+    assert c.record({"sale_date": "n/a"}) == []                              # nothing is n/a before it is asked
+    say("Do you know what date the sale is set for?")
+    assert c.record({"sale_date": "n/a"}) == ["sale_date"]
+
+
+def test_call47_cannot_remember_is_an_answer_and_two_asks_is_the_limit():
+    jake, c, say, hear = _call47()
+    say("Okay. And about how many months behind is it?")
+    hear(months_behind="unknown")
+    assert c.done("months_behind") and "months_behind" not in c.missing()
+    c2 = _call47()[1]
+    c2.mark_said("how many months behind is it?"); c2.mark_said("About how many months behind is it?")
+    assert c2.done("months_behind") and "5. Months Behind" in c2.note().split("FINISHED")[0].split("Asked twice")[-1] or "Asked twice with no answer" in c2.note()
+    assert "months_behind" in c2.unanswered()
+    c.record({"bp_mold": "unknown", "bp_roof": "no"})
+    assert "mold" not in c.slots.get("big_problems", "")                    # "not sure" is not a yes
+
+
+def test_call47_unfinished_phrases_keep_the_turn_open():
+    for t in ("Um, I'd say about", "Uh, I mean", "Uh, I mean-", "It's probably around", "I think it's", "Let me think", "I'd say"):
+        assert S._open_ended(t), t
+    for t in ("What are you talking about?", "That's what I'm worried about.", "It was about five.", "Uh, about four months.",
+              "Yeah, that sounds about right.", "December 31st.", "I don't know what you mean.", "What do you mean?",
+              "Not that I can think about.", "I'm the owner."):
+        assert not S._open_ended(t), t
+
+
+def test_call47_a_false_start_stays_a_false_start():
+    assert S._keep_false_starts("I'd say about a fi- about a seven.", "I'd say about a five, about a seven.") == "I'd say about a fi- about a seven."
+    assert S._keep_false_starts("It's a seven.", "It's a seven, maybe.") == "It's a seven, maybe."              # nothing cut off
+    assert S._keep_false_starts("we owe a hun- a hundred ten", "we owe a hundred a hundred ten") == "we owe a hundred a hundred ten"  # "hundred" was said
+    assert S._keep_false_starts("about fi- five", "about five five") == "about five five"

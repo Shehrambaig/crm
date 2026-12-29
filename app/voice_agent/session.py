@@ -320,11 +320,54 @@ FINISHED_TAILS = {"there's that", "theres that", "that's that", "thats that", "o
                   "since then", "like that", "about that", "for that", "do that", "did that", "know that", "and all that"}
 
 
+# Call 47: "Um, I'd say about" and "Uh, I mean" each ended the seller's turn, and Jake said "Take your time" over
+# someone who was working out a number. These stop on a word that is waiting for the rest.
+ANSWER_ONLY_WAIT = os.environ.get("VOICE_AGENT_ANSWER_ONLY_WAIT", "1") != "0"
+MID_THOUGHT_LAST = {"about", "around", "roughly", "approximately", "probably", "maybe"}
+MID_THOUGHT_TAILS = {"i'd say", "id say", "i would say", "let's say", "lets say", "i mean", "let me think", "let me see",
+                     "it's like a", "its like a", "i think it's", "i think its", "it would be", "i want to say", "going to say"}
+# ...unless the word before it finishes the phrase ("what are you talking about", "that's what I'm worried about")
+ABOUT_ENDS = {"talking", "talk", "worried", "worry", "think", "thinking", "thought", "know", "knew", "care", "forget", "forgot",
+              "heard", "hear", "asking", "ask", "what", "how", "it", "that", "this", "them", "him", "her", "sorry", "sure",
+              "calling", "call", "on", "is", "was", "all", "just"}
+
+
+def _mid_thought(ws: list[str], text: str) -> bool:
+    t = text.rstrip()
+    if not ws or t.endswith(("?", "!")):
+        return False
+    ws = [w.strip("-.…,") for w in ws]
+    if " ".join(ws[-2:]) in MID_THOUGHT_TAILS or " ".join(ws[-3:]) in MID_THOUGHT_TAILS or " ".join(ws[-4:]) in MID_THOUGHT_TAILS:
+        return True
+    return ws[-1] in MID_THOUGHT_LAST and len(ws) >= 2 and ws[-2] not in ABOUT_ENDS
+
+
+def _keep_false_starts(sent: str, final: str) -> str:
+    """Call 47: the seller said "about a fi- about a seven"; the transcriber's final wording was "about a five,
+    about a seven", two numbers where he had corrected himself to one, and Jake asked him to pick. A word the first
+    wording had cut off with a dash stays cut off."""
+    cuts = [w.rstrip(",.") for w in sent.split() if re.fullmatch(r"[A-Za-z']{2,6}-[,.]?", w)]
+    if not cuts or "-" in final:
+        return final
+    had = {_norm(w) for w in sent.split()}
+    out = final.split()
+    for cut in cuts:
+        stem = cut[:-1].lower()
+        for i, w in enumerate(out):
+            core = w.strip(",.").lower()
+            if core.startswith(stem) and len(core) > len(stem) and _norm(w) not in had:
+                out[i] = cut
+                break
+    return " ".join(out)
+
+
 def _open_ended(text: str) -> bool:
     """The words stop on something that normally continues ("…and", "…because", "…the"). A full stop
     after one of the known finished endings ("So, there's that.", "a month or so.") is an ending;
     "I lost my job, so." and "The problem is that." are not."""
     ws = _words(text)
+    if _mid_thought(ws, text):
+        return True
     if not ws or ws[-1] not in CONT_WORDS:
         return False
     t = text.rstrip()
@@ -875,6 +918,8 @@ class CallSession:
                     self.brain.messages.pop()
                 self._restore_quiet(0 if self.svad and self.vad_last <= getattr(self, "_speech_before", 0.0) else None)
             return
+        if final and sent:
+            final = _keep_false_starts(sent, final)
         if not final or not sent or _norm(final) == _norm(sent):
             return
         # Call 10: the turn ended on "Hmm. Mm, $153,000." and the commit echo came back as "Hmm. Hmm":
@@ -1776,7 +1821,7 @@ class CallSession:
         he sees is updated for the next turn."""
         t0 = time.monotonic()
         got = await track_answers(self.brain.client, self.judge_model, last_sam, seller, dict(self.checklist.slots),
-                                  fields=jk.FIELDS if self.jake else None)
+                                  fields=self.checklist.track_fields() if self.jake else None)
         if not got or self.ended.is_set():
             return
         if overlap and OVERLAP_GUARD and self.jake:
@@ -2154,6 +2199,14 @@ class CallSession:
         self._ack_only = bool(said.strip()) and "?" not in said and len(_words(said)) <= 3 and not ending
         self.last_sam_text = self.reply_text or self.last_sam_text
         self._lead_in = bool(self.jake and not tool_names and not ending and jk.lead_in_hanging(self.reply_text or ""))
+        if (self.jake and ANSWER_ONLY_WAIT and said.strip() and "?" not in said and not tool_names and not ending
+                and not self._lead_in and not self._ack_only and self.phase == "talk" and not self._open_wait_at):
+            # An answer to the seller's question or objection, with no script question after it (as the pointer asks).
+            # If the seller then says nothing, Jake picks the script back up himself instead of both sides waiting.
+            self._open_wait_at = time.monotonic()
+            self._ask_again_note = ("[SYSTEM: the seller has said nothing since your last line, which had no question in it. "
+                                    "Go on now with the script line the POINTER gives, in the script's words. Do not repeat "
+                                    "what you just said and do not mention the pause.]")
         if self.jake and jk.RETRACT_RX.search(self.reply_text or ""):
             gone = self.checklist.retract()
             if gone:

@@ -470,9 +470,16 @@ _TRACK_HEAD = (
     "You keep the notes for a phone call between a rep and a home seller. You get the rep's last line, what the "
     "seller just said, and the notes so far. Return ONLY the fields the seller stated or corrected in what they "
     "just said, in the seller's own terms and as short as possible (condition_1_10: \"6\"). Money in digits "
-    "(total_owed: \"150000\"). Use \"declined\" if they refused to answer the rep's question, \"n/a\" if it "
-    "plainly does not apply. Never guess, never copy a value that is already in the notes unchanged, never take a "
-    "fact from the rep's line unless the seller confirmed it. If nothing new was said, return an empty list.\n\n"
+    "(total_owed: \"150000\"). For the question the rep just asked: \"declined\" if they refused to answer it, "
+    "\"unknown\" if they said they do not know or cannot remember, \"n/a\" if it plainly does not apply. Never guess, "
+    "never copy a value that is already in the notes unchanged, never take a fact from the rep's line unless the "
+    "seller confirmed it. A number is noted only when the seller SAID that number in this turn: never work one out "
+    "from a description, and never pick one of the numbers the rep offered. A word cut off with a dash (\"a fi- a "
+    "seven\") is a false start: note what follows it. If the seller gave two different values for one field and did "
+    "not settle on one (\"five or seven\"), write \"ambiguous: 5 or 7\". A day or time they chose for a later call "
+    "answers none of these fields. A new detail on a field never erases who it was about (\"wife filed 2 years ago\" "
+    "then \"it was dismissed\" -> \"wife filed 2 years ago; dismissed\"). If nothing new was said, return an empty "
+    "list.\n\n"
     "Fields:\n")
 TRACK_SYSTEM = _TRACK_HEAD + FIELD_GUIDE
 
