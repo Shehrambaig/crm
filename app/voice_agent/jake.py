@@ -27,14 +27,31 @@ BIG_ITEMS = {
     "bp_pests": "termites or pests", "bp_cleanout": "a lot to clean out", "bp_code": "code violations",
     "bp_permits": "work done without permits",
 }
+# The words that show Jake actually SAID an item (he can be cut off mid-list).
+BP_WORDS = {
+    "bp_roof": r"roof|water leaks?", "bp_fire": r"fire", "bp_mold": r"mold", "bp_foundation": r"foundation",
+    "bp_floors": r"sagging|soft\b", "bp_plumbing": r"plumbing|sewer", "bp_electrical": r"electrical",
+    "bp_pests": r"termites|pests", "bp_cleanout": r"clean out", "bp_code": r"code violations", "bp_permits": r"permits",
+}
+# Facts the deal decision rests on. Given before Jake asked: saved, the question is skipped, and he says the fact back
+# ONCE inside his next line (user, 2026-12-30). Beds, baths, occupancy are only acknowledged.
+SAY_BACK = {"condition_1_10": "the condition number", "total_owed": "the total owed", "months_behind": "months behind",
+            "on_title": "who is on title"}
+EARLY_FACTS = ("property_details", "occupancy", "condition_1_10", "total_owed", "on_title", "months_behind")
+SCALE_MEANS = ("10 = brand new; 9 = a year or two old, well kept; 7 = lived in and taken care of, everything works, a little dated; "
+               "5 = needs paint and updating (kitchen, baths, floors); 3 = everything a 5 needs plus major work; 1 = a teardown; "
+               "an 8, 6, 4 or 2 sits between its two neighbours")
+NOT_MENTIONED = "not mentioned"      # heard the item in the list and did not bring it up: taken as a no, never asked again
 # What the background note-taker listens for on a Jake call (the shared fields it needs + Jake's own).
 FIELDS = {
-    "decision_maker": "Is the seller the owner, or helping someone (and their connection to the owner)?",
-    "on_title": "Who is on title: 'just me', or the other names.",
+    "decision_maker": "'owner' as soon as the seller calls it their house, says it is in their name or that they are on "
+                      "title, at any point in the call; or who they are helping and their connection to the owner.",
+    "on_title": "Who is on title: 'just me', or the other names. Also when they say whose name(s) the house is in "
+                "('it's in my name', 'me and my husband').",
     "property_details": "Beds / baths / square feet as confirmed or given by the seller.",
     "occupancy": "Occupied or vacant; who lives there, or how long it has been vacant.",
     "last_inside": "When they were last inside (only if they do not live there).",
-    "condition_1_10": "The ONE condition number (1-10) the seller SAID in this turn. Never work it out from a description "
+    "condition_1_10": "The ONE condition number (1-10) the seller SAID in this turn (\"a seven maybe\", \"about a seven\" -> \"7\"). Never work it out from a description "
                       "of the house and never take it from the rep's line. Two numbers with no pick: 'ambiguous: 5 or 7'.",
     "condition_why": "Why they picked that number, in their words (only when the rep asked what makes it that number).",
     **{k: f"Big-problems list item '{v}': 'no', or 'yes' plus what they said. If the seller answers the rep's whole list "
@@ -98,7 +115,7 @@ ORDER = [s[0] for s in STEPS]
 LEAD_IN_STEPS = ("numbers_bridge", "thanks_bridge")
 # A follow-up to the answer before it: asked once, in its own section, never brought back later.
 PROBE_STEPS = ("condition_why", "payoff_includes")
-_UNSURE = re.compile(r"^\s*(unknown|not sure|declined|n/?a|ambiguous\b.*)\s*$", re.I)
+_UNSURE = re.compile(r"^\s*(unknown|not sure|declined|n/?a|not mentioned|ambiguous\b.*)\s*$", re.I)
 _STEP = {s[0]: s for s in STEPS}
 _SAID = {s[0]: re.compile(s[3], re.I) for s in STEPS}
 # Script lines that lead into the next one and have no question of their own. Call 38: Jake said one as a whole
@@ -242,6 +259,8 @@ class JakeChecklist(Checklist):
         self.turn_no = 0                  # seller turns so far
         self._saved_at: dict[str, int] = {}   # field -> the seller turn its value was last saved on
         self.ambiguous: dict[str, str] = {}   # field -> the two values the seller gave without picking one
+        self.bp_said: set[str] = set()        # big-problems items Jake has actually spoken
+        self.early: dict[str, int] = {}       # SAY_BACK fact given before its question -> on-path replies it has been offered in
 
     # -- what Jake said -------------------------------------------------------------------
     def mark_said(self, text: str) -> list[str]:
@@ -251,7 +270,31 @@ class JakeChecklist(Checklist):
             self.asked[k] = self.asked.get(k, 0) + 1
         if hit:
             self.last_step = hit[-1]
+        if hit:
+            for k in list(self.early):
+                self.early[k] += 1
+        if "big_problems" in hit:
+            part = re.split(r"updated in the last five years", text or "", flags=re.I)[0]
+            self.bp_said |= {k for k, rx in BP_WORDS.items() if re.search(rx, part, re.I)}
+        if self.asked.get("big_problems") and any(ORDER.index(k) > ORDER.index("big_problems") for k in hit):
+            self._close_list()                            # he has moved on: the list's moment has gone
         return hit
+
+    def _close_list(self) -> list[str]:
+        """The list is read ONCE. An item Jake said that the seller did not bring up is a no. (Simulations of
+        2026-12-30: every unnamed item was read back as "And the rest: …", up to three passes over one list.)"""
+        gone = [k for k in BIG_ITEMS if k in self.bp_said and not self.slots.get(k)]
+        for k in gone:
+            self.slots[k] = NOT_MENTIONED
+            self._saved_at[k] = self.turn_no
+        if gone:
+            self._sum_list()
+        return gone
+
+    def _sum_list(self) -> None:
+        yes = [f"{BIG_ITEMS[k]}: {self.slots[k]}" for k in BIG_ITEMS
+               if k in self.slots and not _is_no(self.slots[k]) and not _UNSURE.match(self.slots[k])]
+        self.slots["big_problems"] = "; ".join(yes) if yes else ("none" if not self.open_items() else "none so far")
 
     def fields_asked_in(self, text: str) -> set[str]:
         """The fields that the questions in this line of Jake's ask for."""
@@ -264,14 +307,24 @@ class JakeChecklist(Checklist):
                 v = self._vet(k, v.strip())
                 if v is None:
                     continue
+                old = self.slots.get(k)
+                if old and not _UNSURE.match(old) and _UNSURE.match(v):
+                    continue                              # "never" is not replaced by "declined" (call 10 of the simulations)
                 if self.slots.get(k) != v.strip():
                     self.slots[k] = v.strip()
                     changed.append(k)
                     self._saved_at[k] = self.turn_no
+                    step = next((s for s in ORDER if k in _STEP[s][4]), None)
+                    if k in SAY_BACK and step and not self.asked.get(step) and not _UNSURE.match(v.strip()):
+                        self.early[k] = 0                 # given before he asked: said back once, never asked
+        if "on_title" in changed and not self.slots.get("decision_maker") and re.search(
+                r"\b(me|my|mine|i|myself)\b", self.slots["on_title"], re.I):
+            self.slots["decision_maker"] = "owner (on title)"     # "it's in my name": never asked "are you the owner?" after that
+            changed.append("decision_maker")
+        if self.asked.get("big_problems") and any(k in BIG_ITEMS for k in (answers or {})):
+            changed += self._close_list()                 # the seller answered the list: what they left out is a no
         if any(k in BIG_ITEMS for k in changed):          # one summary line for the deal check and the outcome
-            yes = [f"{BIG_ITEMS[k]}: {self.slots[k]}" for k in BIG_ITEMS
-                   if k in self.slots and not _is_no(self.slots[k]) and not _UNSURE.match(self.slots[k])]
-            self.slots["big_problems"] = "; ".join(yes) if yes else ("none" if not self.open_items() else "none so far")
+            self._sum_list()
         return changed
 
     def _vet(self, k: str, v: str) -> str | None:
@@ -282,11 +335,13 @@ class JakeChecklist(Checklist):
             return None                                   # nothing is "not applicable" before it has been asked
         if self.asked.get("thanks_bridge") and k != "email" and not (step and self.asked.get(step)):
             return None                                   # the questions are over: nothing new for one that was never asked
+        if re.fullmatch(r"declined", v, re.I) and not (self.last_step and k in _STEP[self.last_step][4]):
+            return None                                   # only the question Jake just asked can be declined
         if k == "condition_1_10":
             nums = list(dict.fromkeys(re.findall(r"(?<![\d.])(10|[1-9])(?![\d.])", v)))
-            if len(nums) == 1 and not re.match(r"\s*ambiguous", v, re.I):
+            if len(nums) == 1:                             # "ambiguous: 7 or unsure" is a seven (simulation 12)
                 self.ambiguous.pop(k, None)
-                return v
+                return nums[0] if re.match(r"\s*ambiguous", v, re.I) else v
             if len(nums) >= 2:
                 self.ambiguous[k] = " or ".join(nums[:2])
                 return None
@@ -328,6 +383,8 @@ class JakeChecklist(Checklist):
             return False
         if quick_test(self.lead) and slot not in QUICK_STEPS:
             return False                         # the short test call asks only what the deal check needs
+        if slot == "status_frame" and not self.asked.get(slot) and sum(bool(self.slots.get(f)) for f in EARLY_FACTS) >= 2:
+            return False                         # the seller is already giving the facts: no "this first part is pretty basic" speech
         return True if st[5] is None else bool(st[5](self))
 
     def open_items(self) -> list[str]:
@@ -363,8 +420,8 @@ class JakeChecklist(Checklist):
 
     def verdict(self):
         """dealmath on what the seller said + the value on the lead. None until the numbers are in."""
-        if self.missing():
-            return None
+        if [k for k in self.missing() if k != "thanks_bridge"]:
+            return None        # the closing bridge is said ON THE WAY into the ending: the decision must be there for that reply
         s, L = self.slots, self.lead
         value = dealmath.market_value(money(str(L.get("zillow_value") or ""), assume_k=True),
                                       money(str(L.get("realtor_value") or ""), assume_k=True),
@@ -380,7 +437,8 @@ class JakeChecklist(Checklist):
                   ("sold_30", "sold_30"), ("sold_90", "sold_90"), ("sold_180", "sold_180"))}
         return dealmath.evaluate(value, owed, condition=_num(s.get("condition_1_10")),
                                  big_problems=_has_major_problem(s.get("big_problems")) or any(
-                                     k in s and not _is_no(s[k]) for k in ("bp_roof", "bp_fire", "bp_mold", "bp_foundation")),
+                                     k in s and not _is_no(s[k]) and not _UNSURE.match(s[k])     # "unknown" / "not mentioned" is not a yes
+                                     for k in ("bp_roof", "bp_fire", "bp_mold", "bp_foundation")),
                                  **{k: v for k, v in market.items() if v is not None})
 
     def ending(self) -> str | None:
@@ -402,7 +460,10 @@ class JakeChecklist(Checklist):
         lines = [f"POINTER: {len(total) - len(miss)} of {len(total)} script steps are done."]
         if not miss:
             return lines + ["Every script step is done."]
-        cue = lambda k: f"{_STEP[k][1]} → it starts: \"{_STEP[k][2]}\""  # noqa: E731
+        name = str(self.lead.get("seller_first_name") or "").strip()
+        # the name is filled in here: a "[First Name]" in the note was said out loud once (simulation 03, 2026-12-30)
+        fill = lambda t: (t.replace("[First Name]", name) if name else t.replace(", [First Name]", "").replace(" [First Name]", ""))  # noqa: E731
+        cue = lambda k: f"{_STEP[k][1]} → it starts: \"{fill(_STEP[k][2])}\""  # noqa: E731
         last = self.last_step
         # Anything left open is either asked right away or circled back to before the ending (user, 2026-12-23).
         # The closing bridge ("I really appreciate you walking me through all that") is never offered while a
@@ -418,12 +479,32 @@ class JakeChecklist(Checklist):
             after = next((k for k in miss if ORDER.index(k) > ORDER.index(nxt) and k not in ("thanks_bridge",)), None)
             go_on = cue(after) if after and nxt != "thanks_bridge" else "the ending the DECISION names"
             nxt_txt += (". That line has no question in it, so do not stop after it: in the SAME reply go straight on to: " + go_on)
+        ahead = [k for k in miss if nxt and nxt not in LEAD_IN_STEPS and ORDER.index(k) > ORDER.index(nxt)
+                 and k not in LEAD_IN_STEPS][:2]
         if last and last in miss:
             # the seller's answer to it may not be in the notes yet: Jake heard it, the notes did not
             lines.append(f"The last script step you said: {_STEP[last][1]}. If the seller just answered it, your next line is: "
                          + nxt_txt + ". " + _OFF_PATH)
         else:
             lines.append("Your next line is: " + nxt_txt + ". " + _OFF_PATH)
+        if ahead:
+            # Simulations of 2026-12-30: the notes land after the reply has started, and a fact given in passing
+            # ("it's in my name") may never be noted, so the next line was asked although the seller had answered it.
+            lines.append("BEFORE you ask that line: if the seller has ALREADY given its answer at any point in this call (even "
+                         "if it is not in the notes above), do not ask it and do not say any part of that line. Say one short clause with "
+                         "their fact, then ONE line: the first of these they have not answered: " + " | ".join(cue(k) for k in ahead))
+        back = [k for k, n in self.early.items() if n < 2 and self.slots.get(k)]
+        if back:
+            lines.append("GIVEN BEFORE YOU ASKED (saved; their questions are skipped, never ask them): "
+                         + "; ".join(f"{SAY_BACK[k]} = {self.slots[k]}" for k in back)
+                         + ". Say each one back ONCE, as a few words in front of your next script line, the way a person checks they "
+                         "heard right (\"You said about ninety-six thousand owed all together…\", \"And it's you and your sister on "
+                         "title…\"). No question mark on it and no \"is that right?\": the seller corrects you if it is wrong. If you "
+                         "have already said one back, do not say it again.")
+            if "condition_1_10" in back:
+                lines.append("The condition number was given before the seller heard our scale. Do NOT read the scale. Say the number back "
+                             "with what it means on our scale in one short clause (" + SCALE_MEANS + "), then ask what makes it that "
+                             "number: \"A five… so it needs paint and updating. What makes it a five?\"")
         if self.ambiguous.get("condition_1_10") and not self.slots.get("condition_1_10") and not self._past("condition_1_10"):
             lines.append("The seller gave two condition numbers (" + self.ambiguous["condition_1_10"] + ") and did not pick one. Before "
                          "anything else, your whole reply is: \"Which one fits best?\" Do not ask why in that reply.")
@@ -433,17 +514,18 @@ class JakeChecklist(Checklist):
                          + ", ".join(_STEP[k][1] for k in twice))
         if circling:
             lines.append("CIRCLE BACK before the ending: these are still open. Ask them now, one per reply, in the script's words, "
-                         "then say the closing bridge: " + " | ".join(cue(k) for k in left))
+                         "then say the closing bridge. Skip any the seller has already answered at any point in the call; if none "
+                         "is left to ask, say the closing bridge now: " + " | ".join(cue(k) for k in left))
         else:
             later = [k for k in left if k != nxt and last and ORDER.index(k) < ORDER.index(last)]
             if later:
                 lines.append("Still open from earlier (ask one now if it fits here; otherwise the system brings it back before the "
                              "ending, nothing is dropped): " + ", ".join(_STEP[k][1] for k in later))
-        items = self.open_items()
-        if self.asked.get("big_problems") and items and len(items) < len(BIG_ITEMS) and self.asked["big_problems"] < 3:
-            lines.append("Big-problems items with NO answer in the notes yet: " + ", ".join(BIG_ITEMS[k] for k in items)
-                         + ". Unless the seller covered them in their last turn, say the script's line: \"And the rest: "
-                         + ", ".join(BIG_ITEMS[k] for k in items) + "?\" before the numbers.")
+        items = [k for k in self.open_items() if k not in self.bp_said]
+        if self.asked.get("big_problems") and items and len(items) < len(BIG_ITEMS) and self.asked["big_problems"] < 2:
+            lines.append("You were cut off before you had said these big-problems items: " + ", ".join(BIG_ITEMS[k] for k in items)
+                         + ". Say the script's line once: \"And the rest: " + ", ".join(BIG_ITEMS[k] for k in items)
+                         + "?\" Never read back an item you already said: one the seller did not bring up is a no.")
         return lines
 
     def note(self) -> str:

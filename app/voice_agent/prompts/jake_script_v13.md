@@ -125,7 +125,7 @@ Let them talk. This is where we want them engaged.
 Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through the whole list, and then tell me if any of them apply to yours… Any roof or water leaks, fire damage, or mold? Any foundation problems, or soft or sagging floors? Plumbing, sewer, or electrical problems? And termites or pests, a lot to clean out, code violations, or any work done without permits?
 (If yes:) (Concerned) Hmm… when you say [foundation issue], what's going on with it, just so I know?
 (If they cut in on one item:) Got it, no [mold]… And the rest: [the items not said yet]?
-▸ Do not move to the numbers until every item on the list has an answer.
+▸ The list is read once. An item the seller does not bring up after hearing it is a no; it is not read back.
 ### Updates (Neutral. Flat on the answer)
 Okay, good to know. Now I'll name a few things that might have been updated in the last five years. Let me go through them, and then tell me which ones apply. The roof, the AC or furnace, the water heater, the kitchen, the baths, the floors, or the windows?
 Got it.

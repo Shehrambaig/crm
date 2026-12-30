@@ -2481,10 +2481,10 @@ def test_jake_pointer_tracks_every_item_of_the_big_problems_list():
     c.record({"bp_roof": "yes, leaks in the back bedroom", "bp_fire": "no", "bp_mold": "no"})      # the seller cut in after three items
     assert len(c.open_items()) == len(BIG_ITEMS) - 3 and not c.done("big_problems")
     n = c.note()
-    assert "Big-problems items with NO answer" in n and "And the rest: foundation problems, soft or sagging floors" in n
+    assert "You were cut off before" in n and "And the rest: foundation problems, soft or sagging floors" in n
     assert c.slots["big_problems"].startswith("roof or water leaks: yes")
     c.record({k: "no" for k in c.open_items()})
-    assert c.done("big_problems") and "Big-problems items with NO answer" not in c.note()
+    assert c.done("big_problems") and "You were cut off before" not in c.note()
     assert c.slots["big_problems"] == "roof or water leaks: yes, leaks in the back bedroom"
     assert c.record({"asking_price": "200000"}) == []                    # not one of Jake's fields
 
@@ -2494,7 +2494,9 @@ def test_jake_decision_stops_only_when_it_is_clear():
         return _jake_call(lead, said, **answers)
     assert ending(said=JAKE_SAID[:-1]).ending() is None                  # the payoff is still missing
     assert ending().ending() == "B"                                      # ...but once the closing bridge is said, the questions are over (call 47)
-    assert ending(said=JAKE_SAID[:-1], total_owed="120000").ending() is None      # the last bridge line was not said yet
+    # only the closing bridge is left: the decision is ready, because the bridge runs straight into the ending in ONE reply
+    # (2026-12-30: the note said "No DECISION yet" in the very reply the pointer sent him on to "the ending the DECISION names")
+    assert ending(said=JAKE_SAID[:-1], total_owed="120000").ending() == "B"
     assert ending(total_owed="120000").ending() == "B"                   # 120k + repairs + costs on a 200k house: pass-off
     assert ending(total_owed="290000").ending() == "C"                   # owes far more than the house: dead deal
     assert "ending C" in ending(total_owed="290000").note() and ending(total_owed="290000").blockers()
@@ -3466,3 +3468,148 @@ def test_call47_line_noise_at_pickup_does_not_start_the_opener(monkeypatch):
     assert played == [] and phase == "waiting_hello" and "pickup_noise" in kinds
     played, phase, kinds = asyncio.run(run(320))
     assert played == ["opener"] and phase == "talk" and "pickup_speech" in kinds
+
+
+BP_FULL = ("Gotcha. Now I'm going to name a few of the big problems a house can have. Let me go through the whole list, and then "
+           "tell me if any of them apply to yours… Any roof or water leaks, fire damage, or mold? Any foundation problems, or soft "
+           "or sagging floors? Plumbing, sewer, or electrical problems? And termites or pests, a lot to clean out, code violations, "
+           "or any work done without permits?")
+
+
+def test_sim_big_problems_list_is_read_once():
+    """Simulations of 2026-12-30 (calls 01, 03, 10): every item the seller did not name was read back as
+    "And the rest: …", up to three passes. An item Jake said and the seller left out is a no."""
+    from app.voice_agent.jake import BIG_ITEMS, NOT_MENTIONED, JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID[:7]:
+        c.mark_said(line)
+    c.mark_said(BP_FULL)
+    assert c.bp_said == set(BIG_ITEMS)
+    n = c.note()                                         # the notes have not landed yet: nothing tells him to read it back
+    assert "And the rest" not in n and "You were cut off" not in n
+    c.record({"bp_roof": "yes: leaks a little", "bp_fire": "no", "bp_plumbing": "yes: old but works"})
+    assert not c.open_items() and c.done("big_problems")
+    assert c.slots["bp_code"] == NOT_MENTIONED and c.slots["bp_foundation"] == NOT_MENTIONED
+    assert c.slots["big_problems"] == "roof or water leaks: yes: leaks a little; plumbing or sewer problems: yes: old but works"
+    assert "big_problems" not in c.missing() and "And the rest" not in c.note()
+    c.record({"bp_foundation": "yes: a crack in the basement wall"})      # said later: still noted
+    assert "foundation problems: yes" in c.slots["big_problems"]
+
+
+def test_sim_list_closes_when_jake_moves_on_and_only_unsaid_items_come_back():
+    from app.voice_agent.jake import NOT_MENTIONED, JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID[:7]:
+        c.mark_said(line)
+    c.mark_said(BP_FULL)                                 # the seller answered with a complaint: nothing was noted
+    c.mark_said(JAKE_SAID[8])                            # Jake went on to the updates
+    assert not c.open_items() and c.slots["bp_roof"] == NOT_MENTIONED and c.slots["big_problems"] == "none"
+    assert "big_problems" not in c.missing()             # never circled back to before the ending
+    # cut off after three items: only what he never said is offered again
+    c2 = JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID[:8]:
+        c2.mark_said(line)
+    assert c2.bp_said == {"bp_roof", "bp_fire", "bp_mold"}
+    c2.record({"bp_roof": "no"})
+    assert c2.slots["bp_fire"] == NOT_MENTIONED and "bp_foundation" in c2.open_items()
+    n = c2.note()
+    assert "And the rest: foundation problems" in n and "fire damage" not in n.split("And the rest:")[1].split("?")[0]
+
+
+def test_sim_pointer_names_the_lines_after_the_next_one():
+    """Call 10: "the house is in my name", then "Are you the owner?" at the very end. The notes can miss a fact
+    given in passing, so the writer is told what comes after the next line and to skip what it has heard."""
+    from app.voice_agent.jake import JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    c.mark_said(JAKE_SAID[0])
+    n = c.note()
+    assert "BEFORE you ask that line" in n and "who's on title" in n.split("BEFORE you ask that line")[1]
+
+
+def test_sim_note_taker_and_rules_cover_the_reasks():
+    from app.voice_agent import llm
+    from app.voice_agent.jake import FIELDS, _UNSURE
+    assert "in their name" in FIELDS["decision_maker"] and "me and my husband" in FIELDS["on_title"]
+    assert "answers nothing and declines nothing" in llm._TRACK_HEAD
+    assert _UNSURE.match("not mentioned")
+    rules = open("app/voice_agent/prompts/jake_system.md").read()
+    for must in ("read ONCE", "Ask permission once", "check the whole call", "Never give the same answer twice", "names a doubt about the next call"):
+        assert must in rules, must
+    assert "until every item on the big-problems list has an answer" not in rules
+    obj = open("app/voice_agent/prompts/jake_objections_v13.md").read()
+    assert obj.count("We're an investment company, and we operate nationwide.") == 3 and "that's not one I can answer" not in obj
+
+
+def test_sim_weak_notes_never_replace_a_real_answer_and_unknown_is_not_a_major_problem():
+    from app.voice_agent.jake import JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID:
+        c.mark_said(line)
+    c.record({"bankruptcy": "never"})
+    c.record({"bankruptcy": "declined"})                     # a complaint, noted as a refusal
+    assert c.slots["bankruptcy"] == "never"
+    c.record({"decision_maker": "declined"})                 # not the question he just asked
+    assert "decision_maker" not in c.slots
+    c.record({"bankruptcy": "dismissed in 2020"})            # a real correction still lands
+    assert c.slots["bankruptcy"] == "dismissed in 2020"
+    # the deal check: "unknown" and "not mentioned" on roof / fire / mold / foundation are not a yes
+    c2 = JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID[:7]:
+        c2.mark_said(line)
+    c2.mark_said(BP_FULL)
+    c2.record({"bp_plumbing": "yes: toilet backs up", "bp_mold": "unknown"})
+    from app.voice_agent.jake import _UNSURE, _is_no
+    assert not any(not _is_no(c2.slots[k]) and not _UNSURE.match(c2.slots[k]) for k in ("bp_roof", "bp_fire", "bp_mold", "bp_foundation"))
+    assert "wins over every POINTER line" in open("app/voice_agent/prompts/jake_system.md").read()
+
+
+def test_sim_owner_follows_from_title_and_the_decision_is_ready_for_the_closing_line():
+    from app.voice_agent.jake import JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    c.mark_said(JAKE_SAID[0])
+    assert "decision_maker" in c.record({"on_title": "just me, it's in my name"})
+    assert c.slots["decision_maker"] == "owner (on title)" and c.done("decision_maker")
+    c2 = JakeChecklist(dict(JAKE_LEAD))
+    c2.record({"on_title": "the bank and the estate"})
+    assert "decision_maker" not in c2.slots
+    assert "Skip any the seller has already answered" in open("app/voice_agent/jake.py").read()
+
+
+def test_sim_pointer_never_shows_a_name_placeholder():
+    from app.voice_agent.jake import JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID[:9]:
+        c.mark_said(line)
+        assert "[First Name]" not in c.note()
+    assert "Linda" in c.note()
+    c2 = JakeChecklist({k: v for k, v in JAKE_LEAD.items() if k != "seller_first_name"})
+    assert "[First Name]" not in c2.note()
+
+
+def test_early_facts_are_saved_skipped_and_said_back_once():
+    """User, 2026-12-30: an answer given before its question is saved, the question is skipped, and the facts the
+    deal rests on are said back once. Simulations 04 and 12: the opening speech and the scale came anyway."""
+    from app.voice_agent.jake import JakeChecklist
+    c = JakeChecklist(dict(JAKE_LEAD))
+    assert c.applies("status_frame")
+    c.record({"property_details": "3 bed, 2 bath", "occupancy": "vacant since August", "total_owed": "96000",
+              "months_behind": "7", "on_title": "me and my ex", "condition_1_10": "ambiguous: 7 or unsure"})
+    assert c.slots["condition_1_10"] == "7"                       # "a seven maybe" is a seven
+    assert not c.applies("status_frame") and "status_frame" not in c.missing()
+    n = c.note()
+    assert "GIVEN BEFORE YOU ASKED" in n and "the total owed = 96000" in n and "who is on title = me and my ex" in n
+    assert "Do NOT read the scale" in n and "5 = needs paint and updating" in n
+    assert "property_details" not in c.early and "occupancy" not in c.early       # only acknowledged
+    for k in ("total_owed", "months_behind", "on_title", "condition_1_10"):
+        assert k not in c.missing()
+    c.mark_said("Got it. And when's the last time you were actually inside?")
+    assert "GIVEN BEFORE YOU ASKED" in c.note()                   # offered in one more reply (the notes can land late)
+    c.mark_said(JAKE_SAID[7])
+    assert "GIVEN BEFORE YOU ASKED" not in c.note()
+    # asked first, then answered: nothing to say back
+    c2 = JakeChecklist(dict(JAKE_LEAD))
+    for line in JAKE_SAID[:12]:
+        c2.mark_said(line)
+    c2.record({"total_owed": "120000"})
+    assert not c2.early and "GIVEN BEFORE YOU ASKED" not in c2.note()
+    assert "GIVEN BEFORE YOU ASKED" in open("app/voice_agent/prompts/jake_system.md").read()

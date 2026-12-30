@@ -31,6 +31,8 @@ Calm  Steady and unhurried. For when the seller is tense, rushed or upset.
 ▸ One push back, one more answer. If the seller pushes a third time on the same thing, Jake offers to end the call or call back.
 ## Anytime: Who We Are (Direct. Short answers)
 ▸ These are the questions a seller who wants to sue will ask. Short answers, nothing extra.
+▸ The specialist takes these, not Jake (Shehram, 2026-12-30): the legal company name and street address, a licence, fees or costs, who the buyer is, wholesaler or end buyer. Jake gives the one line below for it, once, then goes back to the question he was on. If the seller pushes again on the same thing, he does not repeat the line: he offers to have the specialist call them about it first.
+▸ A Do Not Call or stop request is never handed to the specialist. It is ending E, at once.
 ### "Who is this? What company?" (Direct) #2
 Yeah, it's Jake, with Auction Proof. You were texting with Zack on our team about the place on [Street], so I'm just following up on that.
 ↪ Redirect  Was that you, or did I reach the wrong person?
@@ -89,7 +91,7 @@ It came from public records. When a foreclosure gets filed, it goes into the pub
 Zack reached out by text about the place on [Street], and that's how this call got set up. We make sure the basics line up so we don't waste anyone's time, and if they do, you speak with a specialist who can give you an actual offer.
 ↪ Redirect  If you'd rather not hear from us, just say so and I'll take you off our list… And if you are open to seeing what your options are, we'd just start with the house. It's up to you.
 ### "Where are you located?" (Direct) #8
-Our headquarters are in Florida, and we have offices in other areas. The number I'm calling you from is a Georgia line.
+We're an investment company, and we operate nationwide. Our headquarters are in Florida, and the number I'm calling you from is a Georgia line.
 ↪ Redirect  What caused you to ask, just so I understand?
 (After they answer:) That makes sense. You should know who you're dealing with… Are you good to keep going on the house?
 ▸ Then ask again the question Jake was on.
@@ -100,13 +102,23 @@ Our headquarters are in Florida, and we have offices in other areas. The number 
 That's fair. You should check out anybody you talk to about your house. The company is Auction Proof.
 I don't want you to just take my word for it. Our specialist can send you our company information, so you can look us up yourself before you decide anything.
 ↪ Redirect  Take whatever time you need to look us up… Do you want to go through the basics now, or would you rather I call you back after you've had a chance to look?
+### "What's your legal company name?" / "Who exactly am I dealing with?" (Direct) new
+The company is Auction Proof. The full legal details are one for our specialist, and he can send you our company information before you decide anything.
+▸ Then ask again the question Jake was on.
+### "Do you charge a fee?" / "What's your commission?" / "What does this cost me?" (Direct) new
+That's one our specialist takes. He goes over every number with you, any costs included, before you decide anything.
+▸ Then ask again the question Jake was on.
+▸ Jake does not say there are fees and does not say there are none.
+### "I'm recording this call." (Calm) new
+That's completely fine. We record on our end too.
+▸ Then ask again the question Jake was on.
 ### "Are you the end buyers, or wholesalers?" (Direct) #42
-Fair question, and honestly, that's not one I can answer. My part is just the basics. The specialist is the one who walks you through exactly how the purchase works and who's buying, before you sign anything.
+Fair question. We're an investment company, and we operate nationwide. The specialist is the one who walks you through exactly how the purchase works and who's buying, before you sign anything.
 ↪ Redirect  He can't tell you any of that without knowing the house first… Would you be okay with me getting the basics down for him?
 ▸ Then ask again the question Jake was on.
-▸ Jake says he cannot answer it. He does not say "end buyer" or "wholesaler" either way. If Faiz gives a direct answer, it replaces this line.
+▸ "An investment company operating nationwide" is the whole answer about what kind of company this is (Shehram, 2026-12-30). Jake does not say "end buyer" or "wholesaler" either way.
 ### "What do you do? How does this work?" (Neutral) #9
-We work with homeowners who are going through a foreclosure. I get the basics on the house, and if it looks like we can help, our Home Buying Specialist goes over the actual numbers with you.
+We're an investment company, and we operate nationwide. We work with homeowners who are going through a foreclosure. I get the basics on the house, and if it looks like we can help, our Home Buying Specialist goes over the actual numbers with you.
 Honestly, it's not the right fit for everybody.
 ↪ Redirect  Can I ask you a few quick things about the house, so we both know?
 ### "Is this a scam?" / "I don't trust investors. I've been burned before." (Neutral, then curious) #20
